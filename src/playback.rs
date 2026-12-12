@@ -1,3 +1,66 @@
+use std::time::{Duration, Instant};
+
+/// Wall-clock tracker for playback position that correctly excludes paused time.
+///
+/// Time is passed in explicitly so the logic is deterministic and testable.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PlaybackClock {
+    started_at: Option<Instant>,
+    paused_total: Duration,
+    paused_since: Option<Instant>,
+}
+
+impl PlaybackClock {
+    /// Start (or restart) the clock at `now`, discarding any previous session.
+    pub fn start(&mut self, now: Instant) {
+        *self = Self {
+            started_at: Some(now),
+            ..Self::default()
+        };
+    }
+
+    /// Freeze the clock at `now`. Has no effect if already paused or idle.
+    pub fn pause(&mut self, now: Instant) {
+        if self.started_at.is_some() && self.paused_since.is_none() {
+            self.paused_since = Some(now);
+        }
+    }
+
+    /// Unfreeze the clock at `now`, excluding the paused interval.
+    pub fn resume(&mut self, now: Instant) {
+        if let Some(since) = self.paused_since.take() {
+            self.paused_total += now.saturating_duration_since(since);
+        }
+    }
+
+    /// Return the clock to its idle state (elapsed = 0).
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Playback position at `now`: time since start minus all paused time.
+    pub fn elapsed_at(&self, now: Instant) -> Duration {
+        let Some(started_at) = self.started_at else {
+            return Duration::ZERO;
+        };
+        let reference = self.paused_since.unwrap_or(now);
+        reference
+            .saturating_duration_since(started_at)
+            .saturating_sub(self.paused_total)
+    }
+}
+
+/// Clamp an elapsed position to `[0, total]`. A non-positive `total` means
+/// the duration is unknown, so only the lower bound is applied.
+pub fn clamp_elapsed(elapsed: f64, total: f64) -> f64 {
+    let elapsed = elapsed.max(0.0);
+    if total > 0.0 {
+        elapsed.min(total)
+    } else {
+        elapsed
+    }
+}
+
 #[cfg(feature = "audio-playback")]
 mod rodio_backend {
     use anyhow::{Context, Result};
@@ -6,6 +69,8 @@ mod rodio_backend {
     use std::io::BufReader;
     use std::process::{Child, Command};
     use std::time::Instant;
+
+    use super::PlaybackClock;
 
     fn find_pulse_player() -> Option<String> {
         ["paplay", "pacat"].iter().find_map(|bin| {
@@ -27,10 +92,8 @@ mod rodio_backend {
         backend: PlaybackBackend,
         paplay_child: Option<Child>,
         pub current_file: Option<String>,
-        start_time: Instant,
-        paused_elapsed_secs: f64,
+        clock: PlaybackClock,
         duration_secs: f64,
-        last_pause_time: Option<Instant>,
     }
 
     impl AudioPlayer {
@@ -45,10 +108,8 @@ mod rodio_backend {
                             backend: PlaybackBackend::PulseCli { program },
                             paplay_child: None,
                             current_file: None,
-                            start_time: Instant::now(),
-                            paused_elapsed_secs: 0.0,
+                            clock: PlaybackClock::default(),
                             duration_secs: 0.0,
-                            last_pause_time: None,
                         });
                     }
                     return None;
@@ -65,10 +126,8 @@ mod rodio_backend {
                             backend: PlaybackBackend::PulseCli { program },
                             paplay_child: None,
                             current_file: None,
-                            start_time: Instant::now(),
-                            paused_elapsed_secs: 0.0,
+                            clock: PlaybackClock::default(),
                             duration_secs: 0.0,
-                            last_pause_time: None,
                         });
                     }
                     return None;
@@ -82,10 +141,8 @@ mod rodio_backend {
                 },
                 paplay_child: None,
                 current_file: None,
-                start_time: Instant::now(),
-                paused_elapsed_secs: 0.0,
+                clock: PlaybackClock::default(),
                 duration_secs: 0.0,
-                last_pause_time: None,
             })
         }
 
@@ -110,9 +167,7 @@ mod rodio_backend {
             }
 
             self.current_file = Some(path.to_string());
-            self.start_time = Instant::now();
-            self.paused_elapsed_secs = 0.0;
-            self.last_pause_time = None;
+            self.clock.start(Instant::now());
             self.duration_secs = 0.0;
 
             eprintln!("[playback] Playing file: {path}");
@@ -124,7 +179,7 @@ mod rodio_backend {
             if let PlaybackBackend::Rodio { sink, .. } = &mut self.backend {
                 if !sink.is_paused() {
                     sink.pause();
-                    self.last_pause_time = Some(Instant::now());
+                    self.clock.pause(Instant::now());
                 }
             }
         }
@@ -133,10 +188,7 @@ mod rodio_backend {
             if let PlaybackBackend::Rodio { sink, .. } = &mut self.backend {
                 if sink.is_paused() {
                     sink.play();
-                    if let Some(pause_time) = self.last_pause_time {
-                        self.paused_elapsed_secs += pause_time.elapsed().as_secs_f64();
-                        self.last_pause_time = None;
-                    }
+                    self.clock.resume(Instant::now());
                 }
             }
         }
@@ -152,8 +204,18 @@ mod rodio_backend {
                     self.paplay_child = None;
                 }
             }
-            self.paused_elapsed_secs = 0.0;
-            self.last_pause_time = None;
+            self.clock.reset();
+        }
+
+        /// Reap a finished external player process so the UI sees playback end.
+        /// Call once per frame; a no-op for the in-process rodio backend.
+        pub fn refresh(&mut self) {
+            if let Some(child) = &mut self.paplay_child {
+                if !matches!(child.try_wait(), Ok(None)) {
+                    self.paplay_child = None;
+                    self.clock.reset();
+                }
+            }
         }
 
         pub fn is_playing(&self) -> bool {
@@ -195,14 +257,7 @@ mod rodio_backend {
                 return 0.0;
             }
 
-            if self.is_paused() {
-                if let Some(pause_time) = self.last_pause_time {
-                    return self.paused_elapsed_secs + pause_time.elapsed().as_secs_f64();
-                }
-                return self.paused_elapsed_secs;
-            }
-
-            self.paused_elapsed_secs + self.start_time.elapsed().as_secs_f64()
+            self.clock.elapsed_at(Instant::now()).as_secs_f64()
         }
 
         pub fn get_duration_secs(&self) -> f64 {
@@ -236,6 +291,7 @@ impl AudioPlayer {
     pub fn pause(&mut self) {}
     pub fn resume(&mut self) {}
     pub fn stop(&mut self) {}
+    pub fn refresh(&mut self) {}
     pub fn is_playing(&self) -> bool {
         false
     }
@@ -254,5 +310,101 @@ impl AudioPlayer {
     }
     pub fn get_duration_secs(&self) -> f64 {
         0.0
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::{Duration, Instant, PlaybackClock};
+
+    fn secs(clock: &PlaybackClock, now: Instant) -> f64 {
+        clock.elapsed_at(now).as_secs_f64()
+    }
+
+    #[test]
+    fn idle_clock_reports_zero() {
+        let clock = PlaybackClock::default();
+        assert_eq!(secs(&clock, Instant::now()), 0.0);
+    }
+
+    #[test]
+    fn running_clock_reports_wall_time_since_start() {
+        let t0 = Instant::now();
+        let mut clock = PlaybackClock::default();
+        clock.start(t0);
+        assert_eq!(secs(&clock, t0 + Duration::from_secs(5)), 5.0);
+    }
+
+    #[test]
+    fn paused_clock_freezes() {
+        let t0 = Instant::now();
+        let mut clock = PlaybackClock::default();
+        clock.start(t0);
+        clock.pause(t0 + Duration::from_secs(4));
+        assert_eq!(secs(&clock, t0 + Duration::from_secs(4)), 4.0);
+        assert_eq!(secs(&clock, t0 + Duration::from_secs(60)), 4.0);
+    }
+
+    #[test]
+    fn resumed_clock_excludes_paused_time() {
+        let t0 = Instant::now();
+        let mut clock = PlaybackClock::default();
+        clock.start(t0);
+        clock.pause(t0 + Duration::from_secs(4));
+        clock.resume(t0 + Duration::from_secs(10));
+        assert_eq!(secs(&clock, t0 + Duration::from_secs(13)), 7.0);
+    }
+
+    #[test]
+    fn multiple_pauses_accumulate() {
+        let t0 = Instant::now();
+        let mut clock = PlaybackClock::default();
+        clock.start(t0);
+        clock.pause(t0 + Duration::from_secs(2));
+        clock.resume(t0 + Duration::from_secs(5));
+        clock.pause(t0 + Duration::from_secs(6));
+        clock.resume(t0 + Duration::from_secs(20));
+        assert_eq!(secs(&clock, t0 + Duration::from_secs(21)), 4.0);
+    }
+
+    #[test]
+    fn double_pause_and_resume_are_idempotent() {
+        let t0 = Instant::now();
+        let mut clock = PlaybackClock::default();
+        clock.start(t0);
+        clock.pause(t0 + Duration::from_secs(1));
+        clock.pause(t0 + Duration::from_secs(3));
+        clock.resume(t0 + Duration::from_secs(5));
+        clock.resume(t0 + Duration::from_secs(6));
+        assert_eq!(secs(&clock, t0 + Duration::from_secs(7)), 3.0);
+    }
+
+    #[test]
+    fn start_resets_previous_session() {
+        let t0 = Instant::now();
+        let mut clock = PlaybackClock::default();
+        clock.start(t0);
+        clock.pause(t0 + Duration::from_secs(3));
+        let t1 = t0 + Duration::from_secs(50);
+        clock.start(t1);
+        assert_eq!(secs(&clock, t1 + Duration::from_secs(2)), 2.0);
+    }
+
+    #[test]
+    fn reset_returns_to_zero() {
+        let t0 = Instant::now();
+        let mut clock = PlaybackClock::default();
+        clock.start(t0);
+        clock.reset();
+        assert_eq!(secs(&clock, t0 + Duration::from_secs(9)), 0.0);
+    }
+
+    #[test]
+    fn clamp_to_duration_caps_elapsed_at_total() {
+        assert_eq!(super::clamp_elapsed(330.0, 180.0), 180.0);
+        assert_eq!(super::clamp_elapsed(42.0, 180.0), 42.0);
+        assert_eq!(super::clamp_elapsed(-1.0, 180.0), 0.0);
+        // Unknown total (0) must not hide progress.
+        assert_eq!(super::clamp_elapsed(42.0, 0.0), 42.0);
     }
 }

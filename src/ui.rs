@@ -475,6 +475,11 @@ impl eframe::App for App {
         // Keep repainting at 60fps while recording / processing / playing audio for smooth animations
         // or when stopping to show countdown
         #[cfg(feature = "audio-playback")]
+        if let Some(player) = self.audio_player.as_mut() {
+            player.refresh();
+        }
+
+        #[cfg(feature = "audio-playback")]
         let is_playing_audio = self
             .audio_player
             .as_ref()
@@ -1031,12 +1036,15 @@ impl App {
                             let is_current_item = self.current_playing_id == Some(entry.id);
 
                             // Only calculate elapsed time for the currently playing item
+                            let total = entry.duration_secs;
                             let elapsed = if is_current_item && (is_playing || is_paused) {
-                                player.map(|p| p.get_elapsed_secs()).unwrap_or(0.0)
+                                crate::playback::clamp_elapsed(
+                                    player.map(|p| p.get_elapsed_secs()).unwrap_or(0.0),
+                                    total,
+                                )
                             } else {
                                 0.0
                             };
-                            let total = entry.duration_secs;
 
                             // All controls in a single horizontal row
                             ui.horizontal(|ui| {
