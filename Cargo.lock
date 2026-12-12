@@ -4279,6 +4279,7 @@ dependencies = [
  "tray-icon",
  "ureq",
  "whisper-rs",
+ "whisper-rs-sys",
 ]
 
 [[package]]

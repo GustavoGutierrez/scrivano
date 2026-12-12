@@ -6,6 +6,8 @@ edition = "2021"
 [dependencies]
 libpulse-binding = "2"
 whisper-rs = "0.15"
+# Only used (with `cuda`) to query ggml GPU devices; must match whisper-rs's sys crate.
+whisper-rs-sys = { version = "0.14", optional = true }
 egui = "0.27"
 eframe = "0.27"
 tray-icon = { version = "0.15", optional = true }
@@ -29,6 +31,9 @@ tempfile = "3"
 default = ["audio-playback"]
 audio-playback = ["dep:rodio"]
 tray-icon = ["dep:tray-icon"]
+# NVIDIA GPU acceleration for Whisper. Requires the CUDA toolkit at build time
+# and an NVIDIA driver at runtime. Not enabled by default (the snap is CPU-only).
+cuda = ["whisper-rs/cuda", "dep:whisper-rs-sys"]
 
 [lib]
 name = "scrivano"
