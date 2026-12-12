@@ -63,6 +63,9 @@ pub struct TranscriptSegment {
     pub speaker_label: Option<String>,
     /// User correction of `text`, if any. Restoring the original clears it.
     pub edited_text: Option<String>,
+    /// Track the segment was transcribed from (`mic` / `system`); `None` for recordings
+    /// made before dual-track capture.
+    pub track: Option<String>,
 }
 
 impl TranscriptSegment {
@@ -143,6 +146,40 @@ pub struct Database {
     conn: Connection,
 }
 
+/// One stored WAV part of a capture track (`track_parts`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackPartRow {
+    pub session_id: String,
+    /// `mic` or `system`.
+    pub track: String,
+    pub part_index: i64,
+    pub path: String,
+    /// Timeline position of the first sample.
+    pub start_sample: i64,
+    pub length: i64,
+    pub sample_rate: i64,
+    /// `complete` or `recovered`.
+    pub status: String,
+    pub hash: Option<String>,
+    pub recording_id: Option<i64>,
+}
+
+/// Something that happened during a capture (`recording_events`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordingEventRow {
+    pub id: i64,
+    pub session_id: String,
+    pub recording_id: Option<i64>,
+    /// Useful-timeline position in samples at `sample_rate`.
+    pub position_samples: i64,
+    pub sample_rate: i64,
+    pub wall_time: String,
+    /// `marker`, `pause`, `resume`, `gap`, `discontinuity` or `device_change`.
+    pub kind: String,
+    pub track: Option<String>,
+    pub note: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct RecordingSessionRow {
     pub id: i64,
@@ -165,6 +202,8 @@ impl Database {
         let conn = Connection::open(db_path)?;
         // SQLite disables foreign keys by default and the setting is per connection.
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        // Capture writers register parts from their own threads: wait instead of failing.
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let db = Database { conn };
         db.init()?;
         Ok(db)
@@ -280,6 +319,50 @@ impl Database {
             "ALTER TABLE transcript_segments ADD COLUMN edited_text TEXT",
             [],
         );
+        // Dual-track capture: which track a segment comes from.
+        let _ = self
+            .conn
+            .execute("ALTER TABLE transcript_segments ADD COLUMN track TEXT", []);
+
+        // Dual-track capture: sessions are linked to the recording they produced.
+        let _ = self.conn.execute(
+            "ALTER TABLE recording_sessions ADD COLUMN recording_id INTEGER",
+            [],
+        );
+        let _ = self.conn.execute(
+            "ALTER TABLE recording_sessions ADD COLUMN finished_at TEXT",
+            [],
+        );
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS track_parts (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id    TEXT NOT NULL,
+                recording_id  INTEGER,
+                track         TEXT NOT NULL,
+                part_index    INTEGER NOT NULL,
+                path          TEXT NOT NULL,
+                start_sample  INTEGER NOT NULL,
+                length        INTEGER NOT NULL,
+                sample_rate   INTEGER NOT NULL,
+                status        TEXT NOT NULL DEFAULT 'complete',
+                hash          TEXT,
+                created_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(session_id, track, part_index)
+            );
+            CREATE INDEX IF NOT EXISTS idx_track_parts_recording ON track_parts(recording_id);
+            CREATE TABLE IF NOT EXISTS recording_events (
+                id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id       TEXT NOT NULL,
+                recording_id     INTEGER,
+                position_samples INTEGER NOT NULL,
+                sample_rate      INTEGER NOT NULL,
+                wall_time        TEXT NOT NULL,
+                kind             TEXT NOT NULL,
+                track            TEXT,
+                note             TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_recording_events_session ON recording_events(session_id);",
+        )?;
 
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS highlights (
@@ -510,8 +593,22 @@ impl Database {
         let Some(filepath) = filepath else {
             return Ok(Vec::new());
         };
+        let mut files = recording_files(&filepath);
+        {
+            let mut stmt = tx.prepare("SELECT path FROM track_parts WHERE recording_id = ?1")?;
+            let parts = stmt.query_map(params![id], |row| row.get::<_, String>(0))?;
+            for part in parts {
+                files.push(PathBuf::from(part?));
+            }
+        }
         // Explicit deletes: legacy tables were created without ON DELETE CASCADE.
-        for table in ["transcript_segments", "highlights", "summaries"] {
+        for table in [
+            "transcript_segments",
+            "highlights",
+            "summaries",
+            "track_parts",
+            "recording_events",
+        ] {
             tx.execute(
                 &format!("DELETE FROM {table} WHERE recording_id = ?1"),
                 params![id],
@@ -519,7 +616,7 @@ impl Database {
         }
         tx.execute("DELETE FROM recordings WHERE id = ?1", params![id])?;
         tx.commit()?;
-        Ok(recording_files(&filepath))
+        Ok(files)
     }
 
     /// Permanently deletes a recording's rows (see [`Database::delete_permanently`]).
@@ -543,9 +640,37 @@ impl Database {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Inserts a segment transcribed from one capture track, with its voice label.
+    pub fn insert_track_segment(
+        &self,
+        recording_id: i64,
+        start_sec: f64,
+        end_sec: f64,
+        text: &str,
+        track: &str,
+        speaker_label: &str,
+    ) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO transcript_segments
+                (recording_id, start_sec, end_sec, text, track, speaker_label)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![recording_id, start_sec, end_sec, text, track, speaker_label],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Removes the segments of a recording (before transcribing it again).
+    pub fn delete_segments(&self, recording_id: i64) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM transcript_segments WHERE recording_id = ?1",
+            params![recording_id],
+        )?;
+        Ok(())
+    }
+
     pub fn get_segments_by_recording(&self, recording_id: i64) -> Result<Vec<TranscriptSegment>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, recording_id, start_sec, end_sec, text, speaker_label, edited_text
+            "SELECT id, recording_id, start_sec, end_sec, text, speaker_label, edited_text, track
              FROM transcript_segments WHERE recording_id = ?1 ORDER BY start_sec, id",
         )?;
         let rows = stmt.query_map(params![recording_id], |row| {
@@ -557,6 +682,7 @@ impl Database {
                 text: row.get(4)?,
                 speaker_label: row.get(5)?,
                 edited_text: row.get(6)?,
+                track: row.get(7)?,
             })
         })?;
         let mut segments = Vec::new();
@@ -809,6 +935,172 @@ impl Database {
         Ok(out)
     }
 
+    /// Registers (or updates) a closed part. Idempotent per session, track and index.
+    pub fn upsert_track_part(&self, part: &TrackPartRow) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO track_parts
+                (session_id, recording_id, track, part_index, path, start_sample, length,
+                 sample_rate, status, hash)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(session_id, track, part_index) DO UPDATE SET
+                path = excluded.path, start_sample = excluded.start_sample,
+                length = excluded.length, sample_rate = excluded.sample_rate,
+                status = excluded.status, hash = excluded.hash,
+                recording_id = COALESCE(excluded.recording_id, track_parts.recording_id)",
+            params![
+                part.session_id,
+                part.recording_id,
+                part.track,
+                part.part_index,
+                part.path,
+                part.start_sample,
+                part.length,
+                part.sample_rate,
+                part.status,
+                part.hash,
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn track_parts_where(
+        &self,
+        filter: &str,
+        value: &dyn rusqlite::ToSql,
+    ) -> Result<Vec<TrackPartRow>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT session_id, track, part_index, path, start_sample, length, sample_rate,
+                    status, hash, recording_id
+             FROM track_parts WHERE {filter} ORDER BY track, part_index"
+        ))?;
+        let rows = stmt.query_map([value], |row| {
+            Ok(TrackPartRow {
+                session_id: row.get(0)?,
+                track: row.get(1)?,
+                part_index: row.get(2)?,
+                path: row.get(3)?,
+                start_sample: row.get(4)?,
+                length: row.get(5)?,
+                sample_rate: row.get(6)?,
+                status: row.get(7)?,
+                hash: row.get(8)?,
+                recording_id: row.get(9)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn list_track_parts(&self, session_id: &str) -> Result<Vec<TrackPartRow>> {
+        self.track_parts_where("session_id = ?1", &session_id)
+    }
+
+    pub fn list_track_parts_for_recording(&self, recording_id: i64) -> Result<Vec<TrackPartRow>> {
+        self.track_parts_where("recording_id = ?1", &recording_id)
+    }
+
+    pub fn insert_recording_event(&self, event: &RecordingEventRow) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO recording_events
+                (session_id, recording_id, position_samples, sample_rate, wall_time, kind,
+                 track, note)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                event.session_id,
+                event.recording_id,
+                event.position_samples,
+                event.sample_rate,
+                event.wall_time,
+                event.kind,
+                event.track,
+                event.note,
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn list_recording_events(&self, session_id: &str) -> Result<Vec<RecordingEventRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, session_id, recording_id, position_samples, sample_rate, wall_time,
+                    kind, track, note
+             FROM recording_events WHERE session_id = ?1 ORDER BY position_samples, id",
+        )?;
+        let rows = stmt.query_map(params![session_id], |row| {
+            Ok(RecordingEventRow {
+                id: row.get(0)?,
+                session_id: row.get(1)?,
+                recording_id: row.get(2)?,
+                position_samples: row.get(3)?,
+                sample_rate: row.get(4)?,
+                wall_time: row.get(5)?,
+                kind: row.get(6)?,
+                track: row.get(7)?,
+                note: row.get(8)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Links a finished capture session (its parts and events) to its recording and
+    /// marks the session `finished`, in one transaction.
+    pub fn link_session_to_recording(&self, session_id: &str, recording_id: i64) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for table in ["track_parts", "recording_events"] {
+            tx.execute(
+                &format!("UPDATE {table} SET recording_id = ?1 WHERE session_id = ?2"),
+                params![recording_id, session_id],
+            )?;
+        }
+        tx.execute(
+            "UPDATE recording_sessions
+             SET recording_id = ?1, status = 'finished', finished_at = CURRENT_TIMESTAMP
+             WHERE session_id = ?2",
+            params![recording_id, session_id],
+        )?;
+        tx.commit()
+    }
+
+    /// Sets the status of a capture session (`active`, `finished`, `discarded`, `dismissed`).
+    pub fn set_session_status(&self, session_id: &str, status: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE recording_sessions SET status = ?1 WHERE session_id = ?2",
+            params![status, session_id],
+        )?;
+        Ok(())
+    }
+
+    /// Session id and folder of the capture that produced `recording_id`.
+    pub fn session_of_recording(&self, recording_id: i64) -> Result<Option<(String, String)>> {
+        match self.conn.query_row(
+            "SELECT session_id, session_dir FROM recording_sessions WHERE recording_id = ?1",
+            params![recording_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ) {
+            Ok(found) => Ok(Some(found)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Stores what the capture knew about a new recording: declared origin, format.
+    pub fn update_recording_capture_info(
+        &self,
+        recording_id: i64,
+        source_app: Option<&str>,
+        sample_rate: i32,
+        channels: i32,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE recordings SET source_app = ?1, sample_rate = ?2, channels = ?3 WHERE id = ?4",
+            params![
+                normalize_optional_text(source_app),
+                sample_rate,
+                channels,
+                recording_id
+            ],
+        )?;
+        Ok(())
+    }
+
     pub fn list_recoverable_sessions(&self) -> Result<Vec<RecordingSessionRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, session_id, session_dir, status
@@ -902,6 +1194,183 @@ mod tests {
             .list_recoverable_sessions()
             .expect("list sessions must work");
         assert_eq!(sessions.len(), 1);
+    }
+
+    fn part(session: &str, track: &str, index: i64) -> TrackPartRow {
+        TrackPartRow {
+            session_id: session.to_string(),
+            track: track.to_string(),
+            part_index: index,
+            path: format!("/rec/sessions/{session}/{track}_{index:04}.wav"),
+            start_sample: index * 2_880_000,
+            length: 2_880_000,
+            sample_rate: 48_000,
+            status: "complete".to_string(),
+            hash: Some("fnv1a64:0".to_string()),
+            recording_id: None,
+        }
+    }
+
+    fn new_recording(db: &Database, name: &str) -> i64 {
+        db.insert_recording(NewRecording {
+            filename: name,
+            filepath: &format!("/rec/{name}"),
+            created_at: "2026-12-12 10:00:00",
+            duration_secs: 120.0,
+            ollama_used: false,
+            ollama_model: None,
+            title: None,
+            tags: None,
+        })
+        .expect("insert recording")
+    }
+
+    #[test]
+    fn track_parts_upsert_is_idempotent_and_link_to_their_recording() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Database::open(&dir.path().join("r.db")).expect("open");
+        db.insert_recording_session("s1", "/rec/sessions/s1")
+            .expect("session");
+        db.upsert_track_part(&part("s1", "mic", 0)).expect("insert");
+        db.upsert_track_part(&part("s1", "system", 0))
+            .expect("insert");
+        let mut again = part("s1", "mic", 0);
+        again.length = 1_000;
+        db.upsert_track_part(&again).expect("upsert");
+        let parts = db.list_track_parts("s1").expect("list");
+        assert_eq!(
+            parts.len(),
+            2,
+            "same session/track/index is updated, not duplicated"
+        );
+        assert_eq!(parts[0].length, 1_000);
+
+        db.insert_recording_event(&RecordingEventRow {
+            id: 0,
+            session_id: "s1".into(),
+            recording_id: None,
+            position_samples: 96_000,
+            sample_rate: 48_000,
+            wall_time: "2026-12-12 10:00:02".into(),
+            kind: "marker".into(),
+            track: None,
+            note: Some("idea".into()),
+        })
+        .expect("event");
+
+        let rid = new_recording(&db, "grabacion_1.txt");
+        db.link_session_to_recording("s1", rid).expect("link");
+        let linked = db.list_track_parts_for_recording(rid).expect("list");
+        assert_eq!(linked.len(), 2);
+        assert!(linked.iter().all(|p| p.recording_id == Some(rid)));
+        let events = db.list_recording_events("s1").expect("events");
+        assert_eq!(events[0].recording_id, Some(rid));
+        assert_eq!(events[0].kind, "marker");
+        assert_eq!(
+            db.session_of_recording(rid).expect("session"),
+            Some(("s1".to_string(), "/rec/sessions/s1".to_string()))
+        );
+        assert!(
+            db.list_recoverable_sessions().expect("active").is_empty(),
+            "finished"
+        );
+        assert_eq!(db.session_of_recording(rid + 100).expect("none"), None);
+    }
+
+    #[test]
+    fn permanent_delete_returns_part_files_and_removes_capture_rows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Database::open(&dir.path().join("r.db")).expect("open");
+        db.insert_recording_session("s2", "/rec/sessions/s2")
+            .expect("session");
+        db.upsert_track_part(&part("s2", "mic", 0)).expect("part");
+        let rid = new_recording(&db, "grabacion_2.txt");
+        db.link_session_to_recording("s2", rid).expect("link");
+        db.insert_track_segment(rid, 1.0, 2.0, "hola", "mic", "Micrófono")
+            .expect("segment");
+        let files = db.delete_permanently(rid).expect("delete");
+        assert!(files.contains(&PathBuf::from("/rec/sessions/s2/mic_0000.wav")));
+        assert!(files.contains(&PathBuf::from("/rec/grabacion_2.wav")));
+        assert!(db.list_track_parts("s2").expect("list").is_empty());
+    }
+
+    #[test]
+    fn track_segments_keep_track_and_voice_label() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Database::open(&dir.path().join("r.db")).expect("open");
+        let rid = new_recording(&db, "grabacion_3.txt");
+        db.insert_track_segment(rid, 3.0, 4.0, "remoto", "system", "Sistema")
+            .expect("segment");
+        db.insert_track_segment(rid, 1.0, 2.0, "local", "mic", "Micrófono")
+            .expect("segment");
+        db.insert_segment(rid, 5.0, 6.0, "legacy").expect("legacy");
+        let segments = db.get_segments_by_recording(rid).expect("segments");
+        let tracks: Vec<Option<&str>> = segments.iter().map(|s| s.track.as_deref()).collect();
+        assert_eq!(
+            tracks,
+            vec![Some("mic"), Some("system"), None],
+            "chronological"
+        );
+        assert_eq!(segments[0].speaker_label.as_deref(), Some("Micrófono"));
+        db.delete_segments(rid).expect("delete");
+        assert!(db
+            .get_segments_by_recording(rid)
+            .expect("segments")
+            .is_empty());
+    }
+
+    #[test]
+    fn capture_info_is_stored_with_the_recording() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Database::open(&dir.path().join("r.db")).expect("open");
+        let rid = new_recording(&db, "grabacion_4.txt");
+        db.update_recording_capture_info(rid, Some(" Google Meet "), 48_000, 1)
+            .expect("update");
+        let entry = db
+            .list_recordings()
+            .expect("list")
+            .into_iter()
+            .find(|r| r.id == rid)
+            .expect("entry");
+        assert_eq!(entry.source_app.as_deref(), Some("Google Meet"));
+        assert_eq!(entry.sample_rate, Some(48_000));
+    }
+
+    #[test]
+    fn capture_migrations_are_idempotent_on_legacy_databases() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("legacy.db");
+        {
+            let conn = Connection::open(&path).expect("open");
+            conn.execute_batch(
+                "CREATE TABLE recording_sessions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL UNIQUE,
+                    session_dir TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active',
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+                 CREATE TABLE transcript_segments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, recording_id INTEGER NOT NULL,
+                    start_sec REAL NOT NULL, end_sec REAL NOT NULL, text TEXT NOT NULL);
+                 INSERT INTO recording_sessions (session_id, session_dir) VALUES ('old', '/x');",
+            )
+            .expect("legacy schema");
+        }
+        for _ in 0..3 {
+            let db = Database::open(&path).expect("migrates");
+            let columns: Vec<String> = db
+                .conn
+                .prepare("PRAGMA table_info(transcript_segments)")
+                .expect("pragma")
+                .query_map([], |row| row.get::<_, String>(1))
+                .expect("query")
+                .collect::<Result<_>>()
+                .expect("columns");
+            assert!(columns.contains(&"track".to_string()));
+            assert_eq!(columns.iter().filter(|c| *c == "track").count(), 1);
+        }
+        let db = Database::open(&path).expect("open");
+        assert_eq!(db.list_recoverable_sessions().expect("active").len(), 1);
+        db.set_session_status("old", "dismissed").expect("status");
+        assert!(db.list_recoverable_sessions().expect("active").is_empty());
     }
 
     #[test]

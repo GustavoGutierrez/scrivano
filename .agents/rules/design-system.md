@@ -110,6 +110,7 @@ unit-tested. Change it there, never per call site.
 | Non-dismissable message inside a card | `callout(ui, NoticeKind, text)` |
 | Contextual help ("?" with tooltip + click popover) | `help_tip(ui, text)`; with a label `field_label_help(ui, label, help)`, with a card title `card_title_help(ui, icon, title, help)` |
 | Live level bar (no percentage) | `level_meter(ui, percent, color, accessible_label)` |
+| Capture track row (icon + name + device, live level, state in words) | `recording::track_row(ui, &TrackMeterView)` — track colours `track_mic` / `track_system` |
 | Exclusive choice (2–4 options) | `segmented(ui, &mut value, &[(v, "Label")])` |
 | Text field | `text_input(ui, &mut text, width)` |
 | Dropdown | `combo_box(ui, id, text, width, \|ui\| …)` + `combo_option` |

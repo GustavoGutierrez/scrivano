@@ -207,6 +207,20 @@ pub fn transcribe_with_segments<F>(
 where
     F: Fn(i32) + Send + 'static,
 {
+    transcribe_with_segments_cancellable(ctx, audio, language, progress_cb, None)
+}
+
+/// [`transcribe_with_segments`] that stops early (with an error) once `cancel` is set.
+pub fn transcribe_with_segments_cancellable<F>(
+    ctx: &WhisperContext,
+    audio: &[f32],
+    language: TranscriptionLanguage,
+    progress_cb: F,
+    cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<(String, Vec<TranscriptSegment>)>
+where
+    F: Fn(i32) + Send + 'static,
+{
     let cb = Arc::new(progress_cb);
     cb(0);
 
@@ -236,10 +250,22 @@ where
     params.set_progress_callback_safe(move |raw: i32| {
         cb_progress(whisper_progress_to_percent(raw));
     });
+    if let Some(cancel) = cancel.clone() {
+        // whisper-rs 0.15 stores the closure as `Box<dyn FnMut() -> bool>` but its C
+        // trampoline reads the pointer back as the closure's own type. Passing a closure
+        // that already *is* a `Box<dyn FnMut() -> bool>` makes both types identical; a
+        // plain closure would be read as the wrong type (and aborted the run with -6).
+        let abort: Box<dyn FnMut() -> bool> =
+            Box::new(move || cancel.load(std::sync::atomic::Ordering::Relaxed));
+        params.set_abort_callback_safe(abort);
+    }
 
     state
         .full(params, audio)
         .context("Failed to run Whisper transcription")?;
+    if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+        anyhow::bail!("Transcription cancelled");
+    }
 
     // Collect segments with timestamps
     let mut segments = Vec::new();

@@ -190,6 +190,12 @@ impl App {
                 to_pairs(with_output_fallback(report.outputs.clone())),
                 saved_output.as_deref(),
             );
+            for device in &report.outputs {
+                if let Some(monitor) = &device.monitor_source {
+                    self.output_monitors
+                        .insert(device.id.clone(), monitor.clone());
+                }
+            }
         }
 
         let was_available = self.ollama_available;

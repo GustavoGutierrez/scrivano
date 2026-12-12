@@ -1,0 +1,1166 @@
+//! Capture controller of the recorder (no rendering): pre-check choices, the live
+//! two-track capture, finishing (audio saved first, then text in the background),
+//! recovery of interrupted sessions, live level previews and the 10-second test.
+//! The views that show these states live in `recording.rs` and `settings.rs`.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+
+use super::App;
+use crate::capture::engine::{
+    lock, CaptureEngine, ConsumerOutput, OpenState, Sink, TrackPhase, TrackRequest, TrackStatus,
+};
+use crate::capture::level::{LevelTracker, SignalState};
+use crate::capture::manifest::{self, ManifestTrack, SessionManifest};
+use crate::capture::{CaptureMode, TrackKind, SAMPLE_RATE};
+use crate::database::Database;
+use crate::library_index::local_now_string;
+use crate::processing::{self, Job, ProcessingConfig, SaveDetails, SavedRecording, Stage};
+
+/// Declared origins offered in "Nueva grabación" (stored as `source_app`, never inferred).
+pub(super) const SOURCE_APPS: [&str; 5] = ["Google Meet", "Zoom", "Teams", "Presencial", "Otro"];
+
+/// Length of "Probar 10 segundos".
+pub(super) const TEST_SECONDS: u64 = 10;
+
+/// How often the free space shown before recording is measured again.
+const FREE_SPACE_REFRESH: Duration = Duration::from_secs(30);
+
+/// How long "Marcador en …" stays next to the timer.
+const MARK_CONFIRMATION: Duration = Duration::from_secs(4);
+
+/// Server alias of the default output's monitor (used only for the placeholder output).
+const DEFAULT_MONITOR: &str = "@DEFAULT_MONITOR@";
+
+/// Path of the library database.
+pub(super) fn db_path() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Scrivano")
+        .join("recordings.db")
+}
+
+/// Level history of one track, fed from the engine's lossy level channel.
+pub(super) struct TrackMeter {
+    pub track: TrackKind,
+    /// Descriptive device name shown next to the track.
+    pub device: String,
+    pub levels: LevelTracker,
+}
+
+/// An engine plus the level meters of its tracks.
+pub(super) struct Metered {
+    pub engine: CaptureEngine,
+    pub meters: Vec<TrackMeter>,
+}
+
+impl Metered {
+    fn open(requests: Vec<(TrackRequest, String)>, sink: Sink) -> Self {
+        let meters = requests
+            .iter()
+            .map(|(r, device)| TrackMeter {
+                track: r.track,
+                device: device.clone(),
+                levels: LevelTracker::new(),
+            })
+            .collect();
+        let engine = CaptureEngine::open(requests.into_iter().map(|(r, _)| r).collect(), sink);
+        Self { engine, meters }
+    }
+
+    /// Levels-only capture (microphone test, live meters in the settings).
+    pub fn open_levels(requests: Vec<(TrackRequest, String)>) -> Self {
+        Self::open(requests, Sink::LevelsOnly)
+    }
+
+    /// Moves the level frames received since the last frame into the meters.
+    pub fn pump(&mut self) {
+        for frame in self.engine.drain_viz() {
+            if let Some(meter) = self.meters.iter_mut().find(|m| m.track == frame.track) {
+                meter.levels.push(frame.peak, frame.rms, frame.at);
+            }
+        }
+    }
+
+    pub fn status(&self, track: TrackKind) -> Option<TrackStatus> {
+        self.engine
+            .statuses()
+            .into_iter()
+            .find(|(t, _)| *t == track)
+            .map(|(_, s)| s)
+    }
+
+    /// What the track row says: the phase wins over the level analysis.
+    pub fn signal(&self, track: TrackKind) -> SignalState {
+        let Some(status) = self.status(track) else {
+            return SignalState::Disconnected;
+        };
+        match status.phase {
+            TrackPhase::Failed | TrackPhase::Reconnecting { .. } | TrackPhase::Stopped => {
+                SignalState::Disconnected
+            }
+            TrackPhase::Opening | TrackPhase::Ready => SignalState::Waiting,
+            TrackPhase::Running | TrackPhase::Paused => {
+                if track == TrackKind::Mic && self.engine.mic_muted() {
+                    return SignalState::Muted;
+                }
+                self.meters
+                    .iter()
+                    .find(|m| m.track == track)
+                    .map(|m| m.levels.state(self.engine.now_secs()))
+                    .unwrap_or(SignalState::Waiting)
+            }
+        }
+    }
+
+    pub fn meter_percent(&self, track: TrackKind) -> i32 {
+        self.meters
+            .iter()
+            .find(|m| m.track == track)
+            .map(|m| m.levels.meter_percent())
+            .unwrap_or(0)
+    }
+}
+
+/// What a track row shows (copied out so drawing never holds engine locks).
+pub(super) struct TrackMeterView {
+    pub track: TrackKind,
+    pub device: String,
+    pub percent: i32,
+    pub state: SignalState,
+    pub paused: bool,
+}
+
+impl TrackMeterView {
+    pub fn of(metered: &Metered, track: TrackKind, paused: bool) -> Self {
+        Self {
+            track,
+            device: metered
+                .meters
+                .iter()
+                .find(|m| m.track == track)
+                .map(|m| m.device.clone())
+                .unwrap_or_default(),
+            percent: if paused {
+                0
+            } else {
+                metered.meter_percent(track)
+            },
+            state: metered.signal(track),
+            paused,
+        }
+    }
+
+    /// Rows of every track of `metered`.
+    pub fn all(metered: &Metered) -> Vec<Self> {
+        metered
+            .meters
+            .iter()
+            .map(|m| Self::of(metered, m.track, false))
+            .collect()
+    }
+}
+
+/// The recording in progress (from "Iniciar" until "Finalizar" hands it to the job).
+pub(super) struct LiveCapture {
+    pub metered: Metered,
+    pub session_dir: PathBuf,
+    /// Mode chosen in the pre-check (the session may continue with fewer tracks).
+    pub requested: CaptureMode,
+    pub details: SaveDetails,
+    /// Output whose monitor is recorded (playback through it is blocked meanwhile).
+    pub captured_sink: Option<String>,
+    /// Paused by Scrivano because every source was lost.
+    pub auto_paused: bool,
+    /// "Descartar" was pressed once: the next press confirms.
+    pub discard_confirm: bool,
+    /// Last marker (useful seconds) and when it was added.
+    pub last_mark: Option<(f64, Instant)>,
+    /// Last moment a lost track was announced (to announce each loss once).
+    pub announced_losses: Vec<TrackKind>,
+}
+
+impl LiveCapture {
+    pub fn started(&self) -> bool {
+        self.metered.engine.is_started()
+    }
+
+    pub fn paused(&self) -> bool {
+        self.metered.engine.is_paused()
+    }
+
+    /// Tracks still in the session.
+    pub fn tracks(&self) -> Vec<TrackKind> {
+        self.metered.engine.track_kinds()
+    }
+
+    /// The session continues with fewer tracks than requested.
+    pub fn reduced(&self) -> bool {
+        self.tracks().len() < self.requested.tracks().len()
+    }
+
+    /// First persistent write failure of any track (disk full…).
+    pub fn write_error(&self) -> Option<String> {
+        self.metered
+            .engine
+            .statuses()
+            .into_iter()
+            .find_map(|(_, s)| s.write_error)
+    }
+}
+
+/// What "Nueva grabación" asks before starting.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Precheck {
+    pub title: String,
+    /// Index in [`SOURCE_APPS`] (`None` = not declared).
+    pub source_app: Option<usize>,
+    /// Waiting for the one-time confirmation to also record the system sound.
+    pub confirm_system: bool,
+}
+
+/// "Probar 10 segundos": records both tracks to memory, then offers each and the mix.
+pub(super) enum AudioTest {
+    Recording {
+        metered: Metered,
+        started: Instant,
+    },
+    /// Writing the temporary files in the background.
+    Saving(TestSlot),
+    Ready {
+        files: Vec<TestFile>,
+        dir: PathBuf,
+    },
+    Failed(String),
+}
+
+/// Where the background writer leaves the test files.
+pub(super) type TestSlot = Arc<Mutex<Option<Result<Vec<TestFile>, String>>>>;
+
+/// One listenable file of the test.
+#[derive(Debug, Clone)]
+pub(super) struct TestFile {
+    pub label: String,
+    pub path: PathBuf,
+}
+
+/// Temporary folder of the audio test (deleted when leaving the section).
+fn test_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("scrivano-prueba-{}", std::process::id()))
+}
+
+/// Writes the test samples as 48 kHz WAV files: one per track plus the mix.
+fn write_test_files(tracks: Vec<(TrackKind, Vec<f32>)>) -> Result<Vec<TestFile>, String> {
+    let dir = test_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: SAMPLE_RATE,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let write = |path: &Path, samples: &[f32]| -> Result<(), String> {
+        let mut writer = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
+        for s in samples {
+            writer
+                .write_sample(crate::capture::mix::to_pcm16(*s))
+                .map_err(|e| e.to_string())?;
+        }
+        writer.finalize().map_err(|e| e.to_string())
+    };
+    let mut files = Vec::new();
+    for (track, samples) in &tracks {
+        let path = dir.join(format!("{}.wav", track.key()));
+        write(&path, samples)?;
+        files.push(TestFile {
+            label: track.speaker_label().to_string(),
+            path,
+        });
+    }
+    if tracks.len() == 2 {
+        let mut mixed = Vec::new();
+        crate::capture::mix::mix_tracks(&tracks[0].1, &tracks[1].1, &mut mixed);
+        let path = dir.join("mezcla.wav");
+        write(&path, &mixed)?;
+        files.push(TestFile {
+            label: "Mezcla".to_string(),
+            path,
+        });
+    }
+    Ok(files)
+}
+
+/// What a background job starts from.
+enum JobInput {
+    Finish {
+        engine: CaptureEngine,
+        details: Box<SaveDetails>,
+    },
+    Recover {
+        dir: PathBuf,
+        folder: PathBuf,
+    },
+    Retry(SavedRecording),
+}
+
+/// An interrupted session found at start-up.
+#[derive(Debug, Clone)]
+pub(super) struct RecoverableSession {
+    pub dir: PathBuf,
+    pub started_at: String,
+    pub title: Option<String>,
+}
+
+/// Unfinished sessions with audio in `recordings_folder`.
+pub(super) fn find_recoverable(recordings_folder: &Path) -> Vec<RecoverableSession> {
+    crate::capture::recovery::find_unfinished(&manifest::sessions_root(recordings_folder))
+        .into_iter()
+        .filter_map(|dir| {
+            let scan = crate::capture::recovery::scan_session(&dir).ok()?;
+            scan.has_audio().then(|| RecoverableSession {
+                dir,
+                started_at: scan.manifest.started_at.clone(),
+                title: scan.manifest.title.clone(),
+            })
+        })
+        .collect()
+}
+
+/// Output picked for the system track: its sink and the monitor that records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SystemSource {
+    pub sink: String,
+    /// Source to record; `None` when the server reported no monitor for that output.
+    pub monitor: Option<String>,
+    pub label: String,
+}
+
+impl App {
+    // ── Sources ─────────────────────────────────────────────────────────────
+
+    /// Selected microphone: source name and descriptive name.
+    pub(super) fn mic_source(&self) -> Option<(String, String)> {
+        self.input_devices
+            .get(self.selected_input_index)
+            .map(|(name, id)| (id.clone(), name.clone()))
+    }
+
+    /// Output recorded by the system track (the chosen one, or the default output when
+    /// "Opciones avanzadas" says so). The monitor is always the one the server reported.
+    pub(super) fn system_source(&self) -> Option<SystemSource> {
+        let monitor_of = |sink: &str| -> Option<String> {
+            self.output_monitors.get(sink).cloned().or_else(|| {
+                (sink == "default" || sink == "@DEFAULT_SINK@").then(|| DEFAULT_MONITOR.to_string())
+            })
+        };
+        if self.settings.follow_default_output {
+            let sink = self
+                .default_sink
+                .clone()
+                .unwrap_or_else(|| "@DEFAULT_SINK@".to_string());
+            let name = self
+                .output_devices
+                .iter()
+                .find(|(_, id)| *id == sink)
+                .map(|(n, _)| n.clone())
+                .unwrap_or_else(|| "Salida predeterminada".to_string());
+            return Some(SystemSource {
+                monitor: monitor_of(&sink),
+                label: name,
+                sink,
+            });
+        }
+        self.output_devices
+            .get(self.selected_output_index)
+            .map(|(name, id)| SystemSource {
+                sink: id.clone(),
+                monitor: monitor_of(id),
+                label: name.clone(),
+            })
+    }
+
+    /// Track requests for `mode` with their descriptive device names. A missing monitor
+    /// becomes a request that fails to open (never a guessed source name).
+    fn track_requests(&self, mode: CaptureMode) -> Vec<(TrackRequest, String)> {
+        let mut requests = Vec::new();
+        if mode.includes(TrackKind::Mic) {
+            let (source, name) = self
+                .mic_source()
+                .unwrap_or_else(|| ("@DEFAULT_SOURCE@".to_string(), "Micrófono".to_string()));
+            requests.push((
+                TrackRequest {
+                    track: TrackKind::Mic,
+                    source,
+                },
+                name,
+            ));
+        }
+        if mode.includes(TrackKind::System) {
+            let system = self.system_source();
+            let (source, name) = match system {
+                Some(s) => (s.monitor.unwrap_or(s.sink), s.label),
+                None => (
+                    DEFAULT_MONITOR.to_string(),
+                    "Salida predeterminada".to_string(),
+                ),
+            };
+            requests.push((
+                TrackRequest {
+                    track: TrackKind::System,
+                    source,
+                },
+                name,
+            ));
+        }
+        requests
+    }
+
+    /// Remembers the outputs' monitors and the server defaults from a device probe.
+    pub(super) fn adopt_probe_extras(&mut self, probe: &crate::audio_devices::AudioProbe) {
+        self.output_monitors = probe
+            .outputs
+            .iter()
+            .filter_map(|d| d.monitor_source.clone().map(|m| (d.id.clone(), m)))
+            .collect::<HashMap<_, _>>();
+        if probe.default_sink.is_some() {
+            self.default_sink = probe.default_sink.clone();
+        }
+    }
+
+    // ── Pre-check ───────────────────────────────────────────────────────────
+
+    /// People who recorded before dual-track capture are asked once before the system
+    /// sound is recorded too.
+    pub(super) fn needs_system_confirmation(&self) -> bool {
+        !self.settings.system_capture_confirmed
+            && self.settings.capture_mode.includes(TrackKind::System)
+            && !self.recordings.is_empty()
+    }
+
+    pub(super) fn answer_system_confirmation(&mut self, record_system: bool) {
+        self.precheck.confirm_system = false;
+        self.settings.system_capture_confirmed = true;
+        if !record_system {
+            self.settings.capture_mode = CaptureMode::MicOnly;
+        }
+        self.persist_capture_choices();
+        if record_system {
+            self.begin_capture();
+        }
+    }
+
+    /// Saves the last valid selection (devices, mode, origin) without a visible notice.
+    pub(super) fn persist_capture_choices(&mut self) {
+        self.settings.input_device_id = self.mic_source().map(|(id, _)| id);
+        self.settings.output_device_id = self
+            .output_devices
+            .get(self.selected_output_index)
+            .map(|(_, id)| id.clone());
+        if let Err(e) = self.settings.save() {
+            eprintln!("[capture] no se pudieron guardar los ajustes: {e}");
+        }
+    }
+
+    /// Free space of the recordings folder, measured in the background now and then.
+    pub(super) fn free_space(&mut self) -> Option<u64> {
+        let stale = self
+            .free_space_checked
+            .is_none_or(|t| t.elapsed() >= FREE_SPACE_REFRESH);
+        if stale {
+            self.free_space_checked = Some(Instant::now());
+            let slot = self.free_space.clone();
+            let folder = PathBuf::from(&self.settings.recordings_folder);
+            std::thread::spawn(move || {
+                let free = crate::health::free_space(&folder);
+                *lock(&slot) = free;
+            });
+        }
+        *lock(&self.free_space)
+    }
+
+    // ── Live capture ────────────────────────────────────────────────────────
+
+    pub(super) fn is_recording(&self) -> bool {
+        self.capture.is_some()
+    }
+
+    /// Recording started (sources open and the timer running).
+    pub(super) fn capture_started(&self) -> bool {
+        self.capture.as_ref().is_some_and(LiveCapture::started)
+    }
+
+    pub(super) fn capture_paused(&self) -> bool {
+        self.capture.as_ref().is_some_and(LiveCapture::paused)
+    }
+
+    /// "Iniciar grabación": opens the sources; recording starts once all of them answer.
+    pub(super) fn begin_capture(&mut self) {
+        if self.capture.is_some() {
+            return;
+        }
+        if self.needs_system_confirmation() {
+            self.precheck.confirm_system = true;
+            return;
+        }
+        self.stop_mic_test();
+        self.stop_previews();
+        let mode = self.settings.capture_mode;
+        self.settings.system_capture_confirmed |= mode.includes(TrackKind::System);
+        self.settings.last_source_app = self
+            .precheck
+            .source_app
+            .and_then(|i| SOURCE_APPS.get(i))
+            .map(|s| s.to_string());
+        self.persist_capture_choices();
+
+        let folder = PathBuf::from(&self.settings.recordings_folder);
+        let compact = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let session_id = manifest::session_id(&compact, std::process::id());
+        let session_dir = manifest::sessions_root(&folder).join(&session_id);
+        let requests = self.track_requests(mode);
+        let created_at = local_now_string();
+        let title = Some(self.precheck.title.trim().to_string()).filter(|t| !t.is_empty());
+        let mut session_manifest = SessionManifest::new(
+            &session_id,
+            &created_at,
+            mode,
+            requests
+                .iter()
+                .map(|(r, name)| ManifestTrack {
+                    kind: r.track,
+                    source: r.source.clone(),
+                    device_label: name.clone(),
+                })
+                .collect(),
+        );
+        session_manifest.title = title.clone();
+        session_manifest.source_app = self.settings.last_source_app.clone();
+        let prepared = std::fs::create_dir_all(&session_dir)
+            .and_then(|()| session_manifest.write(&session_dir));
+        if let Err(e) = prepared {
+            eprintln!("[capture] no se pudo preparar la sesión: {e}");
+            self.show_error(
+                "No se puede guardar en la carpeta de grabaciones. Elige otra carpeta en \
+                 Ajustes, sección Sistema.",
+            );
+            return;
+        }
+        let db = db_path();
+        if let Ok(database) = Database::open(&db) {
+            if let Err(e) =
+                database.insert_recording_session(&session_id, &session_dir.to_string_lossy())
+            {
+                eprintln!("[capture] no se pudo registrar la sesión: {e}");
+            }
+        }
+        let captured_sink = mode
+            .includes(TrackKind::System)
+            .then(|| self.system_source().map(|s| s.sink))
+            .flatten();
+        if self.playback_conflicts(captured_sink.as_deref()) {
+            self.stop_playback();
+        }
+        let metered = Metered::open(
+            requests,
+            Sink::Disk {
+                dir: session_dir.clone(),
+                db_path: Some(db),
+                session_id: session_id.clone(),
+            },
+        );
+        self.capture = Some(LiveCapture {
+            metered,
+            session_dir: session_dir.clone(),
+            requested: mode,
+            details: SaveDetails {
+                session_id,
+                session_dir,
+                recordings_folder: folder,
+                title,
+                source_app: self.settings.last_source_app.clone(),
+                created_at,
+            },
+            captured_sink,
+            auto_paused: false,
+            discard_confirm: false,
+            announced_losses: Vec::new(),
+            last_mark: None,
+        });
+    }
+
+    /// Runs every frame: levels, start once ready, losses, write errors.
+    pub(super) fn poll_capture(&mut self, ctx: &egui::Context) {
+        let mut announce = Vec::new();
+        let mut write_error = None;
+        if let Some(capture) = self.capture.as_mut() {
+            capture.metered.pump();
+            if !capture.started() && capture.metered.engine.open_state() == OpenState::Ready {
+                capture.metered.engine.start();
+            }
+            if capture.started() {
+                let statuses = capture.metered.engine.statuses();
+                let lost: Vec<TrackKind> = statuses
+                    .iter()
+                    .filter(|(_, s)| matches!(s.phase, TrackPhase::Reconnecting { .. }))
+                    .map(|(t, _)| *t)
+                    .collect();
+                // Every source lost: pause and ask for help (nothing useful arrives).
+                if !lost.is_empty() && lost.len() == statuses.len() && !capture.paused() {
+                    capture.metered.engine.pause();
+                    capture.auto_paused = true;
+                }
+                for track in &lost {
+                    if !capture.announced_losses.contains(track) {
+                        capture.announced_losses.push(*track);
+                        announce.push(*track);
+                    }
+                }
+                capture.announced_losses.retain(|t| lost.contains(t));
+                write_error = capture.write_error();
+            }
+            ctx.request_repaint_after(Duration::from_millis(33));
+        }
+        for track in announce {
+            eprintln!("[capture] se perdió la pista {}", track.key());
+        }
+        if let Some(error) = write_error {
+            if !self.write_error_reported {
+                self.write_error_reported = true;
+                eprintln!("[capture] error de escritura: {error}");
+                self.show_error(
+                    "No se puede seguir guardando el audio: el disco está lleno o no se puede \
+                     escribir. Lo grabado hasta ahora está a salvo: pulsa Finalizar.",
+                );
+            }
+        }
+        self.poll_job(ctx);
+    }
+
+    pub(super) fn toggle_pause(&mut self) {
+        let Some(capture) = self.capture.as_mut() else {
+            return;
+        };
+        if !capture.started() {
+            return;
+        }
+        if capture.paused() {
+            capture.metered.engine.resume();
+            capture.auto_paused = false;
+        } else {
+            capture.metered.engine.pause();
+        }
+    }
+
+    /// "Marcar": marker at the current useful time.
+    /// The confirmation is shown next to the timer (a notice above would move the
+    /// buttons under the pointer).
+    pub(super) fn mark_moment(&mut self) {
+        if let Some(capture) = self.capture.as_mut().filter(|c| c.started()) {
+            let secs = capture.metered.engine.mark(None);
+            capture.last_mark = Some((secs, Instant::now()));
+        }
+    }
+
+    /// "Marcador en 00:20" for a few seconds after "Marcar".
+    pub(super) fn recent_mark(&self) -> Option<f64> {
+        self.capture
+            .as_ref()
+            .and_then(|c| c.last_mark)
+            .filter(|(_, at)| at.elapsed() < MARK_CONFIRMATION)
+            .map(|(secs, _)| secs)
+    }
+
+    pub(super) fn toggle_mic_mute(&mut self) {
+        if let Some(capture) = self.capture.as_ref() {
+            let engine = &capture.metered.engine;
+            engine.set_mic_muted(!engine.mic_muted());
+        }
+    }
+
+    /// Useful (recorded) seconds: frozen while paused, pauses excluded.
+    pub(super) fn useful_secs(&self) -> f64 {
+        self.capture
+            .as_ref()
+            .map(|c| c.metered.engine.useful_secs())
+            .unwrap_or(0.0)
+    }
+
+    /// "Reintentar" for the sources that did not open.
+    pub(super) fn retry_failed_tracks(&mut self) {
+        if let Some(capture) = self.capture.as_mut() {
+            if let OpenState::Blocked(failed) = capture.metered.engine.open_state() {
+                for track in failed {
+                    capture.metered.engine.retry(track);
+                }
+            }
+        }
+    }
+
+    /// "Continuar solo con la disponible": the whole session keeps the reduced scope.
+    pub(super) fn continue_with_available(&mut self) {
+        if let Some(capture) = self.capture.as_mut() {
+            if let OpenState::Blocked(failed) = capture.metered.engine.open_state() {
+                if failed.len() >= capture.tracks().len() {
+                    return;
+                }
+                for track in failed {
+                    capture.metered.engine.drop_track(track);
+                }
+            }
+        }
+    }
+
+    /// Gives up a capture that has not started (sources did not open). Nothing was kept.
+    pub(super) fn abandon_capture(&mut self) {
+        let Some(capture) = self.capture.take() else {
+            return;
+        };
+        let dir = capture.session_dir.clone();
+        let session_id = capture.details.session_id.clone();
+        std::thread::spawn(move || {
+            drop(capture.metered.engine.finish());
+            remove_session(&dir, &session_id);
+        });
+    }
+
+    /// "Descartar" (second press): stops and deletes this recording's audio.
+    pub(super) fn discard_capture(&mut self) {
+        let confirmed = self
+            .capture
+            .as_mut()
+            .map(|c| std::mem::replace(&mut c.discard_confirm, true))
+            .unwrap_or(false);
+        if confirmed {
+            self.abandon_capture();
+            self.show_info("Grabación descartada.");
+        }
+    }
+
+    /// "Finalizar": closes the capture and saves the audio first; the text is created
+    /// afterwards in the background. A second press does nothing (the capture is gone).
+    pub(super) fn finish_capture(&mut self, ctx: &egui::Context) {
+        let Some(capture) = self.capture.take() else {
+            return;
+        };
+        if !capture.started() {
+            self.capture = Some(capture);
+            self.abandon_capture();
+            return;
+        }
+        self.write_error_reported = false;
+        self.select_newest_pending = true;
+        self.spawn_job(
+            JobInput::Finish {
+                engine: capture.metered.engine,
+                details: Box::new(capture.details),
+            },
+            ctx,
+        );
+    }
+
+    // ── Background job ──────────────────────────────────────────────────────
+
+    fn processing_config(&self) -> ProcessingConfig {
+        ProcessingConfig {
+            db_path: db_path(),
+            whisper: self.whisper_ctx.clone(),
+            language: self.settings.language_default.clone(),
+            ollama_model: self
+                .ollama_enabled
+                .then(|| self.ollama_models.get(self.ollama_selected_index).cloned())
+                .flatten(),
+        }
+    }
+
+    fn spawn_job(&mut self, input: JobInput, ctx: &egui::Context) {
+        let job = Job::new();
+        self.job = Some(job.clone());
+        self.job_reported = false;
+        let config = self.processing_config();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let retry = matches!(input, JobInput::Retry(_));
+            let saved = match input {
+                JobInput::Finish { engine, details } => {
+                    let output = engine.finish();
+                    processing::save_session(output, &details, &config.db_path)
+                }
+                JobInput::Recover { dir, folder } => {
+                    processing::recover_session(&dir, &folder, &config.db_path)
+                }
+                JobInput::Retry(saved) => Ok(saved),
+            };
+            match saved {
+                Ok(saved) => {
+                    {
+                        let mut state = lock(&job.state);
+                        state.recording_id = Some(saved.recording_id);
+                        state.saved = Some(saved.clone());
+                        state.audio_saved_notice = !retry;
+                    }
+                    ctx.request_repaint();
+                    processing::process_recording(
+                        saved.recording_id,
+                        &saved.tracks,
+                        &saved.txt_path,
+                        &config,
+                        &job,
+                    );
+                }
+                Err(e) => {
+                    eprintln!("[capture] no se pudo guardar: {e:#}");
+                    lock(&job.state).save_error = Some(format!("{e}"));
+                    job.set_stage(Stage::Failed(format!("{e}")));
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    /// Reads the job state: "Audio guardado", errors, end of processing.
+    fn poll_job(&mut self, ctx: &egui::Context) {
+        let Some(job) = self.job.clone() else {
+            return;
+        };
+        let snapshot = job.snapshot();
+        if snapshot.audio_saved_notice {
+            lock(&job.state).audio_saved_notice = false;
+            self.recordings_dirty
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.show_info("Audio guardado. Ahora se crea el texto; puedes seguir trabajando.");
+        }
+        if let Some(error) = snapshot.save_error.clone() {
+            if !self.job_reported {
+                self.job_reported = true;
+                self.select_newest_pending = false;
+                self.show_error(&format!(
+                    "No se pudo guardar el audio. {error} Lo que llegó a escribirse se ofrecerá \
+                     para recuperar al volver a abrir Scrivano."
+                ));
+                self.recoverable = find_recoverable(Path::new(&self.settings.recordings_folder));
+            }
+            return;
+        }
+        if snapshot.stage.is_running() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return;
+        }
+        if !self.job_reported {
+            self.job_reported = true;
+            self.recordings_dirty
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.segments_cache = None;
+            self.detail_transcript = None;
+            match &snapshot.stage {
+                Stage::Done => {
+                    self.job = None;
+                    self.show_info("La transcripción está lista.");
+                }
+                Stage::Failed(reason) => {
+                    eprintln!("[processing] {reason}");
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn is_busy_processing(&self) -> bool {
+        self.job
+            .as_ref()
+            .is_some_and(|j| j.snapshot().stage.is_running())
+    }
+
+    /// Recording the job works on, once its audio is saved.
+    pub(super) fn job_recording_id(&self) -> Option<i64> {
+        self.job.as_ref().and_then(|j| j.snapshot().recording_id)
+    }
+
+    pub(super) fn cancel_job(&mut self) {
+        if let Some(job) = &self.job {
+            job.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// "Reintentar": creates the text again from the saved audio.
+    pub(super) fn retry_job(&mut self, ctx: &egui::Context) {
+        let saved = self.job.as_ref().and_then(|j| j.snapshot().saved);
+        if let Some(saved) = saved {
+            self.spawn_job(JobInput::Retry(saved), ctx);
+        }
+    }
+
+    pub(super) fn dismiss_job(&mut self) {
+        if !self.is_busy_processing() {
+            self.job = None;
+        }
+    }
+
+    // ── Recovery ────────────────────────────────────────────────────────────
+
+    /// "Recuperar grabación": keeps the valid parts, repairs copies, marks the gaps.
+    pub(super) fn recover_session(&mut self, dir: &Path, ctx: &egui::Context) {
+        self.recoverable.retain(|r| r.dir != dir);
+        self.select_newest_pending = true;
+        self.spawn_job(
+            JobInput::Recover {
+                dir: dir.to_path_buf(),
+                folder: PathBuf::from(&self.settings.recordings_folder),
+            },
+            ctx,
+        );
+    }
+
+    /// "Descartar" on the recovery prompt: no longer offered; the files stay on disk.
+    pub(super) fn dismiss_recovery(&mut self, dir: &Path) {
+        self.recoverable.retain(|r| r.dir != dir);
+        if let Err(e) = manifest::mark_finished(dir, None) {
+            eprintln!("[recovery] no se pudo marcar la sesión: {e}");
+        }
+        if let Ok(manifest) = SessionManifest::read(dir) {
+            if let Ok(db) = Database::open(&db_path()) {
+                let _ = db.set_session_status(&manifest.session_id, "dismissed");
+            }
+        }
+    }
+
+    // ── Playback during capture ─────────────────────────────────────────────
+
+    /// Playing through the output being recorded would put the playback in the recording.
+    pub(super) fn playback_conflicts(&self, captured_sink: Option<&str>) -> bool {
+        let Some(sink) = captured_sink else {
+            return false;
+        };
+        match self.default_sink.as_deref() {
+            Some(default) => sink == default || sink == "default" || sink == "@DEFAULT_SINK@",
+            None => true,
+        }
+    }
+
+    /// Why playback is not possible now (shown instead of playing).
+    pub(super) fn playback_blocked_reason(&self) -> Option<&'static str> {
+        let capture = self.capture.as_ref()?;
+        self.playback_conflicts(capture.captured_sink.as_deref())
+            .then_some(
+                "Mientras se graba el sonido del equipo no se puede reproducir audio, porque \
+                 también quedaría grabado. Podrás escucharlo al finalizar.",
+            )
+    }
+
+    // ── Previews (live levels outside a recording) ──────────────────────────
+
+    /// Live levels of the chosen sources while the Audio settings are visible.
+    pub(super) fn ensure_preview(&mut self) {
+        self.preview_wanted = true;
+        if self.capture.is_some() || matches!(self.audio_test, Some(AudioTest::Recording { .. })) {
+            self.stop_previews();
+            return;
+        }
+        let requests = self.track_requests(self.settings.capture_mode);
+        let sources: Vec<String> = requests.iter().map(|(r, _)| r.source.clone()).collect();
+        let current = self.preview.as_ref().map(|p| {
+            p.meters
+                .iter()
+                .filter_map(|m| p.engine.source_of(m.track).map(str::to_string))
+                .collect::<Vec<_>>()
+        });
+        if current.as_ref() != Some(&sources) {
+            self.preview = Some(Metered::open(requests, Sink::LevelsOnly));
+        }
+        if let Some(preview) = self.preview.as_mut() {
+            if !preview.engine.is_started() && preview.engine.open_state() == OpenState::Ready {
+                preview.engine.start();
+            }
+            preview.pump();
+        }
+    }
+
+    /// Stops the level preview (dropping the engine joins its threads).
+    pub(super) fn stop_previews(&mut self) {
+        self.preview = None;
+    }
+
+    /// Called once per frame after drawing: previews nobody looked at are closed, and the
+    /// test files are deleted when leaving the section.
+    pub(super) fn end_frame_previews(&mut self) {
+        if !self.preview_wanted {
+            self.stop_previews();
+            if self.audio_test.is_some() {
+                self.discard_audio_test();
+            }
+        }
+        self.preview_wanted = false;
+    }
+
+    // ── "Probar 10 segundos" ────────────────────────────────────────────────
+
+    pub(super) fn start_audio_test(&mut self) {
+        if self.capture.is_some() {
+            return;
+        }
+        self.discard_audio_test();
+        self.stop_previews();
+        let requests = self.track_requests(self.settings.capture_mode);
+        let metered = Metered::open(
+            requests,
+            Sink::Memory {
+                max_samples: u64::from(SAMPLE_RATE) * (TEST_SECONDS + 1),
+            },
+        );
+        self.audio_test = Some(AudioTest::Recording {
+            metered,
+            started: Instant::now(),
+        });
+    }
+
+    /// Advances the test: start when ready, stop after 10 s, collect the files.
+    pub(super) fn poll_audio_test(&mut self, ctx: &egui::Context) {
+        let Some(test) = self.audio_test.take() else {
+            return;
+        };
+        self.audio_test = Some(match test {
+            AudioTest::Recording {
+                mut metered,
+                started,
+            } => {
+                metered.pump();
+                match metered.engine.open_state() {
+                    OpenState::Blocked(_) => AudioTest::Failed(
+                        "No se pudo abrir una de las fuentes. Revisa los dispositivos elegidos."
+                            .to_string(),
+                    ),
+                    OpenState::Ready if !metered.engine.is_started() => {
+                        metered.engine.start();
+                        AudioTest::Recording {
+                            metered,
+                            started: Instant::now(),
+                        }
+                    }
+                    _ if metered.engine.is_started()
+                        && started.elapsed() >= Duration::from_secs(TEST_SECONDS) =>
+                    {
+                        let slot = Arc::new(Mutex::new(None));
+                        let out = slot.clone();
+                        let ctx = ctx.clone();
+                        std::thread::spawn(move || {
+                            let output = metered.engine.finish();
+                            let tracks = output
+                                .tracks
+                                .into_iter()
+                                .filter_map(|(t, r)| match r {
+                                    Ok(ConsumerOutput::Memory(samples)) => Some((t, samples)),
+                                    _ => None,
+                                })
+                                .collect();
+                            *lock(&out) = Some(write_test_files(tracks));
+                            ctx.request_repaint();
+                        });
+                        AudioTest::Saving(slot)
+                    }
+                    _ => {
+                        ctx.request_repaint_after(Duration::from_millis(33));
+                        AudioTest::Recording { metered, started }
+                    }
+                }
+            }
+            AudioTest::Saving(slot) => {
+                let done = lock(&slot).take();
+                match done {
+                    Some(Ok(files)) => AudioTest::Ready {
+                        files,
+                        dir: test_dir(),
+                    },
+                    Some(Err(e)) => {
+                        eprintln!("[audio-test] {e}");
+                        AudioTest::Failed("No se pudo preparar la prueba para escucharla.".into())
+                    }
+                    None => AudioTest::Saving(slot),
+                }
+            }
+            other => other,
+        });
+    }
+
+    /// Ends the test and deletes its temporary files.
+    pub(super) fn discard_audio_test(&mut self) {
+        if let Some(AudioTest::Ready { dir, files }) = self.audio_test.take() {
+            #[cfg(feature = "audio-playback")]
+            if self.current_playing_id.is_none() {
+                if let Some(player) = self.audio_player.as_mut() {
+                    player.stop();
+                }
+            }
+            for file in files {
+                let _ = std::fs::remove_file(file.path);
+            }
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+
+    /// Plays one file of the test.
+    #[cfg(feature = "audio-playback")]
+    pub(super) fn play_test_file(&mut self, path: &Path) {
+        if self.current_playing_id.is_some() {
+            self.stop_playback();
+        }
+        if let Some(player) = self.audio_player.as_mut() {
+            if let Err(e) = player.play(&path.to_string_lossy()) {
+                eprintln!("[audio-test] {e:#}");
+                self.show_error("No se pudo reproducir la prueba.");
+            }
+        }
+    }
+}
+
+/// Deletes the folder of a session that never started and marks it discarded.
+fn remove_session(dir: &Path, session_id: &str) {
+    if let Err(e) = std::fs::remove_dir_all(dir) {
+        eprintln!("[capture] no se pudo borrar la sesión: {e}");
+    }
+    if let Ok(db) = Database::open(&db_path()) {
+        let _ = db.set_session_status(session_id, "discarded");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_files_include_each_track_and_the_mix() {
+        let files = write_test_files(vec![
+            (TrackKind::Mic, vec![0.5; 480]),
+            (TrackKind::System, vec![-0.5; 240]),
+        ])
+        .expect("files");
+        let labels: Vec<&str> = files.iter().map(|f| f.label.as_str()).collect();
+        assert_eq!(labels, vec!["Micrófono", "Sistema", "Mezcla"]);
+        let mix = hound::WavReader::open(&files[2].path).expect("mix");
+        assert_eq!(mix.spec().sample_rate, SAMPLE_RATE);
+        assert_eq!(mix.duration(), 480);
+        for f in &files {
+            let _ = std::fs::remove_file(&f.path);
+        }
+        let _ = std::fs::remove_dir(test_dir());
+    }
+
+    #[test]
+    fn recoverable_sessions_need_audio() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let sessions = manifest::sessions_root(root.path());
+        let empty = sessions.join("empty");
+        std::fs::create_dir_all(&empty).expect("dir");
+        SessionManifest::new(
+            "empty",
+            "2026-12-12 10:00:00",
+            CaptureMode::MicOnly,
+            Vec::new(),
+        )
+        .write(&empty)
+        .expect("manifest");
+        assert!(find_recoverable(root.path()).is_empty());
+    }
+}

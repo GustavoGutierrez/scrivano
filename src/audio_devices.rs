@@ -1,7 +1,8 @@
 //! Audio device management module for Scrivano.
 //!
-//! Provides functionality to enumerate available audio input and output devices
-//! using PulseAudio command-line tools.
+//! Devices come from the PulseAudio introspection API ([`crate::capture::pulse`]); the
+//! `pactl` command line is only a fallback when introspection fails. Outputs are keyed by
+//! their sink name and carry the monitor source the server reports for them.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,11 +18,42 @@ const PACTL_TIMEOUT: Duration = Duration::from_secs(4);
 
 static PACTL_FAILURE_LOGGED: AtomicBool = AtomicBool::new(false);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct AudioDevice {
+    /// Descriptive name ("MV-SILICON GS3 · USB").
     pub name: String,
+    /// Stable selection key: the source name (inputs) or the sink name (outputs).
     pub id: String,
     pub is_input: bool,
+    /// Full technical identifier, shown under "Ver detalles".
+    #[serde(default)]
+    pub detail: String,
+    /// Outputs: the source that records what plays there (`monitor_source_name`).
+    #[serde(default)]
+    pub monitor_source: Option<String>,
+}
+
+/// Plain bus name for `device.bus` ("usb" → "USB").
+pub fn bus_label(bus: &str) -> Option<&'static str> {
+    match bus.trim().to_ascii_lowercase().as_str() {
+        "usb" => Some("USB"),
+        "bluetooth" => Some("Bluetooth"),
+        "pci" | "isa" => Some("Integrado"),
+        "firewire" => Some("FireWire"),
+        "hdmi" => Some("HDMI"),
+        _ => None,
+    }
+}
+
+/// "Description · Bus" unless the description already names the bus.
+pub fn descriptive_name(description: &str, bus: Option<&str>) -> String {
+    let description = description.trim();
+    match bus.and_then(bus_label) {
+        Some(label) if !description.to_lowercase().contains(&label.to_lowercase()) => {
+            format!("{description} · {label}")
+        }
+        _ => description.to_string(),
+    }
 }
 
 fn pactl_candidates() -> Vec<String> {
@@ -107,6 +139,8 @@ fn parse_input_devices(output: &str) -> Vec<AudioDevice> {
             name: source_name.to_string(),
             id: source_name.to_string(),
             is_input: true,
+            detail: source_name.to_string(),
+            monitor_source: None,
         })
         .collect()
 }
@@ -117,10 +151,32 @@ fn parse_output_devices(output: &str) -> Vec<AudioDevice> {
         .filter_map(parse_short_list_name)
         .map(|sink_name| AudioDevice {
             name: sink_name.to_string(),
-            id: format!("{}.monitor", sink_name),
+            id: sink_name.to_string(),
             is_input: false,
+            detail: sink_name.to_string(),
+            monitor_source: None,
         })
         .collect()
+}
+
+/// Maps sink names to the monitor source `pactl list sinks` reports ("Monitor Source:").
+fn parse_monitor_sources(output: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let mut current_name: Option<String> = None;
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(name) = trimmed.strip_prefix("Name:") {
+            current_name = Some(name.trim().to_string());
+        } else if let Some(monitor) = trimmed.strip_prefix("Monitor Source:") {
+            if let Some(name) = current_name.clone() {
+                let monitor = monitor.trim();
+                if !monitor.is_empty() {
+                    map.insert(name, monitor.to_string());
+                }
+            }
+        }
+    }
+    map
 }
 
 /// Maps device names to their human description from `pactl list sources|sinks`
@@ -145,14 +201,9 @@ fn parse_descriptions(output: &str) -> HashMap<String, String> {
 }
 
 /// Replaces technical device names with their description when one is known.
-fn apply_descriptions(
-    devices: &mut [AudioDevice],
-    descriptions: &HashMap<String, String>,
-    strip: &str,
-) {
+fn apply_descriptions(devices: &mut [AudioDevice], descriptions: &HashMap<String, String>) {
     for device in devices {
-        let key = device.id.strip_suffix(strip).unwrap_or(&device.id);
-        if let Some(description) = descriptions.get(key) {
+        if let Some(description) = descriptions.get(&device.id) {
             device.name = description.clone();
         }
     }
@@ -160,13 +211,17 @@ fn apply_descriptions(
 
 fn describe_inputs(devices: &mut [AudioDevice]) {
     if let Some(list) = run_pactl(&["list", "sources"]) {
-        apply_descriptions(devices, &parse_descriptions(&list), "");
+        apply_descriptions(devices, &parse_descriptions(&list));
     }
 }
 
 fn describe_outputs(devices: &mut [AudioDevice]) {
     if let Some(list) = run_pactl(&["list", "sinks"]) {
-        apply_descriptions(devices, &parse_descriptions(&list), ".monitor");
+        apply_descriptions(devices, &parse_descriptions(&list));
+        let monitors = parse_monitor_sources(&list);
+        for device in devices.iter_mut() {
+            device.monitor_source = monitors.get(&device.id).cloned();
+        }
     }
 }
 
@@ -184,28 +239,6 @@ fn parse_default_from_info(output: &str, key: &str) -> Option<String> {
             None
         }
     })
-}
-
-fn default_source_name() -> Option<String> {
-    let from_direct = run_pactl(&["get-default-source"])
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty());
-    if from_direct.is_some() {
-        return from_direct;
-    }
-
-    run_pactl(&["info"]).and_then(|v| parse_default_from_info(&v, "Default Source"))
-}
-
-fn default_sink_name() -> Option<String> {
-    let from_direct = run_pactl(&["get-default-sink"])
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty());
-    if from_direct.is_some() {
-        return from_direct;
-    }
-
-    run_pactl(&["info"]).and_then(|v| parse_default_from_info(&v, "Default Sink"))
 }
 
 /// Microphones the audio server reports (no fallback entry), with friendly names.
@@ -238,28 +271,52 @@ fn real_output_devices() -> Vec<AudioDevice> {
     devices
 }
 
-/// What the audio server answered, for the environment checks.
+/// What the audio server answered, for the environment checks and the device pickers.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AudioProbe {
-    /// `pactl info` succeeded: the sound service answers.
+    /// The sound service answers.
     pub server_reachable: bool,
-    /// Real microphones (no placeholder).
+    /// Real microphones (no placeholder, monitors excluded).
     pub inputs: Vec<AudioDevice>,
-    /// Real outputs (no placeholder).
+    /// Real outputs (no placeholder), with their monitor sources.
     pub outputs: Vec<AudioDevice>,
+    pub default_source: Option<String>,
+    pub default_sink: Option<String>,
 }
 
-/// Asks the audio server whether it answers and which devices it has. Every call has
-/// a timeout, so this never blocks for long (still, call it off the UI thread).
-pub fn probe_audio() -> AudioProbe {
-    let server_reachable = run_pactl(&["info"]).is_some();
-    if !server_reachable {
-        return AudioProbe::default();
+impl AudioProbe {
+    /// Monitor source of the output `sink` (the system track records it).
+    pub fn monitor_of(&self, sink: &str) -> Option<&str> {
+        self.outputs
+            .iter()
+            .find(|d| d.id == sink)
+            .and_then(|d| d.monitor_source.as_deref())
     }
+}
+
+/// Asks the audio server whether it answers and which devices it has: introspection
+/// first, `pactl` as a fallback. Every call has a timeout, so this never blocks for long
+/// (still, prefer calling it off the UI thread).
+pub fn probe_audio() -> AudioProbe {
+    match crate::capture::pulse::discover_devices() {
+        Ok(probe) => probe,
+        Err(e) => {
+            eprintln!("[audio_devices] introspección no disponible ({e}); se usa pactl");
+            probe_with_pactl()
+        }
+    }
+}
+
+fn probe_with_pactl() -> AudioProbe {
+    let Some(info) = run_pactl(&["info"]) else {
+        return AudioProbe::default();
+    };
     AudioProbe {
-        server_reachable,
+        server_reachable: true,
         inputs: real_input_devices(),
         outputs: real_output_devices(),
+        default_source: parse_default_from_info(&info, "Default Source"),
+        default_sink: parse_default_from_info(&info, "Default Sink"),
     }
 }
 
@@ -270,69 +327,52 @@ pub fn with_input_fallback(mut devices: Vec<AudioDevice>) -> Vec<AudioDevice> {
             name: "Micrófono predeterminado".to_string(),
             id: "default".to_string(),
             is_input: true,
+            detail: "default".to_string(),
+            monitor_source: None,
         });
     }
     devices
 }
 
-/// Device list for pickers: the real outputs, or one "default" placeholder.
+/// Device list for pickers: the real outputs, or one "default" placeholder (whose
+/// monitor is the server's `@DEFAULT_MONITOR@` alias).
 pub fn with_output_fallback(mut devices: Vec<AudioDevice>) -> Vec<AudioDevice> {
     if devices.is_empty() {
         devices.push(AudioDevice {
             name: "Salida predeterminada".to_string(),
-            id: "default.monitor".to_string(),
+            id: "default".to_string(),
             is_input: false,
+            detail: "@DEFAULT_MONITOR@".to_string(),
+            monitor_source: Some("@DEFAULT_MONITOR@".to_string()),
         });
     }
     devices
 }
 
+/// Index of the saved device in `devices`. Settings written before 1.6 stored outputs as
+/// `<sink>.monitor`; that value still selects the sink.
+pub fn saved_device_index(devices: &[AudioDevice], saved: Option<&str>) -> Option<usize> {
+    let saved = saved?.trim();
+    devices.iter().position(|d| d.id == saved).or_else(|| {
+        let legacy = saved.strip_suffix(".monitor")?;
+        devices.iter().position(|d| d.id == legacy)
+    })
+}
+
+/// Inputs and outputs for the pickers (with placeholders when the server lists none).
+pub fn get_devices() -> AudioProbe {
+    let mut probe = probe_audio();
+    probe.inputs = with_input_fallback(std::mem::take(&mut probe.inputs));
+    probe.outputs = with_output_fallback(std::mem::take(&mut probe.outputs));
+    probe
+}
+
 pub fn get_input_devices() -> Vec<AudioDevice> {
-    let mut devices = real_input_devices();
-
-    if devices.is_empty() {
-        if let Some(default_source) = default_source_name() {
-            devices.push(AudioDevice {
-                name: default_source.clone(),
-                id: default_source,
-                is_input: true,
-            });
-        }
-    }
-
-    with_input_fallback(devices)
+    get_devices().inputs
 }
 
 pub fn get_output_devices() -> Vec<AudioDevice> {
-    let mut devices = real_output_devices();
-
-    if devices.is_empty() {
-        if let Some(default_sink) = default_sink_name() {
-            devices.push(AudioDevice {
-                name: default_sink.clone(),
-                id: format!("{}.monitor", default_sink),
-                is_input: false,
-            });
-        }
-    }
-
-    with_output_fallback(devices)
-}
-
-pub fn get_default_input_device() -> Option<AudioDevice> {
-    default_source_name().map(|name| AudioDevice {
-        name: name.clone(),
-        id: name,
-        is_input: true,
-    })
-}
-
-pub fn get_default_output_device() -> Option<AudioDevice> {
-    default_sink_name().map(|name| AudioDevice {
-        name: name.clone(),
-        id: format!("{}.monitor", name),
-        is_input: false,
-    })
+    get_devices().outputs
 }
 
 /// Returns the directory where Whisper models are stored.
@@ -487,6 +527,16 @@ pub struct AppSettings {
     pub theme_mode: ThemeMode,
     /// The first-run assistant was finished or skipped.
     pub onboarding_completed: bool,
+    /// What a recording captures: microphone and/or system output.
+    pub capture_mode: crate::capture::CaptureMode,
+    /// The user accepted recording the system output (asked once to people who
+    /// recorded only the microphone with older versions).
+    pub system_capture_confirmed: bool,
+    /// Record the monitor of whatever output is the default when recording starts,
+    /// instead of the chosen one ("Opciones avanzadas").
+    pub follow_default_output: bool,
+    /// Last origin declared in "Nueva grabación" (Google Meet, Zoom…).
+    pub last_source_app: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -526,6 +576,10 @@ impl Default for AppSettings {
             custom_prompt_decisions: String::new(),
             theme_mode: ThemeMode::default(),
             onboarding_completed: false,
+            capture_mode: crate::capture::CaptureMode::default(),
+            system_capture_confirmed: false,
+            follow_default_output: false,
+            last_source_app: None,
         }
     }
 }
@@ -593,20 +647,99 @@ mod tests {
     }
 
     #[test]
-    fn parse_output_devices_builds_monitor_ids() {
+    fn parse_output_devices_keys_outputs_by_sink_name() {
         let output = "0\talsa_output.pci-0000_00_1f.3.analog-stereo\tmodule-alsa-card.c\t...\n1\tbluez_output.XX_XX_XX_XX_XX_XX.a2dp-sink\tmodule-bluez5-device.c\t...\n";
         let devices = parse_output_devices(output);
 
         assert_eq!(devices.len(), 2);
+        assert_eq!(devices[0].id, "alsa_output.pci-0000_00_1f.3.analog-stereo");
+        assert_eq!(devices[1].id, "bluez_output.XX_XX_XX_XX_XX_XX.a2dp-sink");
         assert_eq!(
-            devices[0].id,
-            "alsa_output.pci-0000_00_1f.3.analog-stereo.monitor"
-        );
-        assert_eq!(
-            devices[1].id,
-            "bluez_output.XX_XX_XX_XX_XX_XX.a2dp-sink.monitor"
+            devices[0].monitor_source, None,
+            "never built by appending a suffix"
         );
         assert!(!devices[0].is_input);
+    }
+
+    #[test]
+    fn monitor_sources_come_from_what_the_server_reports() {
+        let output = "Sink #0\n\tName: alsa_output.usb-GS3\n\tDescription: Auriculares GS3\n\tMonitor Source: alsa_output.usb-GS3.monitor\nSink #1\n\tName: virtual\n\tMonitor Source: virtual-capture\n";
+        let map = parse_monitor_sources(output);
+        assert_eq!(
+            map.get("virtual").map(String::as_str),
+            Some("virtual-capture")
+        );
+        assert_eq!(map.len(), 2);
+        let probe = AudioProbe {
+            outputs: vec![AudioDevice {
+                id: "virtual".into(),
+                monitor_source: Some("virtual-capture".into()),
+                ..AudioDevice::default()
+            }],
+            ..AudioProbe::default()
+        };
+        assert_eq!(probe.monitor_of("virtual"), Some("virtual-capture"));
+        assert_eq!(probe.monitor_of("other"), None);
+    }
+
+    #[test]
+    fn descriptive_names_add_the_bus_once() {
+        assert_eq!(
+            descriptive_name("MV-SILICON GS3", Some("usb")),
+            "MV-SILICON GS3 · USB"
+        );
+        assert_eq!(
+            descriptive_name("Micrófono USB", Some("usb")),
+            "Micrófono USB"
+        );
+        assert_eq!(
+            descriptive_name("Audio interno Estéreo analógico", Some("pci")),
+            "Audio interno Estéreo analógico · Integrado"
+        );
+        assert_eq!(descriptive_name(" Virtual ", None), "Virtual");
+        assert_eq!(descriptive_name("X", Some("weird")), "X");
+    }
+
+    #[test]
+    fn saved_device_accepts_legacy_monitor_ids() {
+        let devices = vec![
+            AudioDevice {
+                id: "alsa_output.a".into(),
+                ..AudioDevice::default()
+            },
+            AudioDevice {
+                id: "alsa_output.b".into(),
+                ..AudioDevice::default()
+            },
+        ];
+        assert_eq!(saved_device_index(&devices, Some("alsa_output.b")), Some(1));
+        assert_eq!(
+            saved_device_index(&devices, Some("alsa_output.b.monitor")),
+            Some(1)
+        );
+        assert_eq!(saved_device_index(&devices, Some("gone")), None);
+        assert_eq!(saved_device_index(&devices, None), None);
+    }
+
+    #[test]
+    fn capture_settings_default_to_both_tracks_and_load_from_old_files() {
+        let old = "recordings_folder = \"/tmp/rec\"\n";
+        let settings: AppSettings = toml::from_str(old).expect("old settings must load");
+        assert_eq!(
+            settings.capture_mode,
+            crate::capture::CaptureMode::MicAndSystem
+        );
+        assert!(!settings.system_capture_confirmed);
+        assert!(!settings.follow_default_output);
+        let mine = AppSettings {
+            capture_mode: crate::capture::CaptureMode::MicOnly,
+            last_source_app: Some("Zoom".into()),
+            ..AppSettings::default()
+        };
+        let text = toml::to_string_pretty(&mine).expect("serialize");
+        let back: AppSettings = toml::from_str(&text).expect("deserialize");
+        assert_eq!(back.capture_mode, crate::capture::CaptureMode::MicOnly);
+        assert_eq!(back.last_source_app.as_deref(), Some("Zoom"));
     }
 
     #[test]
@@ -659,13 +792,13 @@ mod tests {
         let mut devices = vec![
             AudioDevice {
                 name: "alsa_output.pci.analog-stereo".into(),
-                id: "alsa_output.pci.analog-stereo.monitor".into(),
-                is_input: false,
+                id: "alsa_output.pci.analog-stereo".into(),
+                ..AudioDevice::default()
             },
             AudioDevice {
                 name: "bluez_output.x".into(),
-                id: "bluez_output.x.monitor".into(),
-                is_input: false,
+                id: "bluez_output.x".into(),
+                ..AudioDevice::default()
             },
         ];
         let mut map = HashMap::new();
@@ -673,9 +806,9 @@ mod tests {
             "alsa_output.pci.analog-stereo".to_string(),
             "Altavoces integrados".to_string(),
         );
-        apply_descriptions(&mut devices, &map, ".monitor");
+        apply_descriptions(&mut devices, &map);
         assert_eq!(devices[0].name, "Altavoces integrados");
-        assert_eq!(devices[0].id, "alsa_output.pci.analog-stereo.monitor");
+        assert_eq!(devices[0].id, "alsa_output.pci.analog-stereo");
         assert_eq!(
             devices[1].name, "bluez_output.x",
             "unknown devices keep their name"
@@ -688,11 +821,16 @@ mod tests {
         assert_eq!(inputs.len(), 1);
         assert_eq!(inputs[0].id, "default");
         let outputs = with_output_fallback(Vec::new());
-        assert_eq!(outputs[0].id, "default.monitor");
+        assert_eq!(outputs[0].id, "default");
+        assert_eq!(
+            outputs[0].monitor_source.as_deref(),
+            Some("@DEFAULT_MONITOR@")
+        );
         let real = vec![AudioDevice {
             name: "Mic".into(),
             id: "mic".into(),
             is_input: true,
+            ..AudioDevice::default()
         }];
         assert_eq!(with_input_fallback(real.clone()), real);
     }

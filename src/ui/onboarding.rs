@@ -2,21 +2,19 @@
 //! sound, transcription, optional AI). "Omitir" is always available and it never blocks
 //! recording. It reopens from "Estado y ayuda" and Ajustes → Sistema.
 
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
-};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Layout, Rect, Vec2};
 use egui_phosphor::regular as icons;
 
+use super::capture::Metered;
 use super::components::{self, ActionButton, ButtonKind, IconTextStyle, NoticeKind};
 use super::health::check_row;
 use super::settings::device_combo;
 use super::theme::*;
 use super::App;
-use crate::audio::{level_meter_percent, spawn_system_audio_recorder, CaptureErrorSlot};
+use crate::capture::engine::{OpenState, TrackRequest};
+use crate::capture::TrackKind;
 use crate::health::{CheckGroup, CheckId, CheckStatus, FixAction};
 
 /// The microphone test stops by itself after this long.
@@ -54,12 +52,9 @@ impl OnboardingStep {
     }
 }
 
-/// A short capture of the chosen microphone to show a live level.
+/// A short levels-only capture of the chosen microphone (nothing is kept).
 pub(super) struct MicTest {
-    flag: Arc<AtomicBool>,
-    audio: Arc<Mutex<Vec<f32>>>,
-    wave: Arc<Mutex<Vec<f32>>>,
-    error: CaptureErrorSlot,
+    metered: Metered,
     started: Instant,
     heard: bool,
 }
@@ -89,36 +84,23 @@ impl App {
             return;
         }
         self.stop_mic_test();
-        let source = self
-            .input_devices
-            .get(self.selected_input_index)
-            .map(|(_, id)| id.clone())
-            .unwrap_or_default();
-        let test = MicTest {
-            flag: Arc::new(AtomicBool::new(true)),
-            audio: Arc::new(Mutex::new(Vec::new())),
-            wave: Arc::new(Mutex::new(Vec::new())),
-            error: Arc::new(Mutex::new(None)),
+        let Some((source, name)) = self.mic_source() else {
+            return;
+        };
+        let request = TrackRequest {
+            track: TrackKind::Mic,
+            source,
+        };
+        self.mic_test = Some(MicTest {
+            metered: Metered::open_levels(vec![(request, name)]),
             started: Instant::now(),
             heard: false,
-        };
-        // Detached: the thread ends on its own when the flag goes down.
-        drop(spawn_system_audio_recorder(
-            test.flag.clone(),
-            Arc::new(AtomicBool::new(false)),
-            test.audio.clone(),
-            test.wave.clone(),
-            source,
-            None,
-            Some(test.error.clone()),
-        ));
-        self.mic_test = Some(test);
+        });
     }
 
     pub(super) fn stop_mic_test(&mut self) {
-        if let Some(test) = self.mic_test.take() {
-            test.flag.store(false, Ordering::SeqCst);
-        }
+        // Dropping the engine stops and joins its threads.
+        self.mic_test = None;
     }
 
     /// Full-window assistant (the sidebar is hidden while it is open).
@@ -350,16 +332,13 @@ impl App {
         let Some(test) = self.mic_test.as_mut() else {
             return;
         };
-        let failed = test.error.lock().ok().and_then(|e| *e).is_some();
-        let level = test
-            .wave
-            .lock()
-            .map(|w| level_meter_percent(&w))
-            .unwrap_or(0);
-        if let Ok(mut audio) = test.audio.lock() {
-            // Only the live level matters; nothing is kept.
-            audio.clear();
+        let state = test.metered.engine.open_state();
+        if state == OpenState::Ready && !test.metered.engine.is_started() {
+            test.metered.engine.start();
         }
+        test.metered.pump();
+        let failed = matches!(state, OpenState::Blocked(_));
+        let level = test.metered.meter_percent(TrackKind::Mic);
         test.heard |= level >= MIC_HEARD_LEVEL;
         let heard = test.heard;
         let expired = test.started.elapsed() >= MIC_TEST_DURATION;

@@ -370,6 +370,25 @@ pub fn parse_df_available(output: &str) -> Option<u64> {
     kib.checked_mul(1024)
 }
 
+/// Free bytes where `folder` lives (`df`, with a timeout). Blocks briefly: call it off
+/// the UI thread.
+pub fn free_space(folder: &Path) -> Option<u64> {
+    let target = folder.to_string_lossy();
+    run_with_timeout("df", &["-Pk", target.as_ref()], PROBE_TIMEOUT)
+        .ok()
+        .filter(|out| out.success())
+        .and_then(|out| parse_df_available(&out.stdout))
+}
+
+/// "Espacio libre: 120 GB (unas 173 horas de grabación)".
+pub fn free_space_label(free_bytes: u64) -> String {
+    format!(
+        "Espacio libre: {} ({} de grabación)",
+        format_bytes(free_bytes),
+        format_hours(recording_hours_that_fit(free_bytes))
+    )
+}
+
 /// Whether `header` starts like a whisper.cpp GGML model.
 pub fn is_ggml_header(header: &[u8]) -> bool {
     header.len() >= GGML_MAGIC.len() && header[..GGML_MAGIC.len()] == GGML_MAGIC
@@ -831,11 +850,7 @@ impl HealthProbe for SystemProbe {
             let _ = std::fs::remove_file(&probe);
             ok
         };
-        let target = folder.to_string_lossy();
-        let free_bytes = run_with_timeout("df", &["-Pk", target.as_ref()], PROBE_TIMEOUT)
-            .ok()
-            .filter(|out| out.success())
-            .and_then(|out| parse_df_available(&out.stdout));
+        let free_bytes = free_space(folder);
         StorageProbe {
             writable,
             free_bytes,
@@ -909,6 +924,8 @@ impl HealthProbe for FakeProbe {
             name: name.to_string(),
             id: id.to_string(),
             is_input,
+            detail: id.to_string(),
+            monitor_source: (!is_input).then(|| format!("{id}.monitor")),
         };
         AudioProbe {
             server_reachable: true,
@@ -925,10 +942,12 @@ impl HealthProbe for FakeProbe {
             } else {
                 vec![device(
                     "Altavoces integrados",
-                    "alsa_output.pci.analog-stereo.monitor",
+                    "alsa_output.pci.analog-stereo",
                     false,
                 )]
             },
+            default_source: None,
+            default_sink: None,
         }
     }
 
@@ -984,6 +1003,18 @@ pub fn default_probe() -> Box<dyn HealthProbe + Send> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn free_space_label_tells_bytes_and_recording_time() {
+        assert_eq!(
+            free_space_label(120_000_000_000),
+            "Espacio libre: 120 GB (unas 173 horas de grabación)"
+        );
+        assert_eq!(
+            free_space_label(300_000_000),
+            "Espacio libre: 300 MB (menos de 1 hora de grabación)"
+        );
+    }
 
     fn config() -> HealthConfig {
         HealthConfig {

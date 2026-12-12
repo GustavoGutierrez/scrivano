@@ -90,6 +90,15 @@ impl App {
                         ui.set_max_width(CONTENT_MAX_WIDTH.min(ui.available_width()));
                         self.detail_header(ui, entry, &mut actions);
                         ui.add_space(SPACE_16);
+                        // Text still being created for this recording: progress, cancel,
+                        // retry (the audio is already saved).
+                        if self.job_recording_id() == Some(entry.id) {
+                            components::card_frame(ui).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                self.processing_card(ui);
+                            });
+                            ui.add_space(SPACE_16);
+                        }
                         components::tab_bar(
                             ui,
                             &mut self.detail_tab,

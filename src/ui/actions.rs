@@ -10,6 +10,14 @@ impl App {
     /// Plays, pauses or resumes `entry`. Errors are shown to the user.
     #[cfg(feature = "audio-playback")]
     pub(super) fn toggle_playback(&mut self, entry: &RecordingEntry) {
+        let playing = self.current_playing_id == Some(entry.id)
+            && self.audio_player.as_ref().is_some_and(|p| p.is_playing());
+        if !playing {
+            if let Some(reason) = self.playback_blocked_reason() {
+                self.show_info(reason);
+                return;
+            }
+        }
         let Some(player) = self.audio_player.as_mut() else {
             self.show_error("No se encontró una salida de sonido para reproducir el audio.");
             return;
@@ -30,6 +38,10 @@ impl App {
     /// Starts `entry` from the beginning, or from `from_secs`.
     #[cfg(feature = "audio-playback")]
     pub(super) fn start_playback(&mut self, entry: &RecordingEntry, from_secs: Option<f64>) {
+        if let Some(reason) = self.playback_blocked_reason() {
+            self.show_info(reason);
+            return;
+        }
         let wav_path = wav_path_of(entry);
         if !std::path::Path::new(&wav_path).exists() {
             eprintln!("[playback] WAV file not found: {}", wav_path);

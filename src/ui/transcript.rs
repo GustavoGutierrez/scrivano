@@ -5,7 +5,7 @@
 use eframe::egui::{self, text::LayoutJob, Align, FontId, Layout, TextFormat};
 use egui_phosphor::regular as icons;
 
-use super::components::{self, ActionButton, ButtonKind};
+use super::components::{self, ActionButton, ButtonKind, IconTextStyle};
 use super::player::PlayerMode;
 use super::theme::*;
 use super::{App, SegmentEdit};
@@ -354,6 +354,19 @@ fn segment_text(
         }
         ui.with_layout(Layout::top_down(Align::Min), |ui| {
             ui.add_space(SPACE_8);
+            // Dual-track recordings: whose voice it is (icon + text, colour of the track).
+            if let Some(label) = segment.speaker_label.as_deref().filter(|l| !l.is_empty()) {
+                let (glyph, color) = match segment.track.as_deref() {
+                    Some("system") => (icons::SPEAKER_HIGH, p.track_system),
+                    _ => (icons::MICROPHONE, p.track_mic),
+                };
+                components::icon_text(
+                    ui,
+                    glyph,
+                    label,
+                    IconTextStyle::meta(p.text_secondary).icon_color(color),
+                );
+            }
             let job = highlighted_job(segment.display_text().trim(), query, p);
             ui.add(egui::Label::new(job).wrap(true));
             if segment.is_edited() {

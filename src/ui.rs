@@ -11,34 +11,33 @@
 //! - `settings` / `about`: settings sections (central)
 //! - `health`: "Estado y ayuda" (environment checks, permission guide, FAQ)
 //! - `onboarding`: first-run assistant
-//! - `actions` / `lifecycle`: non-rendering behaviour
+//! - `actions` / `capture`: non-rendering behaviour (capture controller, background job)
 
 use std::{
     collections::{HashMap, HashSet},
     sync::{
-        atomic::{AtomicBool, AtomicI32, Ordering},
+        atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    thread::JoinHandle,
+    time::Instant,
 };
 
 use eframe::egui;
 use whisper_rs::WhisperContext;
 
 use crate::appearance::{detect_desktop_theme, ResolvedTheme};
-use crate::audio::CaptureErrorSlot;
-use crate::audio_chunker::AudioChunker;
-use crate::audio_devices::{get_input_devices, get_output_devices, scan_models, AppSettings};
+use crate::audio_devices::{get_devices, saved_device_index, scan_models, AppSettings};
 use crate::database::{Database, RecordingEntry, Summary, TranscriptSegment};
 use crate::library_index::{DateGroup, LibraryRow, Selection};
 use crate::ollama;
 use crate::recording_filter::{sanitize_filter, RecordingFilter};
-use crate::recording_session::{ManifestEntry, RecordingSession};
 
 #[path = "ui/about.rs"]
 mod about;
 #[path = "ui/actions.rs"]
 mod actions;
+#[path = "ui/capture.rs"]
+mod capture;
 #[path = "ui/components.rs"]
 mod components;
 #[path = "ui/detail.rs"]
@@ -47,8 +46,6 @@ mod detail;
 mod health;
 #[path = "ui/library.rs"]
 mod library;
-#[path = "ui/lifecycle.rs"]
-mod lifecycle;
 #[path = "ui/onboarding.rs"]
 mod onboarding;
 #[path = "ui/player.rs"]
@@ -59,8 +56,6 @@ mod recording;
 mod settings;
 #[path = "ui/shell.rs"]
 mod shell;
-#[path = "ui/spectrum.rs"]
-mod spectrum;
 #[path = "ui/theme.rs"]
 mod theme;
 #[path = "ui/transcript.rs"]
@@ -157,21 +152,12 @@ struct LibraryRowsCache {
     offsets: Vec<f32>,
 }
 
-type PendingHighlight = (f64, Option<String>);
-type PendingHighlights = Arc<Mutex<Vec<PendingHighlight>>>;
-
 /// Theme currently applied to the egui context, plus the eframe-reported system theme at
 /// that moment (eframe overwrites the visuals when the OS theme changes, so a change there
 /// must trigger a re-apply).
 type AppliedTheme = (ResolvedTheme, Option<eframe::Theme>);
 
 pub struct App {
-    pub recording: Arc<AtomicBool>,
-    recording_paused: Arc<AtomicBool>,
-    pub audio_buffer: Arc<Mutex<Vec<f32>>>,
-    pub waveform_buffer: Arc<Mutex<Vec<f32>>>,
-    pub transcript: Arc<Mutex<String>>,
-    transcript_edit: String,
     /// `None` when no model could be loaded: recording still works, transcription not.
     whisper_ctx: Option<Arc<WhisperContext>>,
     // ── Navigation ────────────────────────────────────────────────────────────
@@ -225,7 +211,9 @@ pub struct App {
     selected_input_index: usize,
     selected_output_index: usize,
     settings: AppSettings,
-    is_transcribing: Arc<AtomicBool>,
+    /// Monitor source of every output (sink name → source the server reported).
+    output_monitors: HashMap<String, String>,
+    default_sink: Option<String>,
     available_models: Vec<(String, String)>,
     selected_model_index: usize,
     model_changed: bool,
@@ -234,19 +222,22 @@ pub struct App {
     ollama_models: Vec<String>,
     ollama_selected_index: usize,
     ollama_enabled: bool,
-    is_improving: Arc<AtomicBool>,
-    // ── Progress tracking ─────────────────────────────────────────────────────
-    /// Transcription progress 0-100. -1 = idle.
-    transcribe_progress: Arc<AtomicI32>,
-    /// Ollama improvement progress 0-100. -1 = idle.
-    ollama_progress: Arc<AtomicI32>,
-    // ── Recording timing ──────────────────────────────────────────────────────
-    recording_start: Option<std::time::Instant>,
-    recording_start_timestamp: Option<String>,
-    last_recording_duration: f64,
-    // ── Highlights ────────────────────────────────────────────────────────────
-    current_recording_id: Option<i64>,
-    pending_highlights: PendingHighlights,
+    // ── Capture (see `capture.rs`) ─────────────────────────────────────────────
+    /// Recording in progress, from "Iniciar" until "Finalizar".
+    capture: Option<capture::LiveCapture>,
+    precheck: capture::Precheck,
+    /// Saving and processing of the last finished (or recovered) recording.
+    job: Option<crate::processing::Job>,
+    job_reported: bool,
+    write_error_reported: bool,
+    /// Interrupted sessions offered for recovery.
+    recoverable: Vec<capture::RecoverableSession>,
+    /// Live levels shown in Ajustes → Audio (closed when not drawn).
+    preview: Option<capture::Metered>,
+    preview_wanted: bool,
+    audio_test: Option<capture::AudioTest>,
+    free_space: Arc<Mutex<Option<u64>>>,
+    free_space_checked: Option<Instant>,
     // ── Database & library ────────────────────────────────────────────────────
     db: Option<Database>,
     recordings: Vec<RecordingEntry>,
@@ -280,108 +271,12 @@ pub struct App {
     summaries_cache: HashMap<i64, Vec<Summary>>,
     generating_summaries: Arc<Mutex<HashMap<i64, Vec<String>>>>, // recording_id -> templates
     summary_generation_complete: Arc<AtomicBool>,
-    // ── Smooth spectrum animation ──────────────────────────────────────────
-    spectrum_bars: Vec<f32>,
-    spectrum_peak: Vec<f32>,
-    // ── Stopping delay ───────────────────────────────────────────────────────
-    is_stopping: bool,
-    stop_requested_time: Option<std::time::Instant>,
-    chunk_ui_state: Arc<Mutex<ChunkUiState>>,
-    chunk_pipeline: Option<Arc<Mutex<ChunkPipeline>>>,
-    recorder_thread: Option<JoinHandle<()>>,
-    /// Failure reported by the capture thread of the current recording.
-    capture_error: CaptureErrorSlot,
     // ── Environment checks and first-run assistant ───────────────────────────
     health: health::HealthState,
     onboarding: Option<onboarding::OnboardingStep>,
     mic_test: Option<onboarding::MicTest>,
     /// Port field of the Ollama settings (text while editing).
     ollama_port_text: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct ChunkUiState {
-    active_chunk_index: u32,
-    closed_chunks: u32,
-    successful_chunks: u32,
-    failed_chunks: Vec<u32>,
-    retry_target: Option<u32>,
-}
-
-impl ChunkUiState {
-    fn on_chunk_rotated(&mut self, chunk_index: u32) {
-        self.active_chunk_index = chunk_index;
-    }
-
-    fn on_chunk_closed(&mut self, chunk_index: u32, success: bool) {
-        self.closed_chunks += 1;
-        if success {
-            self.successful_chunks += 1;
-            self.failed_chunks.retain(|c| *c != chunk_index);
-            if self.retry_target == Some(chunk_index) {
-                self.retry_target = None;
-            }
-        } else if !self.failed_chunks.contains(&chunk_index) {
-            self.failed_chunks.push(chunk_index);
-        }
-    }
-
-    fn mark_retry_requested(&mut self, chunk_index: u32) {
-        if self.failed_chunks.contains(&chunk_index) {
-            self.retry_target = Some(chunk_index);
-        }
-    }
-
-    fn progress_percent(&self) -> i32 {
-        if self.closed_chunks == 0 {
-            return 0;
-        }
-        ((self.successful_chunks * 100) / self.closed_chunks) as i32
-    }
-}
-
-struct ChunkPipeline {
-    session: RecordingSession,
-    chunker: AudioChunker,
-    ui_state: Arc<Mutex<ChunkUiState>>,
-}
-
-impl ChunkPipeline {
-    fn new(session: RecordingSession, ui_state: Arc<Mutex<ChunkUiState>>) -> Self {
-        Self {
-            chunker: AudioChunker::new(&session.session_dir, 16_000, 25, 5),
-            session,
-            ui_state,
-        }
-    }
-
-    fn push_samples(&mut self, samples: &[f32]) {
-        let closed = match self.chunker.push_samples(samples) {
-            Ok(closed) => closed,
-            Err(_) => return,
-        };
-
-        for chunk in closed {
-            let filename = chunk
-                .path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or_default()
-                .to_string();
-
-            let entry = ManifestEntry {
-                chunk_index: chunk.chunk_index,
-                filename,
-                start_sample: chunk.start_sample,
-                end_sample: chunk.end_sample,
-            };
-            let append_ok = self.session.append(&entry).is_ok();
-
-            let mut ui_state = self.ui_state.lock().unwrap();
-            ui_state.on_chunk_rotated(chunk.chunk_index + 1);
-            ui_state.on_chunk_closed(chunk.chunk_index, append_ok);
-        }
-    }
 }
 
 impl App {
@@ -394,29 +289,36 @@ impl App {
         ollama::set_endpoint(&settings.ollama_host, settings.ollama_port);
         let logo_source = decode_sidebar_logo();
 
-        let input_devices: Vec<(String, String)> = get_input_devices()
-            .into_iter()
-            .map(|d| (d.name.clone(), d.id.clone()))
+        let mut settings = settings;
+        let probe = get_devices();
+        let input_devices: Vec<(String, String)> = device_pairs(&probe.inputs);
+        let selected_input_index =
+            saved_device_index(&probe.inputs, settings.input_device_id.as_deref()).unwrap_or(0);
+        let output_devices: Vec<(String, String)> = device_pairs(&probe.outputs);
+        let selected_output_index =
+            saved_device_index(&probe.outputs, settings.output_device_id.as_deref()).unwrap_or(0);
+        // Outputs used to be saved as "<sink>.monitor"; they are keyed by sink name now.
+        if let Some((_, id)) = output_devices.get(selected_output_index) {
+            if settings.output_device_id.is_some() {
+                settings.output_device_id = Some(id.clone());
+            }
+        }
+        let output_monitors: HashMap<String, String> = probe
+            .outputs
+            .iter()
+            .filter_map(|d| d.monitor_source.clone().map(|m| (d.id.clone(), m)))
             .collect();
-        let input_count = input_devices.len();
-        let selected_input_index = settings
-            .input_device_id
-            .as_ref()
-            .and_then(|id| input_devices.iter().position(|(_, did)| did == id))
-            .unwrap_or(0)
-            .min(input_count.saturating_sub(1));
-
-        let output_devices: Vec<(String, String)> = get_output_devices()
-            .into_iter()
-            .map(|d| (d.name.clone(), d.id.clone()))
-            .collect();
-        let output_count = output_devices.len();
-        let selected_output_index = settings
-            .output_device_id
-            .as_ref()
-            .and_then(|id| output_devices.iter().position(|(_, did)| did == id))
-            .unwrap_or(0)
-            .min(output_count.saturating_sub(1));
+        let default_sink = probe.default_sink.clone();
+        let recoverable =
+            capture::find_recoverable(std::path::Path::new(&settings.recordings_folder));
+        let precheck = capture::Precheck {
+            title: String::new(),
+            source_app: settings
+                .last_source_app
+                .as_deref()
+                .and_then(|app| capture::SOURCE_APPS.iter().position(|a| *a == app)),
+            confirm_system: false,
+        };
 
         let available_models = scan_models();
         let current_model = settings.whisper_model.clone();
@@ -470,12 +372,6 @@ impl App {
         let ollama_port_text = settings.ollama_port.to_string();
 
         Self {
-            recording: Arc::new(AtomicBool::new(false)),
-            recording_paused: Arc::new(AtomicBool::new(false)),
-            audio_buffer: Arc::new(Mutex::new(Vec::new())),
-            waveform_buffer: Arc::new(Mutex::new(Vec::new())),
-            transcript: Arc::new(Mutex::new(String::new())),
-            transcript_edit: String::new(),
             whisper_ctx: ctx.map(Arc::new),
             shell_view: ShellView::Library,
             settings_section: SettingsSection::Audio,
@@ -511,7 +407,8 @@ impl App {
             selected_input_index,
             selected_output_index,
             settings,
-            is_transcribing: Arc::new(AtomicBool::new(false)),
+            output_monitors,
+            default_sink,
             available_models,
             selected_model_index,
             model_changed: false,
@@ -519,14 +416,17 @@ impl App {
             ollama_models,
             ollama_selected_index,
             ollama_enabled,
-            is_improving: Arc::new(AtomicBool::new(false)),
-            transcribe_progress: Arc::new(AtomicI32::new(-1)),
-            ollama_progress: Arc::new(AtomicI32::new(-1)),
-            recording_start: None,
-            recording_start_timestamp: None,
-            last_recording_duration: 0.0,
-            current_recording_id: None,
-            pending_highlights: Arc::new(Mutex::new(Vec::new())),
+            capture: None,
+            precheck,
+            job: None,
+            job_reported: false,
+            write_error_reported: false,
+            recoverable,
+            preview: None,
+            preview_wanted: false,
+            audio_test: None,
+            free_space: Arc::new(Mutex::new(None)),
+            free_space_checked: None,
             db,
             recordings,
             recordings_dirty: Arc::new(AtomicBool::new(false)),
@@ -551,14 +451,6 @@ impl App {
             summaries_cache: HashMap::new(),
             generating_summaries: Arc::new(Mutex::new(HashMap::new())),
             summary_generation_complete: Arc::new(AtomicBool::new(false)),
-            spectrum_bars: vec![0.0; 48],
-            spectrum_peak: vec![0.0; 48],
-            is_stopping: false,
-            stop_requested_time: None,
-            chunk_ui_state: Arc::new(Mutex::new(ChunkUiState::default())),
-            chunk_pipeline: None,
-            recorder_thread: None,
-            capture_error: Arc::new(Mutex::new(None)),
             health: health::HealthState::default(),
             onboarding,
             mic_test: None,
@@ -672,69 +564,36 @@ impl App {
         });
     }
 
+    /// "Actualizar dispositivos": reads the devices again and keeps the selection by
+    /// its stable name.
     fn refresh_audio_devices(&mut self) {
-        let current_input_id = self
+        let current_input = self
             .input_devices
             .get(self.selected_input_index)
             .map(|(_, id)| id.clone())
             .or_else(|| self.settings.input_device_id.clone());
-
-        let current_output_id = self
+        let current_output = self
             .output_devices
             .get(self.selected_output_index)
             .map(|(_, id)| id.clone())
             .or_else(|| self.settings.output_device_id.clone());
-
-        self.input_devices = get_input_devices()
-            .into_iter()
-            .map(|d| (d.name, d.id))
-            .collect();
-
-        self.output_devices = get_output_devices()
-            .into_iter()
-            .map(|d| (d.name, d.id))
-            .collect();
-
-        self.selected_input_index = current_input_id
-            .as_ref()
-            .and_then(|id| self.input_devices.iter().position(|(_, did)| did == id))
-            .unwrap_or(0)
-            .min(self.input_devices.len().saturating_sub(1));
-
-        self.selected_output_index = current_output_id
-            .as_ref()
-            .and_then(|id| self.output_devices.iter().position(|(_, did)| did == id))
-            .unwrap_or(0)
-            .min(self.output_devices.len().saturating_sub(1));
+        let probe = get_devices();
+        self.input_devices = device_pairs(&probe.inputs);
+        self.output_devices = device_pairs(&probe.outputs);
+        self.selected_input_index =
+            saved_device_index(&probe.inputs, current_input.as_deref()).unwrap_or(0);
+        self.selected_output_index =
+            saved_device_index(&probe.outputs, current_output.as_deref()).unwrap_or(0);
+        self.adopt_probe_extras(&probe);
     }
+}
 
-    fn add_highlight_during_recording(&mut self, label: Option<String>) {
-        if self.recording.load(Ordering::SeqCst) {
-            let timestamp = self
-                .recording_start
-                .map(|s| s.elapsed().as_secs_f64())
-                .unwrap_or(0.0);
-            let mut highlights = self.pending_highlights.lock().unwrap();
-            highlights.push((timestamp, label));
-            eprintln!("[highlight] Added at {:.2}s", timestamp);
-        }
-    }
-
-    fn save_pending_highlights(&mut self, recording_id: i64) {
-        if let Some(db) = &self.db {
-            let mut highlights = self.pending_highlights.lock().unwrap();
-            for (timestamp, label) in highlights.drain(..) {
-                if let Err(e) = db.insert_highlight(recording_id, timestamp, label.as_deref()) {
-                    eprintln!("[highlight] Error saving: {}", e);
-                } else {
-                    eprintln!(
-                        "[highlight] Saved at {:.2}s with label: {:?}",
-                        timestamp, label
-                    );
-                }
-            }
-        }
-    }
+/// `(descriptive name, stable id)` pairs for the pickers.
+fn device_pairs(devices: &[crate::audio_devices::AudioDevice]) -> Vec<(String, String)> {
+    devices
+        .iter()
+        .map(|d| (d.name.clone(), d.id.clone()))
+        .collect()
 }
 
 /// Registers the Phosphor icon fonts (regular in the default families, fill in its own).
@@ -852,23 +711,6 @@ fn format_vtt_timestamp(secs: f64) -> String {
     format!("{:02}:{:02}:{:02}.{:03}", hours, minutes, seconds, millis)
 }
 
-fn choose_capture_source(input_source: &str, output_monitor: &str) -> String {
-    let input = input_source.trim();
-    let output = output_monitor.trim();
-
-    let input_usable = !input.is_empty() && input != "default" && input != "default.monitor";
-
-    if input_usable {
-        return input.to_string();
-    }
-
-    if !output.is_empty() {
-        return output.to_string();
-    }
-
-    "default".to_string()
-}
-
 fn truncate_ui_text(text: &str, max_chars: usize) -> String {
     let mut chars = text.chars();
     let preview: String = chars.by_ref().take(max_chars).collect();
@@ -891,21 +733,9 @@ fn truncate_with_ellipsis(text: &str, max_chars: usize) -> String {
     out
 }
 
-/// Returns at most the first `max_chars` characters of `text`, never splitting a multibyte
-/// character (byte slicing like `&text[..n]` panics on accented Spanish text).
-fn char_prefix(text: &str, max_chars: usize) -> &str {
-    match text.char_indices().nth(max_chars) {
-        Some((byte_index, _)) => &text[..byte_index],
-        None => text,
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{
-        char_prefix, choose_capture_source, font_definitions, logo_pixel_size,
-        truncate_with_ellipsis, ChunkUiState, PHOSPHOR_FILL_FAMILY,
-    };
+    use super::{font_definitions, logo_pixel_size, truncate_with_ellipsis, PHOSPHOR_FILL_FAMILY};
 
     #[test]
     fn fill_icon_family_can_lay_out_text_without_panicking() {
@@ -954,65 +784,5 @@ mod tests {
         );
         let exactly = "ó".repeat(40);
         assert_eq!(truncate_with_ellipsis(&exactly, 40), exactly);
-    }
-
-    #[test]
-    fn choose_capture_source_prefers_input() {
-        let selected = choose_capture_source(
-            "alsa_input.usb-Mic-00.analog-stereo",
-            "alsa_output.pci-0000_00_1f.3.analog-stereo.monitor",
-        );
-        assert_eq!(selected, "alsa_input.usb-Mic-00.analog-stereo");
-    }
-
-    #[test]
-    fn choose_capture_source_falls_back_to_output_monitor() {
-        let selected = choose_capture_source("default", "alsa_output.pci.monitor");
-        assert_eq!(selected, "alsa_output.pci.monitor");
-    }
-
-    #[test]
-    fn choose_capture_source_defaults_when_empty() {
-        let selected = choose_capture_source("", "");
-        assert_eq!(selected, "default");
-    }
-
-    #[test]
-    fn chunk_ui_state_tracks_active_progress_and_failures() {
-        let mut state = ChunkUiState::default();
-
-        state.on_chunk_rotated(0);
-        state.on_chunk_closed(0, true);
-        state.on_chunk_rotated(1);
-        state.on_chunk_closed(1, false);
-
-        assert_eq!(state.active_chunk_index, 1);
-        assert_eq!(state.closed_chunks, 2);
-        assert_eq!(state.successful_chunks, 1);
-        assert_eq!(state.failed_chunks, vec![1]);
-        assert_eq!(state.progress_percent(), 50);
-    }
-
-    #[test]
-    fn chunk_ui_state_retry_targets_only_failed_chunk() {
-        let mut state = ChunkUiState::default();
-        state.on_chunk_closed(2, false);
-
-        assert_eq!(state.retry_target, None);
-        state.mark_retry_requested(2);
-        assert_eq!(state.retry_target, Some(2));
-
-        state.on_chunk_closed(2, true);
-        assert!(!state.failed_chunks.contains(&2));
-        assert_eq!(state.retry_target, None);
-    }
-
-    #[test]
-    fn char_prefix_never_splits_multibyte_characters() {
-        let text = "ñandú ó";
-        assert_eq!(char_prefix(text, 2), "ña");
-        assert_eq!(char_prefix(text, 5), "ñandú");
-        assert_eq!(char_prefix(text, 100), text);
-        assert_eq!(char_prefix("", 3), "");
     }
 }

@@ -94,19 +94,32 @@ impl App {
     }
 
     fn render_audio_section(&mut self, ui: &mut egui::Ui) {
+        let recording = self.is_recording();
+        if !recording {
+            self.ensure_preview();
+            // Live meters: keep drawing while the section is open.
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(50));
+        }
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                components::card_title(ui, icons::MICROPHONE, "Dispositivos");
+                components::card_title(ui, icons::MICROPHONE, "Qué se graba");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    if components::secondary_button(
-                        ui,
-                        Some(icons::ARROW_CLOCKWISE),
-                        "Actualizar dispositivos",
-                    )
-                    .clicked()
+                    if ui
+                        .add(
+                            components::ActionButton::new(
+                                components::ButtonKind::Secondary,
+                                "Actualizar dispositivos",
+                            )
+                            .icon(icons::ARROW_CLOCKWISE)
+                            .enabled(!recording)
+                            .tooltip("Busca de nuevo micrófonos y salidas; mantiene lo elegido"),
+                        )
+                        .clicked()
                     {
                         self.refresh_audio_devices();
+                        self.stop_previews();
                     }
                 });
             });
@@ -117,41 +130,156 @@ impl App {
                 components::status_badge(ui, "Dispositivos encontrados", p.action);
             }
             ui.add_space(SPACE_16);
-
-            components::field_label_help(
-                ui,
-                "Micrófono",
-                "El micrófono que recoge tu voz. Si usas auriculares con micrófono, elígelos \
-                 aquí. Puedes probarlo con el asistente de configuración (Ajustes, sección Sistema).",
-            );
-            device_combo(
-                ui,
-                "input_device_settings",
-                &self.input_devices,
-                &mut self.selected_input_index,
-            );
+            if recording {
+                components::callout(
+                    ui,
+                    components::NoticeKind::Info,
+                    "Hay una grabación en curso: los cambios se aplicarán a la siguiente.",
+                );
+                ui.add_space(SPACE_12);
+            }
+            ui.add_enabled_ui(!recording, |ui| {
+                self.capture_mode_picker(ui);
+                ui.add_space(SPACE_12);
+                self.capture_device_pickers(ui, "settings");
+            });
             ui.add_space(SPACE_16);
+            if let Some(preview) = self.preview.as_ref() {
+                for view in super::capture::TrackMeterView::all(preview) {
+                    super::recording::track_row(ui, &view);
+                    ui.add_space(SPACE_8);
+                }
+            }
+        });
+        ui.add_space(SPACE_16);
+        self.audio_test_card(ui, recording);
+        ui.add_space(SPACE_16);
+        components::collapsible(
+            ui,
+            "audio_advanced",
+            section("Opciones avanzadas"),
+            false,
+            |ui| {
+                let mut follow = self.settings.follow_default_output;
+                if components::checkbox(
+                    ui,
+                    &mut follow,
+                    body("Grabar siempre la salida predeterminada del equipo"),
+                )
+                .on_hover_text(
+                    "Útil si cambias a menudo entre altavoces y auriculares: se graba la salida \
+                 que esté activa al empezar.",
+                )
+                .changed()
+                {
+                    self.settings.follow_default_output = follow;
+                    self.persist_capture_choices();
+                }
+                ui.add_space(SPACE_8);
+                for (track, label) in [
+                    (crate::capture::TrackKind::Mic, "Micrófono"),
+                    (crate::capture::TrackKind::System, "Sonido del equipo"),
+                ] {
+                    let detail = match track {
+                        crate::capture::TrackKind::Mic => self.mic_source().map(|(id, _)| id),
+                        crate::capture::TrackKind::System => self
+                            .system_source()
+                            .map(|s| s.monitor.unwrap_or_else(|| "(sin monitor)".to_string())),
+                    };
+                    if let Some(detail) = detail {
+                        ui.label(meta(ui, format!("{label}: {detail}")));
+                    }
+                }
+            },
+        );
+    }
 
-            components::field_label_help(
+    /// "Probar 10 segundos": both tracks to memory, listen to each and to the mix.
+    fn audio_test_card(&mut self, ui: &mut egui::Ui, recording: bool) {
+        use super::capture::{AudioTest, TrackMeterView, TEST_SECONDS};
+        components::card_frame(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            components::card_title_help(
                 ui,
-                "Salida del sistema (respaldo)",
-                "Los altavoces o auriculares por los que escuchas. Si no hay micrófono, \
-                 Scrivano graba lo que suena por aquí.",
+                icons::PLAY_CIRCLE,
+                "Prueba de grabación",
+                "Graba 10 segundos para que oigas cómo queda cada pista. La prueba no se \
+                 guarda: se borra al salir de esta sección.",
             );
-            device_combo(
-                ui,
-                "output_device_settings",
-                &self.output_devices,
-                &mut self.selected_output_index,
-            );
-            ui.add_space(SPACE_12);
-            let style = IconTextStyle::meta(palette(ui).text_secondary).icon_color(palette(ui).info);
-            components::icon_text(
-                ui,
-                icons::INFO,
-                "Se graba el micrófono elegido. Si no hay micrófono, se graba lo que suena en esta salida.",
-                style,
-            );
+            match &self.audio_test {
+                None => {
+                    if ui
+                        .add(
+                            components::ActionButton::new(
+                                components::ButtonKind::Secondary,
+                                "Probar 10 segundos",
+                            )
+                            .icon(icons::RECORD)
+                            .enabled(!recording)
+                            .tooltip(if recording {
+                                "No disponible mientras grabas"
+                            } else {
+                                "Habla y pon algo de sonido en el equipo durante la prueba"
+                            }),
+                        )
+                        .clicked()
+                    {
+                        self.start_audio_test();
+                    }
+                }
+                Some(AudioTest::Recording { metered, started }) => {
+                    let left = TEST_SECONDS.saturating_sub(started.elapsed().as_secs());
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(body(format!(
+                            "Grabando la prueba… quedan {left} s. Habla y pon algo de sonido."
+                        )));
+                    });
+                    ui.add_space(SPACE_8);
+                    for view in TrackMeterView::all(metered) {
+                        super::recording::track_row(ui, &view);
+                        ui.add_space(SPACE_8);
+                    }
+                }
+                Some(AudioTest::Saving(_)) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(body("Preparando la prueba para escucharla…"));
+                    });
+                }
+                Some(AudioTest::Ready { files, .. }) => {
+                    let files = files.clone();
+                    ui.label(body("Escucha cómo ha quedado:"));
+                    ui.add_space(SPACE_8);
+                    ui.horizontal_wrapped(|ui| {
+                        for file in &files {
+                            #[cfg(feature = "audio-playback")]
+                            if components::secondary_button(ui, Some(icons::PLAY), &file.label)
+                                .clicked()
+                            {
+                                self.play_test_file(&file.path);
+                            }
+                            #[cfg(not(feature = "audio-playback"))]
+                            ui.label(meta(ui, file.label.clone()));
+                        }
+                        if components::ghost_button(ui, Some(icons::TRASH), "Descartar prueba")
+                            .clicked()
+                        {
+                            self.discard_audio_test();
+                        }
+                    });
+                }
+                Some(AudioTest::Failed(reason)) => {
+                    let reason = reason.clone();
+                    components::callout(ui, components::NoticeKind::Error, &reason);
+                    ui.add_space(SPACE_8);
+                    if components::secondary_button(ui, Some(icons::ARROW_CLOCKWISE), "Reintentar")
+                        .clicked()
+                    {
+                        self.start_audio_test();
+                    }
+                }
+            }
         });
     }
 
