@@ -66,6 +66,8 @@ mod theme;
 mod transcript;
 #[path = "ui/trash.rs"]
 mod trash;
+#[path = "ui/viz.rs"]
+mod viz;
 #[path = "ui/window.rs"]
 mod window;
 
@@ -132,11 +134,19 @@ struct SegmentEdit {
     focus_pending: bool,
 }
 
-/// Waveform peaks of one recording, computed in a background thread.
+/// Waveform peaks of one audio file, computed in a background thread.
 #[derive(Debug, Clone)]
 enum PeaksState {
     Loading,
     Ready(crate::waveform::WavPeaks),
+    Failed,
+}
+
+/// Single-track listening copy written for the player ("Micrófono" / "Sistema").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IsolatedState {
+    Building,
+    Ready,
     Failed,
 }
 
@@ -272,7 +282,16 @@ pub struct App {
     /// Chosen moment of the selected recording when there is no playback
     /// ("Copiar tiempo" in builds without the player).
     player_cursor: (i64, f64),
-    waveform_peaks: Arc<Mutex<HashMap<i64, PeaksState>>>,
+    /// Waveform peaks by audio file path.
+    waveform_peaks: Arc<Mutex<HashMap<String, PeaksState>>>,
+    /// What the player plays of a dual-track recording ("Mezcla / Micrófono / Sistema").
+    player_track: (i64, crate::playback::PlayerTrack),
+    /// Capture tracks of recordings (from the database; empty for single-file ones).
+    player_sources: HashMap<i64, Vec<crate::capture::assemble::TrackSource>>,
+    /// Single-track copies being written or ready, by path.
+    isolated_tracks: Arc<Mutex<HashMap<std::path::PathBuf, IsolatedState>>>,
+    /// Track switched while playing: play from this position once the file is ready.
+    pending_track_switch: Option<(i64, f64)>,
     // ── Summaries ──────────────────────────────────────────────────────────
     summaries_cache: HashMap<i64, Vec<Summary>>,
     generating_summaries: Arc<Mutex<HashMap<i64, Vec<String>>>>, // recording_id -> templates
@@ -466,6 +485,10 @@ impl App {
             waveform_drag: None,
             player_cursor: (0, 0.0),
             waveform_peaks: Arc::new(Mutex::new(HashMap::new())),
+            player_track: (0, crate::playback::PlayerTrack::Mix),
+            player_sources: HashMap::new(),
+            isolated_tracks: Arc::new(Mutex::new(HashMap::new())),
+            pending_track_switch: None,
             config_save_notification: None,
             summaries_cache: HashMap::new(),
             generating_summaries: Arc::new(Mutex::new(HashMap::new())),

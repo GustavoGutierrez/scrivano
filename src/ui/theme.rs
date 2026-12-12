@@ -206,6 +206,14 @@ pub const TAB_UNDERLINE: f32 = 3.0;
 pub const GROUP_HEADER_HEIGHT: f32 = 44.0;
 /// Width of the transcript timestamp column.
 pub const TIMESTAMP_WIDTH: f32 = 84.0;
+/// Live track rows: segmented level meter (width, height, number of segments).
+pub const LEVEL_METER_WIDTH: f32 = 112.0;
+pub const LEVEL_METER_HEIGHT: f32 = 16.0;
+pub const LEVEL_METER_SEGMENTS: usize = 14;
+/// Live track rows: width of the "-18 dBFS" readout.
+pub const LEVEL_READOUT_WIDTH: f32 = 72.0;
+/// Live waveform and spectrum bars fill this fraction of their slot (the rest is gap).
+pub const VIZ_BAR_FILL: f32 = 0.68;
 
 /// Decorative 1 pt border.
 pub fn border_stroke(ui: &Ui) -> Stroke {

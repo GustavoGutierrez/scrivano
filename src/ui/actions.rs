@@ -42,7 +42,12 @@ impl App {
             self.show_info(reason);
             return;
         }
-        let wav_path = wav_path_of(entry);
+        // The chosen track ("Micrófono" / "Sistema") may still be being written: start
+        // as soon as it is ready.
+        let Some(wav_path) = self.ensure_player_wav(entry) else {
+            self.pending_track_switch = Some((entry.id, from_secs.unwrap_or(0.0)));
+            return;
+        };
         if !std::path::Path::new(&wav_path).exists() {
             eprintln!("[playback] WAV file not found: {}", wav_path);
             self.show_error("No se encontró el archivo de audio de esta grabación.");

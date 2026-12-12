@@ -597,8 +597,21 @@ impl Database {
         {
             let mut stmt = tx.prepare("SELECT path FROM track_parts WHERE recording_id = ?1")?;
             let parts = stmt.query_map(params![id], |row| row.get::<_, String>(0))?;
+            let mut session_dirs: Vec<PathBuf> = Vec::new();
             for part in parts {
-                files.push(PathBuf::from(part?));
+                let part = PathBuf::from(part?);
+                if let Some(dir) = part.parent() {
+                    if !session_dirs.iter().any(|d| d == dir) {
+                        session_dirs.push(dir.to_path_buf());
+                    }
+                }
+                files.push(part);
+            }
+            // Single-track listening copies made by the player ("Micrófono" / "Sistema").
+            for dir in session_dirs {
+                for track in crate::capture::TrackKind::ALL {
+                    files.push(crate::capture::assemble::isolated_track_path(&dir, track));
+                }
             }
         }
         // Explicit deletes: legacy tables were created without ON DELETE CASCADE.
@@ -1291,6 +1304,9 @@ mod tests {
         let files = db.delete_permanently(rid).expect("delete");
         assert!(files.contains(&PathBuf::from("/rec/sessions/s2/mic_0000.wav")));
         assert!(files.contains(&PathBuf::from("/rec/grabacion_2.wav")));
+        // The player's single-track copies go too.
+        assert!(files.contains(&PathBuf::from("/rec/sessions/s2/pista_mic.wav")));
+        assert!(files.contains(&PathBuf::from("/rec/sessions/s2/pista_system.wav")));
         assert!(db.list_track_parts("s2").expect("list").is_empty());
     }
 

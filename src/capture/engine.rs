@@ -4,14 +4,15 @@
 //!               ┌────────────── EngineShared (clock, stop, mute, events) ──────────────┐
 //!  mic source ──► capture thread ─(bounded 256 blocks)─► writer thread ─► mic_NNNN.wav
 //!  monitor    ──► capture thread ─(bounded 256 blocks)─► writer thread ─► system_NNNN.wav
-//!                      │  └─(lossy 512 frames)─► UI meters (drain_viz)
+//!                      │  └─(lossy 512 frames)─► analysis thread ─► latest snapshot ─► UI
 //!                      └── blocks come from a per-track pool the writer refills
 //! ```
 //!
 //! The consumer is a disk writer ([`Sink::Disk`]), an in-memory collector for
 //! "Probar 10 segundos" ([`Sink::Memory`]) or nothing at all for live level meters
 //! ([`Sink::LevelsOnly`]). The UI talks to the engine only through short locks on the
-//! clock and status cells and through the lossy level channel.
+//! clock and status cells, and reads the live analysis ([`super::analysis`]) as the latest
+//! published snapshot.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -20,6 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use super::analysis::{self, ViewNeeds, VizShared, VizSnapshot};
 use super::clock::UsefulClock;
 use super::manifest::SessionManifest;
 use super::parts::{ClosedPart, PartWriter, TrackFiles};
@@ -254,6 +256,8 @@ pub struct TrackChannels {
     pub blocks: Option<SyncSender<AudioBlock>>,
     pub pool: Receiver<Vec<f32>>,
     pub viz: SyncSender<VizFrame>,
+    /// View heartbeat and sample buffers of the live analysis.
+    pub viz_shared: Arc<VizShared>,
 }
 
 struct TrackRuntime {
@@ -289,8 +293,9 @@ pub type CaptureSpawner =
 pub struct CaptureEngine {
     shared: Arc<EngineShared>,
     tracks: Vec<TrackRuntime>,
-    viz_rx: Receiver<VizFrame>,
     viz_tx: SyncSender<VizFrame>,
+    viz: Arc<VizShared>,
+    analysis: Option<JoinHandle<()>>,
     sink: Sink,
     spawner: CaptureSpawner,
 }
@@ -304,11 +309,22 @@ impl CaptureEngine {
     /// Same as [`CaptureEngine::open`] with a custom capture thread (tests).
     pub fn open_with(requests: Vec<TrackRequest>, sink: Sink, spawner: CaptureSpawner) -> Self {
         let (viz_tx, viz_rx) = mpsc::sync_channel(VIZ_QUEUE);
+        let shared = Arc::new(EngineShared::new());
+        let viz = Arc::new(VizShared::new());
+        let analysis = {
+            let shared = shared.clone();
+            let viz = viz.clone();
+            std::thread::Builder::new()
+                .name("scrivano-analysis".to_string())
+                .spawn(move || analysis::run_analysis(viz_rx, shared, viz))
+                .ok()
+        };
         let mut engine = Self {
-            shared: Arc::new(EngineShared::new()),
+            shared,
             tracks: Vec::new(),
-            viz_rx,
             viz_tx,
+            viz,
+            analysis,
             sink,
             spawner,
         };
@@ -344,6 +360,7 @@ impl CaptureEngine {
             blocks,
             pool: pool_rx,
             viz: self.viz_tx.clone(),
+            viz_shared: self.viz.clone(),
         };
         let capture = (self.spawner)(
             request.clone(),
@@ -471,9 +488,16 @@ impl CaptureEngine {
             .collect()
     }
 
-    /// Level frames received since the last call (oldest first).
-    pub fn drain_viz(&self) -> Vec<VizFrame> {
-        self.viz_rx.try_iter().collect()
+    /// A view is drawing the tracks now and needs `needs` (call it every frame it draws;
+    /// without calls the waveform and spectrum stop being computed).
+    pub fn watch(&self, needs: ViewNeeds) {
+        self.viz.control.watch(needs, self.shared.now());
+    }
+
+    /// Latest published analysis, or `None` if it is being replaced right now (keep the
+    /// previous one).
+    pub fn snapshot(&self) -> Option<Arc<VizSnapshot>> {
+        self.viz.slot.try_latest()
     }
 
     /// Seconds since the engine started (time base of [`VizFrame::at`]).
@@ -512,6 +536,9 @@ impl Drop for CaptureEngine {
         self.shared.stop.store(true, Ordering::SeqCst);
         for runtime in self.tracks.drain(..) {
             let _ = join_runtime(runtime);
+        }
+        if let Some(analysis) = self.analysis.take() {
+            let _ = analysis.join();
         }
     }
 }
@@ -687,6 +714,7 @@ mod tests {
     use super::*;
     use crate::capture::align::{estimate_first_sample_time, TrackTimeline};
     use crate::capture::clock::admitted_len;
+    use crate::capture::level::SignalState;
     use crate::capture::manifest::ManifestTrack;
     use crate::capture::CaptureMode;
 
@@ -762,11 +790,25 @@ mod tests {
                 let mut buf = channels.pool.try_recv().unwrap_or_default();
                 buf.clear();
                 buf.resize(keep, value);
+                let samples = channels
+                    .viz_shared
+                    .control
+                    .needs(shared.now())
+                    .samples()
+                    .then(|| channels.viz_shared.pool.take())
+                    .flatten()
+                    .map(|mut v| {
+                        v.clear();
+                        v.resize(960, value);
+                        v
+                    });
                 let _ = channels.viz.try_send(VizFrame {
                     track: request.track,
                     peak: value,
                     rms: value,
+                    len: 960,
                     at: shared.now().as_secs_f64(),
+                    samples,
                 });
                 if let Some(tx) = channels.blocks.as_ref() {
                     let _ = tx.try_send(AudioBlock {
@@ -844,7 +886,6 @@ mod tests {
             marker > 0.5 && marker < 0.9,
             "marker on useful time: {marker}"
         );
-        assert!(engine.drain_viz().len() > 10);
         let output = engine.finish();
 
         // ~0.7 s of useful audio, not ~1.0 s of wall time.
@@ -864,6 +905,57 @@ mod tests {
             assert!(files.samples <= output.useful_samples + 960);
             assert!(files.parts[0].path.exists());
         }
+    }
+
+    /// Polls the published snapshot until `check` passes (or about 2 s).
+    fn wait_snapshot(
+        engine: &CaptureEngine,
+        needs: ViewNeeds,
+        check: impl Fn(&VizSnapshot) -> bool,
+    ) -> bool {
+        for _ in 0..100 {
+            engine.watch(needs);
+            std::thread::sleep(Duration::from_millis(20));
+            if engine.snapshot().is_some_and(|s| check(&s)) {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn analysis_publishes_waveform_while_watched_and_clears_on_pause() {
+        let engine = CaptureEngine::open_with(requests(), Sink::LevelsOnly, fake_spawner);
+        assert_eq!(wait_open(&engine), OpenState::Ready);
+        engine.start();
+        let needs = ViewNeeds {
+            waveform: true,
+            spectrum: true,
+        };
+        assert!(wait_snapshot(&engine, needs, |s| {
+            s.track(TrackKind::Mic)
+                .is_some_and(|t| t.waveform.len() > 5)
+                && s.track(TrackKind::System)
+                    .is_some_and(|t| (t.peak_dbfs + 6.02).abs() < 0.1 && t.spectrum.len() == 32)
+        }));
+        engine.pause();
+        assert!(wait_snapshot(&engine, needs, |s| s.paused
+            && s.tracks.iter().all(|t| t.waveform.is_empty())));
+        engine.resume();
+        assert!(wait_snapshot(&engine, needs, |s| !s.paused));
+    }
+
+    #[test]
+    fn unwatched_analysis_gets_no_samples() {
+        let engine = CaptureEngine::open_with(requests(), Sink::LevelsOnly, fake_spawner);
+        assert_eq!(wait_open(&engine), OpenState::Ready);
+        engine.start();
+        // Levels and state still flow without any view.
+        assert!(wait_snapshot(&engine, ViewNeeds::NONE, |s| {
+            s.track(TrackKind::Mic)
+                .is_some_and(|t| t.state == SignalState::Signal && t.waveform.is_empty())
+        }));
+        assert_eq!(engine.viz.pool.available(), analysis::POOL_BUFFERS);
     }
 
     #[test]

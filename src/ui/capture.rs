@@ -11,10 +11,13 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use super::App;
+use crate::capture::analysis::{TrackViz, ViewNeeds, VizSnapshot};
 use crate::capture::engine::{
     lock, CaptureEngine, ConsumerOutput, OpenState, Sink, TrackPhase, TrackRequest, TrackStatus,
 };
-use crate::capture::level::{LevelTracker, SignalState};
+use crate::capture::level::{
+    amplitude_to_dbfs, meter_fraction, SignalState, METER_FLOOR_DBFS, RING_LEN,
+};
 use crate::capture::manifest::{self, ManifestTrack, SessionManifest};
 use crate::capture::{CaptureMode, TrackKind, SAMPLE_RATE};
 use crate::coordinator::{Action, Command, Phase, SessionId};
@@ -46,18 +49,19 @@ pub(super) fn db_path() -> PathBuf {
         .join("recordings.db")
 }
 
-/// Level history of one track, fed from the engine's lossy level channel.
+/// A track of a metered engine and the device it records.
 pub(super) struct TrackMeter {
     pub track: TrackKind,
     /// Descriptive device name shown next to the track.
     pub device: String,
-    pub levels: LevelTracker,
 }
 
-/// An engine plus the level meters of its tracks.
+/// An engine plus the latest live analysis of its tracks.
 pub(super) struct Metered {
     pub engine: CaptureEngine,
     pub meters: Vec<TrackMeter>,
+    /// Latest analysis snapshot (kept when the engine is publishing a new one).
+    snapshot: Arc<VizSnapshot>,
 }
 
 impl Metered {
@@ -67,11 +71,14 @@ impl Metered {
             .map(|(r, device)| TrackMeter {
                 track: r.track,
                 device: device.clone(),
-                levels: LevelTracker::new(),
             })
             .collect();
         let engine = CaptureEngine::open(requests.into_iter().map(|(r, _)| r).collect(), sink);
-        Self { engine, meters }
+        Self {
+            engine,
+            meters,
+            snapshot: Arc::default(),
+        }
     }
 
     /// Levels-only capture (microphone test, live meters in the settings).
@@ -79,13 +86,17 @@ impl Metered {
         Self::open(requests, Sink::LevelsOnly)
     }
 
-    /// Moves the level frames received since the last frame into the meters.
+    /// Picks up the latest analysis snapshot (never waits for the analysis thread).
     pub fn pump(&mut self) {
-        for frame in self.engine.drain_viz() {
-            if let Some(meter) = self.meters.iter_mut().find(|m| m.track == frame.track) {
-                meter.levels.push(frame.peak, frame.rms, frame.at);
-            }
+        if let Some(snapshot) = self.engine.snapshot() {
+            self.snapshot = snapshot;
         }
+    }
+
+    /// A view draws these tracks this frame and needs `needs`. Without it the waveform
+    /// and spectrum stop being computed (window hidden, other view).
+    pub fn watch(&self, needs: ViewNeeds) {
+        self.engine.watch(needs);
     }
 
     pub fn status(&self, track: TrackKind) -> Option<TrackStatus> {
@@ -94,6 +105,10 @@ impl Metered {
             .into_iter()
             .find(|(t, _)| *t == track)
             .map(|(_, s)| s)
+    }
+
+    fn analysis(&self, track: TrackKind) -> Option<&TrackViz> {
+        self.snapshot.track(track)
     }
 
     /// What the track row says: the phase wins over the level analysis.
@@ -110,20 +125,17 @@ impl Metered {
                 if track == TrackKind::Mic && self.engine.mic_muted() {
                     return SignalState::Muted;
                 }
-                self.meters
-                    .iter()
-                    .find(|m| m.track == track)
-                    .map(|m| m.levels.state(self.engine.now_secs()))
+                self.analysis(track)
+                    .map(|t| t.state)
                     .unwrap_or(SignalState::Waiting)
             }
         }
     }
 
+    /// Meter position (0–100) of the RMS readout.
     pub fn meter_percent(&self, track: TrackKind) -> i32 {
-        self.meters
-            .iter()
-            .find(|m| m.track == track)
-            .map(|m| m.levels.meter_percent())
+        self.analysis(track)
+            .map(|t| (meter_fraction(t.rms_dbfs) * 100.0).round() as i32)
             .unwrap_or(0)
     }
 }
@@ -132,13 +144,20 @@ impl Metered {
 pub(super) struct TrackMeterView {
     pub track: TrackKind,
     pub device: String,
-    pub percent: i32,
     pub state: SignalState,
     pub paused: bool,
+    /// RMS and held peak readouts (dBFS).
+    pub rms_dbfs: f32,
+    pub peak_dbfs: f32,
+    /// Waveform bar heights (0..=1), oldest first, padded to the ring length.
+    pub waveform: Vec<f32>,
+    /// Spectrum bar heights (0..=1), lowest band first.
+    pub spectrum: Vec<f32>,
 }
 
 impl TrackMeterView {
     pub fn of(metered: &Metered, track: TrackKind, paused: bool) -> Self {
+        let analysis = (!paused).then(|| metered.analysis(track)).flatten();
         Self {
             track,
             device: metered
@@ -147,13 +166,14 @@ impl TrackMeterView {
                 .find(|m| m.track == track)
                 .map(|m| m.device.clone())
                 .unwrap_or_default(),
-            percent: if paused {
-                0
-            } else {
-                metered.meter_percent(track)
-            },
             state: metered.signal(track),
             paused,
+            rms_dbfs: analysis.map_or(METER_FLOOR_DBFS, |t| t.rms_dbfs),
+            peak_dbfs: analysis.map_or(METER_FLOOR_DBFS, |t| t.peak_dbfs),
+            waveform: analysis
+                .map(|t| waveform_heights(&t.waveform))
+                .unwrap_or_default(),
+            spectrum: analysis.map(|t| t.spectrum.clone()).unwrap_or_default(),
         }
     }
 
@@ -165,6 +185,15 @@ impl TrackMeterView {
             .map(|m| Self::of(metered, m.track, false))
             .collect()
     }
+}
+
+/// Waveform block peaks (amplitudes, oldest first) as bar heights on the meter's dB scale,
+/// right-aligned in a full ring so the newest block is always at the right edge.
+pub(super) fn waveform_heights(peaks: &[f32]) -> Vec<f32> {
+    let shown = &peaks[peaks.len().saturating_sub(RING_LEN)..];
+    let mut heights = vec![0.0; RING_LEN - shown.len()];
+    heights.extend(shown.iter().map(|a| meter_fraction(amplitude_to_dbfs(*a))));
+    heights
 }
 
 /// The recording in progress (from "Iniciar" until "Finalizar" hands it to the job).
@@ -1237,5 +1266,21 @@ mod tests {
         .write(&empty)
         .expect("manifest");
         assert!(find_recoverable(root.path()).is_empty());
+    }
+
+    #[test]
+    fn waveform_heights_are_right_aligned_on_the_db_scale() {
+        let heights = waveform_heights(&[1.0, 0.031_622_8, 0.0]);
+        assert_eq!(heights.len(), RING_LEN);
+        assert!(heights[..RING_LEN - 3].iter().all(|h| *h == 0.0));
+        assert!((heights[RING_LEN - 3] - 1.0).abs() < 1e-6, "0 dBFS is full");
+        assert!(
+            (heights[RING_LEN - 2] - 0.5).abs() < 1e-3,
+            "-30 dBFS is half"
+        );
+        assert_eq!(heights[RING_LEN - 1], 0.0, "silence draws nothing");
+        let long = vec![0.5; RING_LEN + 30];
+        assert_eq!(waveform_heights(&long).len(), RING_LEN);
+        assert_eq!(waveform_heights(&[]), vec![0.0; RING_LEN]);
     }
 }

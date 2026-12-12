@@ -98,9 +98,9 @@ impl App {
         let recording = self.is_recording();
         if !recording {
             self.ensure_preview();
-            // Live meters: keep drawing while the section is open.
+            // Live meters: keep drawing (~30 Hz) while the section is open.
             ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(50));
+                .request_repaint_after(std::time::Duration::from_millis(33));
         }
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -146,8 +146,12 @@ impl App {
             });
             ui.add_space(SPACE_16);
             if let Some(preview) = self.preview.as_ref() {
+                if let Some(needs) = self.viz_needs() {
+                    preview.watch(needs);
+                }
+                let style = self.row_style(false);
                 for view in super::capture::TrackMeterView::all(preview) {
-                    super::recording::track_row(ui, &view);
+                    super::recording::track_row(ui, &view, style);
                     ui.add_space(SPACE_8);
                 }
             }
@@ -237,8 +241,12 @@ impl App {
                         )));
                     });
                     ui.add_space(SPACE_8);
+                    if let Some(needs) = self.viz_needs() {
+                        metered.watch(needs);
+                    }
+                    let style = self.row_style(false);
                     for view in TrackMeterView::all(metered) {
-                        super::recording::track_row(ui, &view);
+                        super::recording::track_row(ui, &view, style);
                         ui.add_space(SPACE_8);
                     }
                 }
@@ -653,6 +661,16 @@ impl App {
                 "Se aplica al instante. «Sistema» sigue el modo claro u oscuro del escritorio. \
                  Pulsa «Guardar cambios» para conservarlo.",
             ));
+            ui.add_space(SPACE_12);
+            components::checkbox(
+                ui,
+                &mut self.settings.reduce_motion,
+                body("Reducir movimiento"),
+            )
+            .on_hover_text(
+                "Mientras grabas, muestra los niveles solo en números, sin barras que se \
+                 mueven.",
+            );
         });
 
         ui.add_space(SPACE_16);

@@ -200,6 +200,26 @@ pub fn write_mix(tracks: &[TrackSource], out_path: &Path) -> io::Result<u64> {
     Ok(written)
 }
 
+/// Listening copy of a single track, next to its parts (built on demand by the player
+/// for "Micrófono" / "Sistema"; deleted with the recording).
+pub fn isolated_track_path(session_dir: &Path, track: TrackKind) -> PathBuf {
+    session_dir.join(format!("pista_{}.wav", track.key()))
+}
+
+/// Writes one track alone (full level, gaps as silence) as a listenable WAV.
+pub fn write_isolated_track(source: &TrackSource, out_path: &Path) -> io::Result<u64> {
+    write_mix(std::slice::from_ref(source), out_path)
+}
+
+/// Folder holding the parts of `source` (where its isolated copy goes).
+pub fn session_dir_of(source: &TrackSource) -> Option<PathBuf> {
+    source
+        .parts
+        .first()
+        .and_then(|p| p.path.parent())
+        .map(Path::to_path_buf)
+}
+
 /// A track converted for Whisper (16 kHz) plus its loudest sample (to skip silent tracks).
 #[derive(Debug, Clone, Default)]
 pub struct WhisperInput {
@@ -263,6 +283,36 @@ mod tests {
             .into_samples::<i16>()
             .map(|s| from_pcm16(s.expect("sample")))
             .collect()
+    }
+
+    #[test]
+    fn isolated_track_is_the_track_alone_at_full_level() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let source = TrackSource {
+            track: TrackKind::System,
+            parts: vec![
+                part(dir.path(), "system_0000.wav", 0, 0.5, 100),
+                part(dir.path(), "system_0001.wav", 150, -0.25, 50),
+            ],
+        };
+        let session = session_dir_of(&source).expect("dir");
+        assert_eq!(session, dir.path());
+        let out = isolated_track_path(&session, TrackKind::System);
+        assert_eq!(out, dir.path().join("pista_system.wav"));
+        assert_eq!(write_isolated_track(&source, &out).expect("write"), 200);
+        let samples = read_all(&out);
+        assert_eq!(samples.len(), 200);
+        assert!((samples[0] - 0.5).abs() < 1e-3, "not halved like the mix");
+        assert_eq!(samples[120], 0.0, "gap is silence");
+        assert!((samples[199] + 0.25).abs() < 1e-3);
+        assert!(!dir.path().join("pista_system.wav.tmp").exists());
+        assert_eq!(
+            session_dir_of(&TrackSource {
+                track: TrackKind::Mic,
+                parts: Vec::new()
+            }),
+            None
+        );
     }
 
     #[test]

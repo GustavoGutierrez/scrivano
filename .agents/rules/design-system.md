@@ -65,6 +65,7 @@ Tests in `src/ui/theme.rs` must keep passing:
 | Shape | `RADIUS` 8, `RADIUS_PILL` 12, `BORDER_WIDTH` 1, `FOCUS_WIDTH` 2 |
 | Targets | `MIN_TARGET` 36 (minimum height of every interactive control), `ROW_HEIGHT` 64 |
 | Layout | `SIDEBAR_DEFAULT/MIN/MAX_WIDTH` 300/240/380, `NARROW_WINDOW_WIDTH` 960, `CONTENT_MAX_WIDTH` 880, `FIELD_MAX_WIDTH` 420, `MENU_WIDTH`, `HELP_TIP_WIDTH` 320, `ONBOARDING_WIDTH` 640, `DIALOG_WIDTH` 600, `SPECTRUM_HEIGHT`, `LOGO_SIZE` |
+| Live tracks | `WAVEFORM_HEIGHT` 44, `LEVEL_METER_WIDTH` 112, `LEVEL_METER_HEIGHT` 16, `LEVEL_METER_SEGMENTS` 14, `LEVEL_READOUT_WIDTH` 72, `VIZ_BAR_FILL` 0.68 |
 
 - Text helpers: `title`, `section`, `body`, `body_secondary(ui, …)`, `meta(ui, …)`, `icon(glyph)`.
 - NEVER use a font size below **12**, and never write literal sizes in `.size(N)`,
@@ -110,7 +111,9 @@ unit-tested. Change it there, never per call site.
 | Non-dismissable message inside a card | `callout(ui, NoticeKind, text)` |
 | Contextual help ("?" with tooltip + click popover) | `help_tip(ui, text)`; with a label `field_label_help(ui, label, help)`, with a card title `card_title_help(ui, icon, title, help)` |
 | Live level bar (no percentage) | `level_meter(ui, percent, color, accessible_label)` |
-| Capture track row (icon + name + device, live level, state in words) | `recording::track_row(ui, &TrackMeterView)` — track colours `track_mic` / `track_system` |
+| Capture track row (icon + name + device, state in words, waveform or spectrum, segmented meter, dBFS readout; numbers only with reduced motion; cleared while paused) | `recording::track_row(ui, &TrackMeterView, RowStyle)` — track colours `track_mic` / `track_system` |
+| Live waveform / spectrum bars (mirrored from the centre or from the bottom; silence draws only the baseline) | `viz::draw_bars(ui, values, color, mirrored, accessible)` |
+| Segmented level meter (RMS segments + held peak segment; top segments `warning` / `destructive`, always next to a number) | `viz::segmented_meter(ui, rms_dbfs, peak_dbfs, color, accessible)` + `viz::format_dbfs` |
 | Exclusive choice (2–4 options) | `segmented(ui, &mut value, &[(v, "Label")])` |
 | Text field | `text_input(ui, &mut text, width)` |
 | Dropdown | `combo_box(ui, id, text, width, \|ui\| …)` + `combo_option` |
@@ -152,7 +155,7 @@ helper to `components.rs`, using theme constants only, and list it here.
   (sidebar, virtualized list, row menus, selection, settings nav), `detail.rs` (header and
   tabs), `transcript.rs` (transcript tab), `player.rs` (bottom audio player), `trash.rs`
   (Papelera and purge dialog), `window.rs` (window policy while recording: hide or
-  minimize, show requests from the tray or a second launch, close dialog), `recording.rs`, `settings.rs`, `about.rs`, `spectrum.rs`,
+  minimize, show requests from the tray or a second launch, close dialog), `recording.rs`, `settings.rs`, `about.rs`, `viz.rs` (live waveform, spectrum and meters),
   `actions.rs` / `lifecycle.rs` (side effects), `components.rs`, `theme.rs`.
 - Pure logic (search, grouping, selection, virtual rows, dates, theme resolution,
   transcript timestamps and matches, waveform peaks, keyboard shortcuts, environment

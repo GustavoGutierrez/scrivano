@@ -539,6 +539,10 @@ pub struct AppSettings {
     pub last_source_app: Option<String>,
     /// When the system tray icon is shown (Ajustes → Sistema).
     pub tray_icon_mode: crate::tray_model::TrayIconMode,
+    /// Live visualization of each track while recording ("Onda / Espectro").
+    pub live_view: crate::capture::analysis::LiveView,
+    /// "Reducir movimiento" (Ajustes → Sistema): numbers instead of animated bars.
+    pub reduce_motion: bool,
 }
 
 impl Default for AppSettings {
@@ -583,6 +587,8 @@ impl Default for AppSettings {
             follow_default_output: false,
             last_source_app: None,
             tray_icon_mode: crate::tray_model::TrayIconMode::default(),
+            live_view: crate::capture::analysis::LiveView::default(),
+            reduce_motion: false,
         }
     }
 }
@@ -881,5 +887,23 @@ mod tests {
         assert!(text.contains("theme_mode = \"light\""));
         let back: AppSettings = toml::from_str(&text).expect("deserialize");
         assert_eq!(back.theme_mode, ThemeMode::Light);
+    }
+
+    #[test]
+    fn live_view_and_reduced_motion_round_trip_and_default_off() {
+        let old: AppSettings =
+            toml::from_str("recordings_folder = \"/tmp/rec\"\n").expect("old settings");
+        assert_eq!(old.live_view, crate::capture::analysis::LiveView::Waveform);
+        assert!(!old.reduce_motion);
+        let settings = AppSettings {
+            live_view: crate::capture::analysis::LiveView::Spectrum,
+            reduce_motion: true,
+            ..AppSettings::default()
+        };
+        let text = toml::to_string_pretty(&settings).expect("serialize");
+        assert!(text.contains("live_view = \"spectrum\""));
+        let back: AppSettings = toml::from_str(&text).expect("deserialize");
+        assert_eq!(back.live_view, crate::capture::analysis::LiveView::Spectrum);
+        assert!(back.reduce_motion);
     }
 }

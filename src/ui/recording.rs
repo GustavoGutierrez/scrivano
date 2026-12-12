@@ -8,7 +8,9 @@ use super::capture::{TrackMeterView, SOURCE_APPS};
 use super::components::{self, ActionButton, ButtonKind, IconTextStyle, NoticeKind};
 use super::settings::device_combo;
 use super::theme::*;
+use super::viz;
 use super::App;
+use crate::capture::analysis::{LiveView, ViewNeeds};
 use crate::capture::engine::{OpenState, TrackPhase};
 use crate::capture::level::SignalState;
 use crate::capture::{CaptureMode, TrackKind};
@@ -42,46 +44,101 @@ fn signal_style(p: &Palette, state: SignalState) -> (&'static str, egui::Color32
     }
 }
 
-/// One track row: icon + name + device, live level and state in words.
-pub(super) fn track_row(ui: &mut egui::Ui, view: &TrackMeterView) {
+/// How a track row draws its live part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct RowStyle {
+    pub live_view: LiveView,
+    /// Numbers only, no animated bars ("Reducir movimiento").
+    pub reduce_motion: bool,
+    /// Segmented meter before the readout (recording card); the settings previews show
+    /// only the readout, like the mockup.
+    pub meter: bool,
+}
+
+/// One track row: icon + name + device and the state in words, then the waveform or
+/// spectrum, the segmented meter and the dBFS readout. Paused rows are cleared.
+pub(super) fn track_row(ui: &mut egui::Ui, view: &TrackMeterView, style: RowStyle) {
     let p = palette(ui);
     let (glyph, color) = track_style(p, view.track);
+    let name = view.track.speaker_label();
     ui.horizontal(|ui| {
         components::icon_text(
             ui,
             glyph,
-            view.track.speaker_label(),
+            name,
             IconTextStyle::body(ui.visuals().text_color()).icon_color(color),
         );
-        ui.label(meta(ui, super::truncate_ui_text(&view.device, 48)));
-    });
-    ui.horizontal(|ui| {
-        let width = (ui.available_width() - MIN_TARGET * 4.0).max(MIN_TARGET * 2.0);
-        ui.scope(|ui| {
-            ui.set_max_width(width);
-            components::level_meter(
+        ui.label(meta(ui, super::truncate_ui_text(&view.device, 40)));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let (label, state_glyph, state_color) = if view.paused {
+                ("En pausa", icons::PAUSE, p.warning)
+            } else {
+                let (g, c) = signal_style(p, view.state);
+                (view.state.label(), g, c)
+            };
+            components::icon_text(
                 ui,
-                view.percent,
-                color,
-                &format!("Nivel de {}", view.track.speaker_label()),
+                state_glyph,
+                label,
+                IconTextStyle::meta(p.text_secondary).icon_color(state_color),
             );
         });
-        let label = if view.paused {
-            "En pausa"
+    });
+    if style.reduce_motion {
+        let text = if view.paused {
+            "Sin nivel mientras está en pausa".to_string()
         } else {
-            view.state.label()
+            format!(
+                "Nivel {} · pico {}",
+                viz::format_dbfs(view.rms_dbfs),
+                viz::format_dbfs(view.peak_dbfs)
+            )
         };
-        let (state_glyph, state_color) = if view.paused {
-            (icons::PAUSE, p.warning)
-        } else {
-            signal_style(p, view.state)
-        };
-        components::icon_text(
-            ui,
-            state_glyph,
-            label,
-            IconTextStyle::meta(p.text_secondary).icon_color(state_color),
-        );
+        ui.label(meta(ui, text));
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let readout = if view.paused {
+                "--".to_string()
+            } else {
+                viz::format_dbfs(view.rms_dbfs)
+            };
+            ui.allocate_ui_with_layout(
+                egui::vec2(LEVEL_READOUT_WIDTH, WAVEFORM_HEIGHT),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    // Fixed column: "--" while paused must not move the meter.
+                    ui.set_min_width(LEVEL_READOUT_WIDTH);
+                    ui.label(meta(ui, readout));
+                },
+            );
+            if style.meter {
+                viz::segmented_meter(
+                    ui,
+                    view.rms_dbfs,
+                    view.peak_dbfs,
+                    color,
+                    &format!("Nivel de {name}"),
+                );
+                ui.add_space(SPACE_8);
+            }
+            ui.with_layout(
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| match style.live_view {
+                    LiveView::Waveform => {
+                        viz::draw_bars(ui, &view.waveform, color, true, &format!("Onda de {name}"))
+                    }
+                    LiveView::Spectrum => viz::draw_bars(
+                        ui,
+                        &view.spectrum,
+                        color,
+                        false,
+                        &format!("Espectro de {name}"),
+                    ),
+                },
+            );
+        });
     });
 }
 
@@ -433,9 +490,16 @@ impl App {
         ui.add_space(SPACE_12);
         self.capture_warnings(ui);
 
+        self.live_view_picker(ui);
+        if let Some(capture) = self.capture.as_ref() {
+            if let Some(needs) = self.viz_needs() {
+                capture.metered.watch(needs);
+            }
+        }
+        let style = self.row_style(true);
         let views = self.track_views();
         for view in &views {
-            track_row(ui, view);
+            track_row(ui, view, style);
             ui.add_space(SPACE_8);
         }
         ui.add_space(SPACE_4);
@@ -537,6 +601,41 @@ impl App {
             components::callout(ui, kind, &text);
             ui.add_space(SPACE_8);
         }
+    }
+
+    /// "Onda / Espectro" (saved at once), or a note when motion is reduced.
+    fn live_view_picker(&mut self, ui: &mut egui::Ui) {
+        if self.settings.reduce_motion {
+            ui.label(meta(
+                ui,
+                "Movimiento reducido: se muestran solo los niveles en números.",
+            ));
+            ui.add_space(SPACE_8);
+            return;
+        }
+        let options: Vec<(LiveView, &str)> =
+            LiveView::ALL.iter().map(|v| (*v, v.label())).collect();
+        if components::segmented(ui, &mut self.settings.live_view, &options) {
+            if let Err(e) = self.settings.save() {
+                eprintln!("[capture] no se pudo guardar la vista elegida: {e}");
+            }
+        }
+        ui.add_space(SPACE_8);
+    }
+
+    /// How live track rows draw with the current settings.
+    pub(super) fn row_style(&self, meter: bool) -> RowStyle {
+        RowStyle {
+            live_view: self.settings.live_view,
+            reduce_motion: self.settings.reduce_motion,
+            meter,
+        }
+    }
+
+    /// What the live rows need computed, or `None` while the window is hidden (then
+    /// nothing is watched and the analysis stops its waveform and FFT work).
+    pub(super) fn viz_needs(&self) -> Option<ViewNeeds> {
+        (!self.window_hidden).then(|| self.settings.live_view.needs(self.settings.reduce_motion))
     }
 
     /// Level and state of every track of the live capture.

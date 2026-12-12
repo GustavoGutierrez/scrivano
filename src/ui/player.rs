@@ -3,6 +3,7 @@
 //! "Abrir archivo" and "Copiar tiempo" instead.
 
 use std::path::Path;
+use std::time::Duration;
 
 use eframe::egui::{self, Align, Layout, Rect, Sense, Stroke, Vec2};
 use egui_phosphor::regular as icons;
@@ -10,9 +11,11 @@ use egui_phosphor::regular as icons;
 use super::actions::wav_path_of;
 use super::components::{self, ActionButton, ButtonKind};
 use super::theme::*;
-use super::{App, PeaksState};
+use super::{App, IsolatedState, PeaksState};
+use crate::capture::assemble::{isolated_track_path, session_dir_of, write_isolated_track};
+use crate::capture::engine::lock;
 use crate::database::RecordingEntry;
-use crate::playback::{skip_target, speed_label, PLAYBACK_SPEEDS, SKIP_SECS};
+use crate::playback::{skip_target, speed_label, PlayerTrack, PLAYBACK_SPEEDS, SKIP_SECS};
 use crate::shortcuts::Shortcut;
 use crate::transcript_view::format_offset;
 use crate::waveform::{aggregate_peaks, played_fraction, read_wav_peaks, seek_position, Peak};
@@ -57,8 +60,25 @@ impl App {
             });
     }
 
-    fn player_contents(&mut self, ui: &mut egui::Ui, entry: &RecordingEntry, wav: &str) {
+    fn player_contents(&mut self, ui: &mut egui::Ui, entry: &RecordingEntry, mix: &str) {
         let mode = self.player_mode();
+        let choices = self.track_choices(entry);
+        let ready = self.ensure_player_wav(entry);
+        if ready.is_none() {
+            if self.isolated_state(entry) == Some(IsolatedState::Failed) {
+                self.forget_isolated(entry);
+                self.player_track = (entry.id, PlayerTrack::Mix);
+                self.pending_track_switch = None;
+                self.show_error("No se pudo preparar esa pista. Se escucha la mezcla.");
+            } else {
+                // Writing the single-track copy: look again shortly.
+                ui.ctx().request_repaint_after(Duration::from_millis(100));
+            }
+        } else {
+            self.resume_track_switch(entry);
+        }
+        let wav = ready.unwrap_or_else(|| mix.to_string());
+        let wav = wav.as_str();
         let total = self.recording_duration(entry);
         let position = self.playback_position(entry);
         if self.is_playback_active(entry) {
@@ -73,6 +93,7 @@ impl App {
                 self.transport(ui, entry, mode, position, total);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     self.output_controls(ui, mode, wav, position);
+                    self.track_menu(ui, entry, &choices);
                 });
             });
         } else {
@@ -80,6 +101,7 @@ impl App {
                 self.transport(ui, entry, mode, position, total);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     self.output_controls(ui, mode, wav, position);
+                    self.track_menu(ui, entry, &choices);
                     ui.add_space(SPACE_8);
                     let width = ui.available_width() - SPACE_8;
                     self.waveform(ui, entry, width, position, total, mode);
@@ -149,10 +171,11 @@ impl App {
 
     /// Duration from the WAV header once its waveform is read, else the stored one.
     fn recording_duration(&self, entry: &RecordingEntry) -> f64 {
+        let path = self.chosen_wav_path(entry);
         self.waveform_peaks
             .lock()
             .ok()
-            .and_then(|map| match map.get(&entry.id) {
+            .and_then(|map| match map.get(&path) {
                 Some(PeaksState::Ready(peaks)) if peaks.duration_secs > 0.0 => {
                     Some(peaks.duration_secs)
                 }
@@ -531,18 +554,22 @@ impl App {
                 return None;
             }
         };
-        match map.get(&entry.id) {
+        let path = self.chosen_wav_path(entry);
+        if !Path::new(&path).exists() {
+            // A single-track copy still being written.
+            return None;
+        }
+        match map.get(&path) {
             Some(PeaksState::Ready(peaks)) => Some(aggregate_peaks(&peaks.peaks, columns)),
             Some(PeaksState::Loading | PeaksState::Failed) => None,
             None => {
                 if map.len() >= MAX_CACHED_WAVEFORMS {
                     map.retain(|_, state| matches!(state, PeaksState::Loading));
                 }
-                map.insert(entry.id, PeaksState::Loading);
+                map.insert(path.clone(), PeaksState::Loading);
                 let shared = self.waveform_peaks.clone();
                 let ctx = ctx.clone();
-                let id = entry.id;
-                let path = wav_path_of(entry);
+                let key = path.clone();
                 std::thread::spawn(move || {
                     let state = match read_wav_peaks(Path::new(&path)) {
                         Ok(peaks) => PeaksState::Ready(peaks),
@@ -552,12 +579,177 @@ impl App {
                         }
                     };
                     if let Ok(mut map) = shared.lock() {
-                        map.insert(id, state);
+                        map.insert(key, state);
                     }
                     ctx.request_repaint();
                 });
                 None
             }
+        }
+    }
+}
+
+impl App {
+    /// "Mezcla / Micrófono / Sistema" of `entry` (empty unless it has two tracks).
+    fn track_choices(&mut self, entry: &RecordingEntry) -> Vec<PlayerTrack> {
+        if !self.player_sources.contains_key(&entry.id) {
+            let sources = self
+                .db
+                .as_ref()
+                .and_then(|db| crate::processing::tracks_of_recording(db, entry.id).ok())
+                .unwrap_or_default();
+            self.player_sources.insert(entry.id, sources);
+        }
+        let tracks: Vec<_> = self
+            .player_sources
+            .get(&entry.id)
+            .map(|s| s.iter().map(|t| t.track).collect())
+            .unwrap_or_default();
+        PlayerTrack::choices(&tracks)
+    }
+
+    fn chosen_track(&self, entry: &RecordingEntry) -> PlayerTrack {
+        if self.player_track.0 == entry.id {
+            self.player_track.1
+        } else {
+            PlayerTrack::Mix
+        }
+    }
+
+    /// Path of the single-track copy of the chosen track, if a track is chosen.
+    fn isolated_path(&self, entry: &RecordingEntry) -> Option<std::path::PathBuf> {
+        let PlayerTrack::Track(track) = self.chosen_track(entry) else {
+            return None;
+        };
+        let source = self
+            .player_sources
+            .get(&entry.id)?
+            .iter()
+            .find(|s| s.track == track)?;
+        Some(isolated_track_path(&session_dir_of(source)?, track))
+    }
+
+    /// File the player uses for `entry` (no side effects): the mix or the chosen track.
+    pub(super) fn chosen_wav_path(&self, entry: &RecordingEntry) -> String {
+        self.isolated_path(entry)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| wav_path_of(entry))
+    }
+
+    fn isolated_state(&self, entry: &RecordingEntry) -> Option<IsolatedState> {
+        let path = self.isolated_path(entry)?;
+        lock(&self.isolated_tracks).get(&path).copied()
+    }
+
+    fn forget_isolated(&mut self, entry: &RecordingEntry) {
+        if let Some(path) = self.isolated_path(entry) {
+            lock(&self.isolated_tracks).remove(&path);
+        }
+    }
+
+    /// The file to play now, or `None` while the chosen track's copy is being written in
+    /// the background (started here the first time) or could not be written.
+    pub(super) fn ensure_player_wav(&mut self, entry: &RecordingEntry) -> Option<String> {
+        let PlayerTrack::Track(track) = self.chosen_track(entry) else {
+            return Some(wav_path_of(entry));
+        };
+        let Some(path) = self.isolated_path(entry) else {
+            return Some(wav_path_of(entry));
+        };
+        let shown = path.to_string_lossy().into_owned();
+        let mut map = lock(&self.isolated_tracks);
+        match map.get(&path) {
+            Some(IsolatedState::Ready) => return Some(shown),
+            Some(IsolatedState::Building | IsolatedState::Failed) => return None,
+            None if path.exists() => {
+                map.insert(path, IsolatedState::Ready);
+                return Some(shown);
+            }
+            None => {}
+        }
+        let source = self
+            .player_sources
+            .get(&entry.id)?
+            .iter()
+            .find(|s| s.track == track)?
+            .clone();
+        map.insert(path.clone(), IsolatedState::Building);
+        let shared = self.isolated_tracks.clone();
+        std::thread::spawn(move || {
+            let state = match write_isolated_track(&source, &path) {
+                Ok(_) => IsolatedState::Ready,
+                Err(e) => {
+                    eprintln!("[playback] No se pudo escribir {}: {e}", path.display());
+                    IsolatedState::Failed
+                }
+            };
+            lock(&shared).insert(path, state);
+        });
+        None
+    }
+
+    /// Changes the track keeping the position; playback continues on the new file.
+    fn select_player_track(&mut self, entry: &RecordingEntry, choice: PlayerTrack) {
+        if choice == self.chosen_track(entry) {
+            return;
+        }
+        let position = self.playback_position(entry);
+        let playing = self.is_playing(entry);
+        if self.is_playback_active(entry) {
+            self.stop_playback();
+        }
+        self.player_track = (entry.id, choice);
+        self.player_cursor = (entry.id, position);
+        self.pending_track_switch = playing.then_some((entry.id, position));
+    }
+
+    /// Starts the pending track switch once its file is ready.
+    fn resume_track_switch(&mut self, entry: &RecordingEntry) {
+        let Some((id, position)) = self.pending_track_switch else {
+            return;
+        };
+        if id != entry.id {
+            self.pending_track_switch = None;
+            return;
+        }
+        self.pending_track_switch = None;
+        #[cfg(feature = "audio-playback")]
+        self.start_playback(entry, Some(position));
+        #[cfg(not(feature = "audio-playback"))]
+        let _ = position;
+    }
+
+    /// "Mezcla / Micrófono / Sistema" menu (only for dual-track recordings).
+    fn track_menu(&mut self, ui: &mut egui::Ui, entry: &RecordingEntry, choices: &[PlayerTrack]) {
+        if choices.is_empty() {
+            return;
+        }
+        let current = self.chosen_track(entry);
+        let mut chosen = None;
+        components::menu_button(
+            ui,
+            icons::WAVEFORM,
+            current.label(),
+            "Qué pista se escucha: la mezcla o cada fuente por separado",
+            |ui| {
+                for choice in choices {
+                    let glyph = if *choice == current {
+                        icons::CHECK
+                    } else {
+                        icons::DOT_OUTLINE
+                    };
+                    if components::menu_item(ui, glyph, choice.label()).clicked() {
+                        chosen = Some(*choice);
+                        ui.close_menu();
+                    }
+                }
+            },
+        );
+        if self.isolated_state(entry) == Some(IsolatedState::Building) {
+            ui.spinner().on_hover_text("Preparando la pista…");
+        }
+        if let Some(choice) = chosen {
+            self.select_player_track(entry, choice);
         }
     }
 }

@@ -12,6 +12,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::TrySendError;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -481,6 +482,38 @@ fn decode(bytes: &[u8], format: Format, out: &mut Vec<f32>) {
     }
 }
 
+/// Hands the level summary of a fragment (measured here, on the original 48 kHz signal)
+/// to the analysis thread, with a pooled copy of the samples while a view draws them.
+/// Never blocks: a full channel or an empty pool just loses this frame's details.
+fn send_viz(channels: &TrackChannels, track: TrackKind, buf: &[f32], arrival: Duration) {
+    let (peak, rms) = peak_and_rms(buf);
+    let viz = &channels.viz_shared;
+    let samples = if viz.control.needs(arrival).samples() {
+        viz.pool.take().map(|mut copy| {
+            copy.clear();
+            copy.extend_from_slice(buf);
+            copy
+        })
+    } else {
+        None
+    };
+    let frame = VizFrame {
+        track,
+        peak,
+        rms,
+        len: buf.len(),
+        at: arrival.as_secs_f64(),
+        samples,
+    };
+    if let Err(TrySendError::Full(frame) | TrySendError::Disconnected(frame)) =
+        channels.viz.try_send(frame)
+    {
+        if let Some(copy) = frame.samples {
+            viz.pool.try_give(copy);
+        }
+    }
+}
+
 fn latency_of(stream: &Stream) -> Option<Duration> {
     match stream.get_latency() {
         Ok(Latency::Positive(us)) => Some(Duration::from_micros(us.0)),
@@ -606,14 +639,8 @@ fn run_stream(
                     if track == TrackKind::Mic && shared.mic_muted.load(Ordering::Relaxed) {
                         buf.fill(0.0);
                     }
-                    let (peak, rms) = peak_and_rms(&buf);
                     if !clock.is_paused() {
-                        let _ = channels.viz.try_send(VizFrame {
-                            track,
-                            peak,
-                            rms,
-                            at: arrival.as_secs_f64(),
-                        });
+                        send_viz(channels, track, &buf, arrival);
                     }
                     if !clock.is_started() || channels.blocks.is_none() {
                         scratch = buf;

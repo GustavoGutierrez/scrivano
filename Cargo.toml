@@ -20,6 +20,8 @@ ureq = { version = "2", features = ["json"] }
 serde_json = "1"
 rusqlite = { version = "0.31", features = ["bundled"] }
 hound = "3.5"
+# Live spectrum of the capture tracks (spec §5).
+rustfft = "6.4"
 rodio = { version = "0.19", optional = true }
 egui-phosphor = { version = "0.5.0", features = ["regular", "fill"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

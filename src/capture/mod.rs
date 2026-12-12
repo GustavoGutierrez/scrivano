@@ -7,7 +7,8 @@
 //!                                                │ copy into a pooled block, stamp position
 //!                                                ├──► bounded channel ──► writer thread
 //!                                                │                        (60 s WAV parts)
-//!                                                └──► lossy channel ───► UI meters
+//!                                                └──► lossy channel ───► analysis thread
+//!                                                     (levels, waveform, FFT) ──► UI
 //! ```
 //!
 //! * Each track owns a PulseAudio context and stream on its own thread
@@ -27,6 +28,7 @@
 //!   ([`recovery`]).
 
 pub mod align;
+pub mod analysis;
 pub mod assemble;
 pub mod backoff;
 pub mod clock;
@@ -38,6 +40,7 @@ pub mod parts;
 pub mod pulse;
 pub mod recovery;
 pub mod resample;
+pub mod spectrum;
 pub mod wavfile;
 
 use serde::{Deserialize, Serialize};
@@ -170,16 +173,21 @@ pub struct AudioBlock {
     pub samples: Vec<f32>,
 }
 
-/// Level summary of one delivered fragment, for the UI meters (lossy channel).
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Level summary of one delivered fragment for the live analysis (lossy channel).
+#[derive(Debug, Clone, PartialEq)]
 pub struct VizFrame {
     pub track: TrackKind,
     /// Largest absolute sample (0..=1).
     pub peak: f32,
     /// Root mean square (0..=1).
     pub rms: f32,
+    /// Samples the fragment had (weights its RMS in the meter's window).
+    pub len: usize,
     /// Seconds since the engine started (monotonic).
     pub at: f64,
+    /// Copy of the 48 kHz samples (a pooled buffer) while a view draws the waveform or
+    /// the spectrum; `None` otherwise or when the pool ran dry.
+    pub samples: Option<Vec<f32>>,
 }
 
 /// Something worth keeping on the recording timeline (`recording_events`).

@@ -102,6 +102,41 @@ pub fn raw_seek_target(media_secs: f64, speed: f32) -> f64 {
     media_secs.max(0.0) / valid_speed(speed)
 }
 
+/// What the player plays of a dual-track recording ("Mezcla / Micrófono / Sistema").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlayerTrack {
+    /// The listening mix (`grabacion_<ts>.wav`), the only file of older recordings.
+    #[default]
+    Mix,
+    /// One capture track alone.
+    Track(crate::capture::TrackKind),
+}
+
+impl PlayerTrack {
+    pub fn label(self) -> &'static str {
+        match self {
+            PlayerTrack::Mix => "Mezcla",
+            PlayerTrack::Track(track) => track.speaker_label(),
+        }
+    }
+
+    /// Choices for a recording with these capture tracks: none unless there are two (a
+    /// single track is already what the mix contains).
+    pub fn choices(tracks: &[crate::capture::TrackKind]) -> Vec<PlayerTrack> {
+        if tracks.len() < 2 {
+            return Vec::new();
+        }
+        std::iter::once(PlayerTrack::Mix)
+            .chain(
+                crate::capture::TrackKind::ALL
+                    .into_iter()
+                    .filter(|t| tracks.contains(t))
+                    .map(PlayerTrack::Track),
+            )
+            .collect()
+    }
+}
+
 /// Speed used in position maths: invalid values (≤ 0, NaN) count as 1×.
 fn valid_speed(speed: f32) -> f64 {
     if speed.is_finite() && speed > 0.0 {
@@ -454,6 +489,30 @@ impl AudioPlayer {
     pub fn set_speed(&mut self, _speed: f32) {}
     pub fn speed(&self) -> f32 {
         1.0
+    }
+}
+
+#[cfg(test)]
+mod player_track_tests {
+    use super::PlayerTrack;
+    use crate::capture::TrackKind;
+
+    #[test]
+    fn dual_track_recordings_offer_mix_mic_and_system() {
+        assert_eq!(
+            PlayerTrack::choices(&[TrackKind::System, TrackKind::Mic]),
+            vec![
+                PlayerTrack::Mix,
+                PlayerTrack::Track(TrackKind::Mic),
+                PlayerTrack::Track(TrackKind::System)
+            ]
+        );
+        assert!(PlayerTrack::choices(&[TrackKind::Mic]).is_empty());
+        assert!(PlayerTrack::choices(&[]).is_empty());
+        assert_eq!(PlayerTrack::default(), PlayerTrack::Mix);
+        assert_eq!(PlayerTrack::Mix.label(), "Mezcla");
+        assert_eq!(PlayerTrack::Track(TrackKind::Mic).label(), "Micrófono");
+        assert_eq!(PlayerTrack::Track(TrackKind::System).label(), "Sistema");
     }
 }
 

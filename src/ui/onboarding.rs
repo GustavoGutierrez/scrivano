@@ -336,6 +336,8 @@ impl App {
         if state == OpenState::Ready && !test.metered.engine.is_started() {
             test.metered.engine.start();
         }
+        test.metered
+            .watch(crate::capture::analysis::ViewNeeds::NONE);
         test.metered.pump();
         let failed = matches!(state, OpenState::Blocked(_));
         let level = test.metered.meter_percent(TrackKind::Mic);

@@ -182,8 +182,16 @@ impl App {
 
         for id in &purged {
             self.summaries_cache.remove(id);
+            self.player_sources.remove(id);
+        }
+        if !purged.is_empty() {
+            // Peaks and single-track copies are keyed by path: forget them all (the files
+            // of the purged recordings are gone; the others are read again on demand).
             if let Ok(mut peaks) = self.waveform_peaks.lock() {
-                peaks.remove(id);
+                peaks.clear();
+            }
+            if let Ok(mut isolated) = self.isolated_tracks.lock() {
+                isolated.clear();
             }
         }
         if self

@@ -115,8 +115,8 @@ impl App {
         let is_playing_audio = false;
 
         if self.is_recording() || is_playing_audio {
-            // 60 fps for the spectrum, timers and playback position.
-            ctx.request_repaint_after(Duration::from_millis(16));
+            // ~30 Hz for the live waveform/spectrum, timers and playback position.
+            ctx.request_repaint_after(Duration::from_millis(33));
         } else if self.is_busy_processing() {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
