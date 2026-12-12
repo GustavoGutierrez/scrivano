@@ -21,6 +21,15 @@ export LIBGL_ALWAYS_SOFTWARE="1"
 export MESA_LOADER_DRIVER_OVERRIDE="swrast"
 export GTK_THEME="Adwaita"
 
+# Cursor themes from the gtk-common-themes content snap (icon-themes plug).
+# Without them X11/Wayland fall back to the plain arrow instead of the hand.
+if [ -d "$SNAP/data-dir/icons" ]; then
+    export XCURSOR_PATH="$SNAP/data-dir/icons${XCURSOR_PATH:+:$XCURSOR_PATH}"
+    if [ -z "${XCURSOR_THEME:-}" ] && [ -d "$SNAP/data-dir/icons/Yaru/cursors" ]; then
+        export XCURSOR_THEME="Yaru"
+    fi
+fi
+
 if [ -d "$SNAP/xkb" ]; then
     export XKB_CONFIG_ROOT="$SNAP/xkb"
 elif [ -d "$SNAP/usr/share/X11/xkb" ]; then

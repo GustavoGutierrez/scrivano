@@ -28,7 +28,7 @@ description: |
   - Search and filter recordings
   
   🎨 **User Experience**
-  - Modern dark theme UI
+  - Light, dark and system themes
   - System tray integration
   - Audio playback with waveform visualization
   - Minimal resource usage
@@ -69,6 +69,11 @@ layout:
     symlink: $SNAP/usr/share/alsa
 
 parts:
+  # Mount point for the icon-themes content plug.
+  data-dir:
+    plugin: nil
+    override-build: |
+      mkdir -p "$SNAPCRAFT_PART_INSTALL/data-dir/icons"
   # X11 y XKB data (keyboard layouts)
   xkb-data-part:
     plugin: nil
@@ -337,6 +342,15 @@ apps:
       - wayland
       - unity7
       - opengl
+      - icon-themes
+
+# Cursor and icon themes (e.g. the pointing-hand cursor) come from the shared
+# gtk-common-themes snap; a strict snap cannot see the host's /usr/share/icons.
+plugs:
+  icon-themes:
+    interface: content
+    target: $SNAP/data-dir/icons
+    default-provider: gtk-common-themes
 
 architectures:
   - arm64
