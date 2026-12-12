@@ -31,7 +31,7 @@ The snap configuration is in `snap/snapcraft.yaml`. Key features:
 - **Models**: Whisper models are bundled in the snap and copied to `$SNAP_USER_DATA/models` on first run
 - **Version**: Automatically synced with Cargo.toml version
 - **Confinement**: Uses `strict` for store compatibility without manual Canonical approval
-- **Icon**: Located at `snap/gui/icon.png` (256x256 PNG)
+- **Icon**: Located at `snap/gui/icon.svg` (vector, generated from `assets/Scrivano.svg`)
 - **Screenshots**: Located at `screenshots/` directory
 
 ## Building the Snap

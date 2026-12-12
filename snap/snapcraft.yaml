@@ -46,7 +46,7 @@ description: |
   sudo snap connect scrivano:pulseaudio
   ```
 
-icon: gui/icon.png
+icon: gui/icon.svg
 
 license: MIT
 contact: https://www.linkedin.com/in/gustavo-gutierrez-mercado
@@ -286,7 +286,7 @@ parts:
     source: gui/
     source-type: local
     organize:
-      icon.png: gui/icon.png
+      icon.svg: gui/icon.svg
       '*': gui/
     prime:
       - gui/

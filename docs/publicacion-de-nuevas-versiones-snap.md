@@ -29,7 +29,7 @@ snapcraft register scrivano
   - `models/ggml-small-q5_1.bin`
 
 - Icono del snap presente en:
-  - `snap/gui/icon.png`
+  - `snap/gui/icon.svg`
 
 ---
 
