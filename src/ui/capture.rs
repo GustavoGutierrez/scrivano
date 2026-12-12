@@ -23,7 +23,7 @@ use crate::capture::{CaptureMode, TrackKind, SAMPLE_RATE};
 use crate::coordinator::{Action, Command, Phase, SessionId};
 use crate::database::Database;
 use crate::library_index::local_now_string;
-use crate::processing::{self, Job, ProcessingConfig, SaveDetails, SavedRecording, Stage};
+use crate::processing::{self, Job, SaveDetails, Stage};
 use crate::recording_control::{ControlHub, Origin, Outcome, RecorderControl};
 
 /// Declared origins offered in "Nueva grabación" (stored as `source_app`, never inferred).
@@ -335,7 +335,6 @@ enum JobInput {
         dir: PathBuf,
         folder: PathBuf,
     },
-    Retry(SavedRecording),
 }
 
 /// An interrupted session found at start-up.
@@ -858,26 +857,14 @@ impl App {
 
     // ── Background job ──────────────────────────────────────────────────────
 
-    fn processing_config(&self) -> ProcessingConfig {
-        ProcessingConfig {
-            db_path: db_path(),
-            whisper: self.whisper_ctx.clone(),
-            language: self.settings.language_default.clone(),
-            ollama_model: self
-                .ollama_enabled
-                .then(|| self.ollama_models.get(self.ollama_selected_index).cloned())
-                .flatten(),
-        }
-    }
-
     fn spawn_job(&mut self, input: JobInput, ctx: &egui::Context) {
         let job = Job::new();
         self.job = Some(job.clone());
         self.job_reported = false;
-        let config = self.processing_config();
+        let db_path = db_path();
+        let worker = self.worker.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let retry = matches!(input, JobInput::Retry(_));
             let saved = match input {
                 JobInput::Finish {
                     engine,
@@ -885,7 +872,7 @@ impl App {
                     session: (hub, id),
                 } => {
                     let output = engine.finish();
-                    let saved = processing::save_session(output, &details, &config.db_path);
+                    let saved = processing::save_session(output, &details, &db_path);
                     match &saved {
                         Ok(_) => hub.saved(id),
                         Err(e) => hub.save_failed(id, format!("{e}")),
@@ -893,9 +880,8 @@ impl App {
                     saved
                 }
                 JobInput::Recover { dir, folder } => {
-                    processing::recover_session(&dir, &folder, &config.db_path)
+                    processing::recover_session(&dir, &folder, &db_path)
                 }
-                JobInput::Retry(saved) => Ok(saved),
             };
             match saved {
                 Ok(saved) => {
@@ -903,16 +889,20 @@ impl App {
                         let mut state = lock(&job.state);
                         state.recording_id = Some(saved.recording_id);
                         state.saved = Some(saved.clone());
-                        state.audio_saved_notice = !retry;
+                        state.audio_saved_notice = true;
                     }
-                    ctx.request_repaint();
-                    processing::process_recording(
-                        saved.recording_id,
-                        &saved.tracks,
-                        &saved.txt_path,
-                        &config,
-                        &job,
-                    );
+                    // The text is a resumable job of the notebook worker: if the app
+                    // quits now ("Finalizar y salir"), it continues on the next start.
+                    let queued = crate::database::Database::open(&db_path).and_then(|db| {
+                        crate::notebook::worker::request_transcription(&db, saved.recording_id)
+                    });
+                    if let Err(e) = queued {
+                        eprintln!("[capture] no se pudo encolar la transcripción: {e}");
+                    }
+                    if let Some(worker) = &worker {
+                        worker.wake();
+                    }
+                    job.set_stage(Stage::Done);
                 }
                 Err(e) => {
                     eprintln!("[capture] no se pudo guardar: {e:#}");
@@ -958,10 +948,11 @@ impl App {
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             self.segments_cache = None;
             self.detail_transcript = None;
+            self.nb.dirty = true;
             match &snapshot.stage {
                 Stage::Done => {
+                    // Progress of the text is shown by the notebook card of the recording.
                     self.job = None;
-                    self.show_info("La transcripción está lista.");
                 }
                 Stage::Failed(reason) => {
                     eprintln!("[processing] {reason}");
@@ -982,17 +973,12 @@ impl App {
         self.job.as_ref().and_then(|j| j.snapshot().recording_id)
     }
 
-    pub(super) fn cancel_job(&mut self) {
-        if let Some(job) = &self.job {
-            job.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-
-    /// "Reintentar": creates the text again from the saved audio.
-    pub(super) fn retry_job(&mut self, ctx: &egui::Context) {
+    /// "Reintentar": queues the text again for the saved audio.
+    pub(super) fn retry_job(&mut self, _ctx: &egui::Context) {
         let saved = self.job.as_ref().and_then(|j| j.snapshot().saved);
         if let Some(saved) = saved {
-            self.spawn_job(JobInput::Retry(saved), ctx);
+            self.job = None;
+            self.request_transcription(saved.recording_id);
         }
     }
 

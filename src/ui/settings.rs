@@ -7,7 +7,7 @@ use crate::appearance::ThemeMode;
 use crate::ollama;
 use crate::tray_model::TrayIconMode;
 
-use super::components::{self, IconTextStyle};
+use super::components::{self, IconTextStyle, NoticeKind};
 use super::theme::*;
 use super::{truncate_ui_text, App, SettingsSection};
 
@@ -87,6 +87,7 @@ impl App {
         self.settings.ollama_port = port;
         self.ollama_port_text = port.to_string();
         crate::ollama::set_endpoint(&self.settings.ollama_host, self.settings.ollama_port);
+        crate::ollama::set_remote_allowed(self.settings.ollama_remote_allowed);
 
         self.config_save_notification = Some(match self.settings.save() {
             Ok(()) => ("Cambios guardados".to_string(), false),
@@ -476,8 +477,64 @@ impl App {
                         IconTextStyle::meta(ui.visuals().text_color()).icon_color(p.warning),
                     );
                 }
+                ui.add_space(SPACE_12);
+                self.remote_provider_field(ui);
             },
         );
+    }
+
+    /// "Proveedor remoto": off by default. Turning it on asks for confirmation; even
+    /// then every request shows the provider, the model and the exact text first.
+    fn remote_provider_field(&mut self, ui: &mut egui::Ui) {
+        let local = crate::notebook::llm::is_loopback_host(
+            self.settings
+                .ollama_host
+                .trim()
+                .trim_start_matches("http://")
+                .trim_start_matches("https://"),
+        );
+        let mut allowed = self.settings.ollama_remote_allowed;
+        if components::checkbox(ui, &mut allowed, "Permitir un proveedor remoto").changed() {
+            if allowed {
+                self.nb.remote_confirm = true;
+            } else {
+                self.settings.ollama_remote_allowed = false;
+                self.nb.remote_confirm = false;
+                self.save_settings();
+            }
+        }
+        if self.nb.remote_confirm {
+            ui.add_space(SPACE_8);
+            components::callout(
+                ui,
+                NoticeKind::Warning,
+                "Con esto, el texto de tus reuniones puede salir de este equipo hacia la \
+                 dirección de arriba. Antes de cada envío verás el proveedor, el modelo y el \
+                 texto exacto, y podrás negarte. Nada se reenvía solo.",
+            );
+            ui.add_space(SPACE_8);
+            ui.horizontal(|ui| {
+                if components::danger_button(ui, None, "Sí, permitirlo").clicked() {
+                    self.settings.ollama_remote_allowed = true;
+                    self.nb.remote_confirm = false;
+                    self.save_settings();
+                }
+                if components::ghost_button(ui, None, "Cancelar").clicked() {
+                    self.nb.remote_confirm = false;
+                }
+            });
+        } else if !local && !self.settings.ollama_remote_allowed {
+            ui.label(meta(
+                ui,
+                "Esta dirección no es de este equipo: no se enviará nada hasta que permitas \
+                 un proveedor remoto.",
+            ));
+        } else {
+            ui.label(meta(
+                ui,
+                "Los modelos «cloud» de Ollama nunca se usan sin un proveedor remoto permitido.",
+            ));
+        }
     }
 
     fn render_summary_section(&mut self, ui: &mut egui::Ui) {

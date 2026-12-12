@@ -4,10 +4,8 @@
 //! 1. [`save_session`]: closes the capture, writes the listening mix
 //!    `grabacion_<ts>.wav`, registers the recording, its parts, events and markers.
 //!    From here on the meeting is playable even if nothing else works.
-//! 2. [`process_recording`]: transcribes each track on its own (48 → 16 kHz with an
-//!    anti-alias filter), stores segments with their voice label, merges them
-//!    chronologically into the `.txt`, then optionally improves the text and adds a
-//!    title with Ollama.
+//! 2. The text and the AI results are jobs of the notebook worker
+//!    (`notebook::worker`): resumable, cancellable and never in the way of a capture.
 //!
 //! [`recover_session`] runs step 1 for a session interrupted by a crash.
 
@@ -16,15 +14,13 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
-use whisper_rs::WhisperContext;
 
-use crate::capture::assemble::{read_track_16k, write_mix, PartRef, TrackSource};
+use crate::capture::assemble::{write_mix, PartRef, TrackSource};
 use crate::capture::engine::{lock, ConsumerOutput, EngineOutput};
 use crate::capture::manifest::{mark_finished, SessionManifest};
 use crate::capture::recovery::{gaps, repair_session, scan_session};
 use crate::capture::{samples_to_secs, CaptureEvent, EventKind, TrackKind, SAMPLE_RATE};
 use crate::database::{Database, NewRecording, RecordingEventRow};
-use crate::transcription::{transcribe_with_segments_cancellable, TranscriptionLanguage};
 
 /// Tracks whose loudest sample stays below this are not sent to Whisper (it would only
 /// invent text out of silence).
@@ -39,27 +35,19 @@ pub fn char_prefix(text: &str, max_chars: usize) -> &str {
     }
 }
 
-/// Stage of the background job, shown with its own progress.
+/// Stage of the saving job (the text is created afterwards by the notebook worker).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stage {
     SavingAudio,
-    Transcribing {
-        track: TrackKind,
-        /// 1-based index among the tracks being transcribed, and their count.
-        step: usize,
-        steps: usize,
-    },
-    Improving,
-    Titling,
+    /// The audio is saved and its transcription queued.
     Done,
-    /// Text could not be created; the audio is safe. Retry is possible.
+    /// The audio could not be saved.
     Failed(String),
-    Cancelled,
 }
 
 impl Stage {
     pub fn is_running(&self) -> bool {
-        !matches!(self, Stage::Done | Stage::Failed(_) | Stage::Cancelled)
+        matches!(self, Stage::SavingAudio)
     }
 }
 
@@ -114,16 +102,6 @@ impl Job {
     pub fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::SeqCst)
     }
-}
-
-/// Everything the processing step needs from the settings.
-#[derive(Clone)]
-pub struct ProcessingConfig {
-    pub db_path: PathBuf,
-    pub whisper: Option<Arc<WhisperContext>>,
-    pub language: String,
-    /// Ollama model to improve the text and title the meeting (`None` = no AI).
-    pub ollama_model: Option<String>,
 }
 
 /// What the user typed in "Nueva grabación".
@@ -210,6 +188,14 @@ fn register_recording(
         title: details.title.as_deref().filter(|t| !t.trim().is_empty()),
         tags: None,
     })?;
+    if details
+        .title
+        .as_deref()
+        .is_some_and(|t| !t.trim().is_empty())
+    {
+        // Typed in "Nueva grabación": the AI never replaces it.
+        db.set_title_source(recording_id, "user")?;
+    }
     db.update_recording_capture_info(
         recording_id,
         details.source_app.as_deref(),
@@ -441,168 +427,6 @@ pub fn transcript_text(segments: &[TrackSegment]) -> String {
         .join("\n")
 }
 
-/// Step 2: text and AI for a saved recording. Updates `job`; never touches the audio.
-pub fn process_recording(
-    recording_id: i64,
-    tracks: &[TrackSource],
-    txt_path: &Path,
-    config: &ProcessingConfig,
-    job: &Job,
-) {
-    match run_processing(recording_id, tracks, txt_path, config, job) {
-        Ok(()) => job.set_stage(Stage::Done),
-        Err(_) if job.cancelled() => job.set_stage(Stage::Cancelled),
-        Err(e) => {
-            eprintln!("[processing] {e:#}");
-            job.set_stage(Stage::Failed(format!("{e}")));
-        }
-    }
-}
-
-fn run_processing(
-    recording_id: i64,
-    tracks: &[TrackSource],
-    txt_path: &Path,
-    config: &ProcessingConfig,
-    job: &Job,
-) -> Result<()> {
-    let Some(ctx) = config.whisper.clone() else {
-        anyhow::bail!(
-            "Falta el modelo que convierte la voz en texto. El audio está guardado: añade el \
-             modelo en «Estado y ayuda» y pulsa Reintentar."
-        );
-    };
-    let language = TranscriptionLanguage::from_code(&config.language)
-        .unwrap_or(TranscriptionLanguage::Spanish);
-    let mut segments = Vec::new();
-    let steps = tracks.len();
-    for (i, track) in tracks.iter().enumerate() {
-        job.set_stage(Stage::Transcribing {
-            track: track.track,
-            step: i + 1,
-            steps,
-        });
-        let input = read_track_16k(track, &job.cancel)
-            .with_context(|| format!("No se pudo leer la pista {}", track.track.speaker_label()))?;
-        if job.cancelled() {
-            anyhow::bail!("cancelado");
-        }
-        if input.peak < SILENT_TRACK_PEAK || input.samples.is_empty() {
-            eprintln!(
-                "[processing] pista {} en silencio: no se transcribe",
-                track.track.key()
-            );
-            continue;
-        }
-        let progress = job.progress.clone();
-        let (_, found) = transcribe_with_segments_cancellable(
-            &ctx,
-            &input.samples,
-            language,
-            move |pct| progress.store(pct, Ordering::SeqCst),
-            Some(job.cancel.clone()),
-        )
-        .with_context(|| {
-            format!(
-                "No se pudo transcribir la pista {}",
-                track.track.speaker_label()
-            )
-        })?;
-        segments.extend(found.into_iter().map(|s| TrackSegment {
-            track: track.track,
-            start_sec: s.start_sec,
-            end_sec: s.end_sec,
-            text: s.text,
-        }));
-    }
-    let merged = merge_segments(segments);
-    let raw_text = transcript_text(&merged);
-
-    let db = Database::open(&config.db_path.clone()).context("No se pudo abrir la biblioteca")?;
-    db.delete_segments(recording_id)?;
-    for s in &merged {
-        db.insert_track_segment(
-            recording_id,
-            s.start_sec,
-            s.end_sec,
-            &s.text,
-            s.track.key(),
-            s.track.speaker_label(),
-        )?;
-    }
-    std::fs::write(txt_path, &raw_text).context("No se pudo guardar el texto")?;
-    db.mark_recording_has_transcript(recording_id)?;
-
-    let Some(model) = config.ollama_model.clone().filter(|m| !m.is_empty()) else {
-        return Ok(());
-    };
-    if raw_text.trim().is_empty() || job.cancelled() {
-        return Ok(());
-    }
-    job.set_stage(Stage::Improving);
-    let plain: Vec<crate::transcription::TranscriptSegment> = merged
-        .iter()
-        .map(|s| crate::transcription::TranscriptSegment {
-            start_sec: s.start_sec,
-            end_sec: s.end_sec,
-            text: format!("{}: {}", s.track.speaker_label(), s.text),
-        })
-        .collect();
-    let progress = job.progress.clone();
-    let improved = crate::ollama_block::improve_transcript_blocks(
-        &model,
-        &raw_text,
-        &plain,
-        5,
-        move |block, total, pct| {
-            let overall = if total > 0 {
-                (block as i32 * 100 + pct) / total as i32
-            } else {
-                100
-            };
-            progress.store(overall.clamp(0, 100), Ordering::SeqCst);
-        },
-        None,
-    )
-    .unwrap_or_else(|e| {
-        eprintln!("[processing] mejora con IA: {e}");
-        raw_text.clone()
-    });
-    if job.cancelled() {
-        anyhow::bail!("cancelado");
-    }
-    std::fs::write(txt_path, &improved).context("No se pudo guardar el texto mejorado")?;
-
-    job.set_stage(Stage::Titling);
-    let title_prompt = format!(
-        "Genera un título corto (máximo 6 palabras) que resuma la siguiente reunión. Solo \
-         responde con el título, sin comillas, sin explicaciones:\n\n{}",
-        char_prefix(&improved, 1500)
-    );
-    let title = crate::ollama::generate_text(&model, &title_prompt, |_| {})
-        .ok()
-        .map(|t| t.trim().replace('"', "").replace('\n', " "))
-        .filter(|t| !t.is_empty());
-    let tags_prompt = format!(
-        "Genera exactamente 5 palabras clave (tags) separadas por comas para esta reunión. \
-         Solo las 5 palabras separadas por comas, sin explicaciones:\n\n{}",
-        char_prefix(&improved, 1500)
-    );
-    let tags = crate::ollama::generate_text(&model, &tags_prompt, |_| {})
-        .ok()
-        .map(|t| t.trim().replace('"', "").replace('\n', ", "))
-        .filter(|t| !t.is_empty());
-    let current_title = db
-        .list_recordings()?
-        .into_iter()
-        .find(|r| r.id == recording_id)
-        .and_then(|r| r.title);
-    // A title typed by the user wins over the generated one.
-    let title = current_title.or(title);
-    db.update_recording_title_and_tags(recording_id, title.as_deref(), tags.as_deref())?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -721,38 +545,6 @@ mod tests {
         let tracks = tracks_of_recording(&db, saved.recording_id).expect("tracks");
         assert_eq!(tracks.len(), 2);
         assert_eq!(tracks[0].track, TrackKind::Mic);
-    }
-
-    #[test]
-    fn processing_without_a_model_fails_but_keeps_the_audio() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let session_dir = root.path().join("s");
-        std::fs::create_dir_all(&session_dir).expect("dir");
-        let mic = write_track(&session_dir, TrackKind::Mic, 0.2, 4_800);
-        let output = EngineOutput {
-            tracks: vec![(TrackKind::Mic, Ok(ConsumerOutput::Disk(mic)))],
-            useful_samples: 4_800,
-            events: Vec::new(),
-        };
-        let db_path = root.path().join("r.db");
-        let saved =
-            save_session(output, &details(root.path(), &session_dir), &db_path).expect("saved");
-        let job = Job::new();
-        let config = ProcessingConfig {
-            db_path,
-            whisper: None,
-            language: "es".into(),
-            ollama_model: None,
-        };
-        process_recording(
-            saved.recording_id,
-            &saved.tracks,
-            &saved.txt_path,
-            &config,
-            &job,
-        );
-        assert!(matches!(job.snapshot().stage, Stage::Failed(_)));
-        assert!(saved.wav_path.exists());
     }
 
     #[test]

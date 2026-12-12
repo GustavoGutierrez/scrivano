@@ -333,6 +333,8 @@ mod tests {
             is_favorite: false,
             category: None,
             deleted_at: None,
+            title_source: None,
+            transcript_revision: 0,
         }
     }
 

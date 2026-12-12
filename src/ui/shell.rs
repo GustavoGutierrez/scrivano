@@ -54,6 +54,7 @@ impl eframe::App for App {
         self.show_central(ctx, narrow);
         self.show_purge_dialog(ctx);
         self.show_close_dialog(ctx);
+        self.consent_dialog(ctx);
         self.end_frame_previews();
     }
 }
@@ -119,6 +120,21 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(33));
         } else if self.is_busy_processing() {
             ctx.request_repaint_after(Duration::from_millis(33));
+        }
+
+        if let Some(worker) = self.worker.clone() {
+            worker.update_config(self.worker_config());
+            // Jobs never compete with a capture: they wait until it ends.
+            worker.set_paused(self.is_recording());
+            if worker.take_changed() {
+                self.nb.dirty = true;
+                self.recordings_dirty.store(true, Ordering::SeqCst);
+                self.segments_cache = None;
+                self.detail_transcript = None;
+            }
+            if worker.activity().is_some() {
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
         }
 
         if self.recordings_dirty.load(Ordering::SeqCst) {

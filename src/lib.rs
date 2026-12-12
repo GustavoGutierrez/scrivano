@@ -11,6 +11,7 @@ pub mod database;
 pub mod export;
 pub mod health;
 pub mod library_index;
+pub mod notebook;
 pub mod ollama;
 pub mod ollama_block;
 pub mod perf_metrics;

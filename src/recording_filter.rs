@@ -92,6 +92,8 @@ mod tests {
             is_favorite,
             category: category.map(str::to_string),
             deleted_at: None,
+            title_source: None,
+            transcript_revision: 0,
         }
     }
 

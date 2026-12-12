@@ -1,0 +1,1345 @@
+//! The background worker: one thread that runs queued jobs one at a time with its own
+//! SQLite connection, so neither the UI nor the capture ever waits for it. It pauses
+//! while a capture is running, resumes jobs interrupted by a quit or a crash on start,
+//! and chains the AI stages after the text exists.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use anyhow::Context;
+use whisper_rs::WhisperContext;
+
+use super::artifacts::{self, NewArtifact};
+use super::extract::{self, ExtractError, RunContext, SourceSegment};
+use super::jobs::{self, JobEvent, JobRow, Stage};
+use super::llm::{
+    check_endpoint, ChatBackend, ConsentGate, LlmError, OllamaBackend, OutboundPreview,
+};
+use super::model::ArtifactKind;
+use super::text::stable_hash;
+use super::voices::{self, VoiceNames};
+use crate::capture::assemble::read_track_16k;
+use crate::database::{Database, NewSegment, TranscriptSegment};
+use crate::processing::{merge_segments, tracks_of_recording, TrackSegment, SILENT_TRACK_PEAK};
+use crate::transcript_view::format_offset;
+use crate::transcription::{transcribe_with_segments_cancellable, TranscriptionLanguage};
+
+/// Artifacts created automatically once a transcript exists (the others on request).
+pub const AUTO_KINDS: [ArtifactKind; 3] = [
+    ArtifactKind::Executive,
+    ArtifactKind::Tasks,
+    ArtifactKind::Decisions,
+];
+
+/// Everything the jobs need from the settings.
+#[derive(Clone, Default)]
+pub struct WorkerConfig {
+    pub db_path: PathBuf,
+    pub whisper: Option<Arc<WhisperContext>>,
+    pub language: String,
+    /// Model that corrects the transcript (`None` = keep Whisper's text).
+    pub correction_model: Option<String>,
+    /// Model for titles, summaries, tasks, decisions and questions (`None` = no AI).
+    pub ai_model: Option<String>,
+    pub ollama_host: String,
+    pub ollama_port: u16,
+    /// The person enabled a provider outside this computer.
+    pub allow_remote: bool,
+}
+
+impl PartialEq for WorkerConfig {
+    fn eq(&self, other: &Self) -> bool {
+        self.db_path == other.db_path
+            && self.whisper.as_ref().map(Arc::as_ptr) == other.whisper.as_ref().map(Arc::as_ptr)
+            && self.language == other.language
+            && self.correction_model == other.correction_model
+            && self.ai_model == other.ai_model
+            && self.ollama_host == other.ollama_host
+            && self.ollama_port == other.ollama_port
+            && self.allow_remote == other.allow_remote
+    }
+}
+
+/// Builds the model backend for a configuration (replaced in tests).
+pub type BackendFactory =
+    Arc<dyn Fn(&WorkerConfig) -> Result<Arc<dyn ChatBackend>, LlmError> + Send + Sync>;
+
+/// Ollama behind the privacy checks, asking `gate` before any remote request.
+pub fn ollama_factory(gate: Arc<dyn ConsentGate>) -> BackendFactory {
+    Arc::new(move |config: &WorkerConfig| {
+        let endpoint =
+            check_endpoint(&config.ollama_host, config.ollama_port, config.allow_remote)?;
+        Ok(Arc::new(OllamaBackend::new(endpoint, gate.clone())) as Arc<dyn ChatBackend>)
+    })
+}
+
+/// What the worker is doing now (for the UI).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Activity {
+    pub job_id: i64,
+    pub recording_id: i64,
+    pub stage: Stage,
+    pub kind: Option<String>,
+    /// 0–100, or -1 when unknown.
+    pub progress: i32,
+}
+
+impl Activity {
+    /// Plain description for the processing card.
+    pub fn label(&self) -> String {
+        match (self.stage, self.kind.as_deref()) {
+            (Stage::Transcribe, _) => "Convirtiendo la voz en texto…".to_string(),
+            (Stage::Correct, _) => "Corrigiendo el texto con la IA local…".to_string(),
+            (Stage::Summarize, Some("title")) => "Poniendo título y etiquetas…".to_string(),
+            (_, Some(kind)) => match ArtifactKind::from_key(kind) {
+                Some(k) => format!("Creando «{}» con la IA local…", k.label()),
+                None => "Trabajando con la IA local…".to_string(),
+            },
+            _ => "Trabajando con la IA local…".to_string(),
+        }
+    }
+}
+
+struct Shared {
+    config: Mutex<WorkerConfig>,
+    factory: BackendFactory,
+    wake: (Mutex<bool>, Condvar),
+    activity: Mutex<Option<Activity>>,
+    progress: AtomicI32,
+    cancel: AtomicBool,
+    paused: AtomicBool,
+    shutdown: AtomicBool,
+    /// Set when stored data changed (the UI reloads and clears it).
+    changed: AtomicBool,
+    notify: Box<dyn Fn() + Send + Sync>,
+}
+
+/// Handle shared by the UI.
+#[derive(Clone)]
+pub struct Worker {
+    shared: Arc<Shared>,
+}
+
+impl Worker {
+    /// Starts the worker thread. Jobs left running by a previous run are queued again.
+    pub fn start(
+        config: WorkerConfig,
+        factory: BackendFactory,
+        notify: Box<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        let shared = Arc::new(Shared {
+            config: Mutex::new(config),
+            factory,
+            wake: (Mutex::new(false), Condvar::new()),
+            activity: Mutex::new(None),
+            progress: AtomicI32::new(-1),
+            cancel: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            shutdown: AtomicBool::new(false),
+            changed: AtomicBool::new(false),
+            notify,
+        });
+        let worker = Worker {
+            shared: shared.clone(),
+        };
+        let spawned = std::thread::Builder::new()
+            .name("notebook-worker".into())
+            .spawn(move || run_loop(&shared));
+        if let Err(e) = spawned {
+            eprintln!("[worker] no se pudo iniciar: {e}");
+        }
+        worker
+    }
+
+    /// Replaces the configuration when it changed (cheap to call every frame).
+    pub fn update_config(&self, config: WorkerConfig) {
+        if let Ok(mut current) = self.shared.config.lock() {
+            if *current != config {
+                *current = config;
+                drop(current);
+                self.wake();
+            }
+        }
+    }
+
+    pub fn config(&self) -> WorkerConfig {
+        self.shared
+            .config
+            .lock()
+            .map(|c| c.clone())
+            .unwrap_or_default()
+    }
+
+    /// Model backend for interactive requests (questions).
+    pub fn backend(&self) -> Result<Arc<dyn ChatBackend>, LlmError> {
+        (self.shared.factory)(&self.config())
+    }
+
+    /// Jobs wait while a capture is running (they never compete with it).
+    pub fn set_paused(&self, paused: bool) {
+        let was = self.shared.paused.swap(paused, Ordering::SeqCst);
+        if was && !paused {
+            self.wake();
+        }
+    }
+
+    pub fn wake(&self) {
+        let (lock, cvar) = &self.shared.wake;
+        if let Ok(mut flag) = lock.lock() {
+            *flag = true;
+            cvar.notify_all();
+        }
+    }
+
+    pub fn activity(&self) -> Option<Activity> {
+        let mut activity = self.shared.activity.lock().ok()?.clone()?;
+        activity.progress = self.shared.progress.load(Ordering::SeqCst);
+        Some(activity)
+    }
+
+    /// Cancels the running job if it is `job_id`.
+    pub fn cancel(&self, job_id: i64) {
+        if self.activity().is_some_and(|a| a.job_id == job_id) {
+            self.shared.cancel.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// `true` once after stored data changed.
+    pub fn take_changed(&self) -> bool {
+        self.shared.changed.swap(false, Ordering::SeqCst)
+    }
+
+    pub fn shutdown(&self) {
+        self.shared.shutdown.store(true, Ordering::SeqCst);
+        self.shared.cancel.store(true, Ordering::SeqCst);
+        self.wake();
+    }
+}
+
+fn run_loop(shared: &Shared) {
+    let db_path = shared
+        .config
+        .lock()
+        .map(|c| c.db_path.clone())
+        .unwrap_or_default();
+    let db = match Database::open(&db_path) {
+        Ok(db) => db,
+        Err(e) => {
+            eprintln!("[worker] no se pudo abrir la biblioteca: {e}");
+            return;
+        }
+    };
+    match jobs::resume_interrupted(db.conn()) {
+        Ok(n) if n > 0 => eprintln!("[worker] {n} trabajos interrumpidos vuelven a la cola"),
+        Ok(_) => {}
+        Err(e) => eprintln!("[worker] no se pudieron reanudar trabajos: {e}"),
+    }
+    while !shared.shutdown.load(Ordering::SeqCst) {
+        let claimed = if shared.paused.load(Ordering::SeqCst) {
+            None
+        } else {
+            jobs::claim_next(db.conn()).unwrap_or_else(|e| {
+                eprintln!("[worker] no se pudo leer la cola: {e}");
+                None
+            })
+        };
+        let Some(job) = claimed else {
+            let (lock, cvar) = &shared.wake;
+            if let Ok(mut flag) = lock.lock() {
+                if !*flag {
+                    flag = cvar
+                        .wait_timeout(flag, Duration::from_secs(3))
+                        .map(|(g, _)| g)
+                        .unwrap_or_else(|e| e.into_inner().0);
+                }
+                *flag = false;
+            }
+            continue;
+        };
+        let config = shared.config.lock().map(|c| c.clone()).unwrap_or_default();
+        shared.cancel.store(false, Ordering::SeqCst);
+        shared.progress.store(-1, Ordering::SeqCst);
+        if let Ok(mut a) = shared.activity.lock() {
+            *a = Some(Activity {
+                job_id: job.id,
+                recording_id: job.recording_id,
+                stage: job.stage,
+                kind: job.kind.clone(),
+                progress: -1,
+            });
+        }
+        shared.changed.store(true, Ordering::SeqCst);
+        (shared.notify)();
+        let backend = (shared.factory)(&config);
+        let env = JobEnv {
+            config: &config,
+            backend: backend.as_ref().map(|b| b.as_ref()).map_err(Clone::clone),
+            cancel: &shared.cancel,
+            progress: &|pct| {
+                shared.progress.store(pct, Ordering::SeqCst);
+                (shared.notify)();
+            },
+        };
+        let result = run_job(&db, &job, &env);
+        let outcome = match result {
+            Ok(()) => jobs::apply(db.conn(), job.id, JobEvent::Succeed).map(|_| ()),
+            Err(StageError::Cancelled) => {
+                jobs::apply(db.conn(), job.id, JobEvent::Cancel).map(|_| ())
+            }
+            Err(StageError::Failed {
+                message,
+                recoverable,
+            }) => {
+                eprintln!("[worker] trabajo {} ({}) falló", job.id, job.stage.key());
+                jobs::fail(db.conn(), job.id, &message, recoverable)
+            }
+        };
+        if let Err(e) = outcome {
+            eprintln!("[worker] no se pudo guardar el estado del trabajo: {e}");
+        }
+        if let Ok(mut a) = shared.activity.lock() {
+            *a = None;
+        }
+        shared.changed.store(true, Ordering::SeqCst);
+        (shared.notify)();
+    }
+}
+
+/// Inputs of one job run.
+pub struct JobEnv<'a> {
+    pub config: &'a WorkerConfig,
+    pub backend: Result<&'a dyn ChatBackend, LlmError>,
+    pub cancel: &'a AtomicBool,
+    pub progress: &'a dyn Fn(i32),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StageError {
+    Cancelled,
+    Failed { message: String, recoverable: bool },
+}
+
+impl StageError {
+    fn failed(message: impl Into<String>) -> Self {
+        StageError::Failed {
+            message: message.into(),
+            recoverable: true,
+        }
+    }
+}
+
+impl From<ExtractError> for StageError {
+    fn from(e: ExtractError) -> Self {
+        match e {
+            ExtractError::Cancelled => StageError::Cancelled,
+            ExtractError::Empty => StageError::Failed {
+                message: e.to_string(),
+                recoverable: false,
+            },
+            ExtractError::Llm(llm) => StageError::failed(llm.to_string()),
+        }
+    }
+}
+
+fn db_error(e: impl std::fmt::Display) -> StageError {
+    eprintln!("[worker] error de la biblioteca: {e}");
+    StageError::failed("No se pudo guardar en la biblioteca. Inténtalo de nuevo.")
+}
+
+/// Runs one job to completion (idempotent: running it again gives the same result).
+pub fn run_job(db: &Database, job: &JobRow, env: &JobEnv<'_>) -> Result<(), StageError> {
+    match job.stage {
+        Stage::Transcribe => {
+            transcribe(db, job.recording_id, env)?;
+            chain_after_text(db, job.recording_id, env.config, true)
+        }
+        Stage::Correct => {
+            correct(db, job.recording_id, env)?;
+            chain_after_text(db, job.recording_id, env.config, false)
+        }
+        Stage::Summarize if job.kind.as_deref() == Some("title") => {
+            title(db, job.recording_id, env)
+        }
+        Stage::Summarize | Stage::Extract => {
+            let kind = job
+                .kind
+                .as_deref()
+                .and_then(ArtifactKind::from_key)
+                .ok_or_else(|| StageError::Failed {
+                    message: "Trabajo desconocido.".into(),
+                    recoverable: false,
+                })?;
+            artifact(db, job, kind, env)
+        }
+    }
+}
+
+fn model_of(env: &JobEnv<'_>, correction: bool) -> Result<String, StageError> {
+    let model = if correction {
+        env.config.correction_model.clone()
+    } else {
+        env.config.ai_model.clone()
+    };
+    model.filter(|m| !m.trim().is_empty()).ok_or_else(|| {
+        StageError::failed(
+            "Elige un modelo de IA local en Ajustes → IA local y vuelve a intentarlo.",
+        )
+    })
+}
+
+fn cancelled(env: &JobEnv<'_>) -> bool {
+    env.cancel.load(Ordering::SeqCst)
+}
+
+// ── Transcription ────────────────────────────────────────────────────────────
+
+fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), StageError> {
+    let Some(ctx) = env.config.whisper.clone() else {
+        return Err(StageError::failed(
+            "Falta el modelo que convierte la voz en texto. El audio está guardado: añade el \
+             modelo en «Estado y ayuda» y pulsa Reintentar.",
+        ));
+    };
+    let language = TranscriptionLanguage::from_code(&env.config.language)
+        .unwrap_or(TranscriptionLanguage::Spanish);
+    let entry = db
+        .get_recording(recording_id)
+        .map_err(db_error)?
+        .ok_or_else(|| StageError::Failed {
+            message: "La grabación ya no existe.".into(),
+            recoverable: false,
+        })?;
+    let tracks = tracks_of_recording(db, recording_id).map_err(db_error)?;
+    let mut found: Vec<TrackSegment> = Vec::new();
+    let mut legacy: Vec<crate::transcription::TranscriptSegment> = Vec::new();
+    let progress = |step: usize, steps: usize, pct: i32| {
+        (env.progress)(((step as i32 * 100) + pct) / steps.max(1) as i32);
+    };
+    if tracks.is_empty() {
+        // Recordings made before dual-track capture: the single WAV, no voices.
+        let wav = crate::database::recording_files(&entry.filepath)
+            .into_iter()
+            .find(|p| p.extension().is_some_and(|e| e == "wav"))
+            .unwrap_or_else(|| PathBuf::from(&entry.filepath));
+        let samples = read_wav_mono_16k(&wav).map_err(|e| {
+            eprintln!("[worker] no se pudo leer el audio: {e:#}");
+            StageError::Failed {
+                message: "No se pudo leer el audio de esta grabación.".into(),
+                recoverable: false,
+            }
+        })?;
+        if !samples.is_empty() {
+            legacy = whisper(&ctx, &samples, language, env, &|pct| progress(0, 1, pct))?;
+        }
+    } else {
+        let steps = tracks.len();
+        for (i, track) in tracks.iter().enumerate() {
+            let input = read_track_16k(track, env.cancel).map_err(|e| {
+                eprintln!(
+                    "[worker] no se pudo leer la pista {}: {e}",
+                    track.track.key()
+                );
+                StageError::failed(format!(
+                    "No se pudo leer la pista {}.",
+                    track.track.speaker_label()
+                ))
+            })?;
+            if cancelled(env) {
+                return Err(StageError::Cancelled);
+            }
+            if input.peak < SILENT_TRACK_PEAK || input.samples.is_empty() {
+                continue;
+            }
+            let segments = whisper(&ctx, &input.samples, language, env, &|pct| {
+                progress(i, steps, pct)
+            })?;
+            found.extend(segments.into_iter().map(|s| TrackSegment {
+                track: track.track,
+                start_sec: s.start_sec,
+                end_sec: s.end_sec,
+                text: s.text,
+            }));
+        }
+    }
+    let merged = merge_segments(found);
+    let rows: Vec<NewSegment<'_>> = if tracks.is_empty() {
+        legacy
+            .iter()
+            .map(|s| NewSegment {
+                start_sec: s.start_sec,
+                end_sec: s.end_sec,
+                text: &s.text,
+                track: None,
+                speaker_label: None,
+            })
+            .collect()
+    } else {
+        merged
+            .iter()
+            .map(|s| NewSegment {
+                start_sec: s.start_sec,
+                end_sec: s.end_sec,
+                text: &s.text,
+                track: Some(s.track.key()),
+                speaker_label: Some(s.track.speaker_label()),
+            })
+            .collect()
+    };
+    db.replace_segments(recording_id, &rows).map_err(db_error)?;
+    write_transcript_mirror(db, recording_id).map_err(db_error)?;
+    Ok(())
+}
+
+fn whisper(
+    ctx: &Arc<WhisperContext>,
+    samples: &[f32],
+    language: TranscriptionLanguage,
+    env: &JobEnv<'_>,
+    progress: &dyn Fn(i32),
+) -> Result<Vec<crate::transcription::TranscriptSegment>, StageError> {
+    // Whisper reports progress from its own thread: relay it through a channel.
+    let (tx, rx) = mpsc::channel::<i32>();
+    let cancel = Arc::new(AtomicBool::new(cancelled(env)));
+    let result = std::thread::scope(|scope| {
+        let flag = cancel.clone();
+        let handle = scope.spawn(move || {
+            transcribe_with_segments_cancellable(
+                ctx,
+                samples,
+                language,
+                move |pct| {
+                    let _ = tx.send(pct);
+                },
+                Some(flag),
+            )
+        });
+        while !handle.is_finished() {
+            if let Ok(pct) = rx.recv_timeout(Duration::from_millis(200)) {
+                progress(pct);
+            }
+            if cancelled(env) {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        }
+        handle.join()
+    });
+    if cancelled(env) {
+        return Err(StageError::Cancelled);
+    }
+    match result {
+        Ok(Ok((_, segments))) => Ok(segments),
+        Ok(Err(e)) => {
+            eprintln!("[worker] Whisper falló: {e:#}");
+            Err(StageError::failed("No se pudo convertir la voz en texto."))
+        }
+        Err(_) => Err(StageError::failed("No se pudo convertir la voz en texto.")),
+    }
+}
+
+/// Reads any PCM WAV as 16 kHz mono (linear resampling; legacy single-file recordings).
+pub fn read_wav_mono_16k(path: &Path) -> anyhow::Result<Vec<f32>> {
+    let mut reader = hound::WavReader::open(path).context("abrir WAV")?;
+    let spec = reader.spec();
+    let channels = usize::from(spec.channels.max(1));
+    let raw: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Float => reader.samples::<f32>().collect::<Result<_, _>>()?,
+        hound::SampleFormat::Int => {
+            let scale = (1i64 << (spec.bits_per_sample.saturating_sub(1))) as f32;
+            reader
+                .samples::<i32>()
+                .map(|s| s.map(|v| v as f32 / scale))
+                .collect::<Result<_, _>>()?
+        }
+    };
+    let mono: Vec<f32> = raw
+        .chunks(channels)
+        .map(|frame| frame.iter().sum::<f32>() / frame.len() as f32)
+        .collect();
+    Ok(resample_linear(&mono, spec.sample_rate, 16_000))
+}
+
+fn resample_linear(input: &[f32], from: u32, to: u32) -> Vec<f32> {
+    if from == to || input.is_empty() || from == 0 {
+        return input.to_vec();
+    }
+    let ratio = f64::from(from) / f64::from(to);
+    let len = (input.len() as f64 / ratio) as usize;
+    (0..len)
+        .map(|i| {
+            let pos = i as f64 * ratio;
+            let index = pos as usize;
+            let frac = (pos - index as f64) as f32;
+            let a = input[index.min(input.len() - 1)];
+            let b = input[(index + 1).min(input.len() - 1)];
+            a + (b - a) * frac
+        })
+        .collect()
+}
+
+// ── Text for the model ───────────────────────────────────────────────────────
+
+/// The transcript as the model sees it (display text and voice names).
+pub fn source_segments(segments: &[TranscriptSegment], names: &VoiceNames) -> Vec<SourceSegment> {
+    segments
+        .iter()
+        .filter(|s| !s.display_text().trim().is_empty())
+        .map(|s| SourceSegment {
+            id: s.id,
+            start_sec: s.start_sec,
+            end_sec: s.end_sec,
+            speaker: names.of_segment(s).map(str::to_string),
+            text: s.display_text().trim().to_string(),
+        })
+        .collect()
+}
+
+fn load_source(db: &Database, recording_id: i64) -> Result<Vec<SourceSegment>, StageError> {
+    let segments = db
+        .get_segments_by_recording(recording_id)
+        .map_err(db_error)?;
+    let names = voices::load(db.conn(), recording_id).map_err(db_error)?;
+    Ok(source_segments(&segments, &names))
+}
+
+/// Hash of what the model would read (text, voices) plus the job parameters.
+pub fn input_hash(source: &[SourceSegment], kind: &str, model: &str, version: i64) -> String {
+    let mut parts: Vec<String> = vec![kind.to_string(), model.to_string(), version.to_string()];
+    for s in source {
+        parts.push(format!(
+            "{}|{}|{}",
+            s.id,
+            s.speaker.as_deref().unwrap_or(""),
+            s.text
+        ));
+    }
+    let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+    stable_hash(&refs)
+}
+
+/// Rewrites the `.txt` next to the audio from the segments (what "Abrir la
+/// transcripción" opens and older tools read).
+pub fn write_transcript_mirror(db: &Database, recording_id: i64) -> rusqlite::Result<()> {
+    let Some(entry) = db.get_recording(recording_id)? else {
+        return Ok(());
+    };
+    let segments = db.get_segments_by_recording(recording_id)?;
+    if segments.is_empty() || !entry.filepath.ends_with(".txt") {
+        return Ok(());
+    }
+    let names = voices::load(db.conn(), recording_id)?;
+    let text = segments
+        .iter()
+        .map(|s| match names.of_segment(s) {
+            Some(voice) => format!(
+                "[{}] {}: {}",
+                format_offset(s.start_sec),
+                voice,
+                s.display_text().trim()
+            ),
+            None => format!(
+                "[{}] {}",
+                format_offset(s.start_sec),
+                s.display_text().trim()
+            ),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if let Err(e) = std::fs::write(&entry.filepath, text) {
+        eprintln!("[worker] no se pudo actualizar el archivo de texto: {e}");
+    }
+    Ok(())
+}
+
+// ── AI stages ────────────────────────────────────────────────────────────────
+
+fn backend<'a>(env: &JobEnv<'a>) -> Result<&'a dyn ChatBackend, StageError> {
+    env.backend
+        .clone()
+        .map_err(|e| StageError::failed(e.to_string()))
+}
+
+fn run_context<'a>(
+    backend: &'a dyn ChatBackend,
+    model: &'a str,
+    progress: &'a dyn Fn(usize, usize),
+    cancel: &'a dyn Fn() -> bool,
+) -> RunContext<'a> {
+    RunContext {
+        backend,
+        model,
+        cancel,
+        progress,
+    }
+}
+
+fn correct(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), StageError> {
+    let model = model_of(env, true)?;
+    let backend = backend(env)?;
+    let source = load_source(db, recording_id)?;
+    if source.is_empty() {
+        return Ok(());
+    }
+    let progress = |done: usize, total: usize| (env.progress)((done * 100 / total.max(1)) as i32);
+    let cancel = || cancelled(env);
+    let ctx = run_context(backend, &model, &progress, &cancel);
+    let fixes = extract::correct_segments(&ctx, &source)?;
+    db.apply_corrections(recording_id, &fixes)
+        .map_err(db_error)?;
+    write_transcript_mirror(db, recording_id).map_err(db_error)?;
+    Ok(())
+}
+
+fn title(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), StageError> {
+    let model = model_of(env, false)?;
+    let backend = backend(env)?;
+    let source = load_source(db, recording_id)?;
+    if source.is_empty() {
+        return Ok(());
+    }
+    let progress = |_: usize, _: usize| {};
+    let cancel = || cancelled(env);
+    let ctx = run_context(backend, &model, &progress, &cancel);
+    if let Some(tt) = extract::title_and_tags(&ctx, &source)? {
+        let tags = tt.tags.join(", ");
+        db.set_generated_title_and_tags(recording_id, Some(&tt.title), Some(&tags))
+            .map_err(db_error)?;
+    }
+    Ok(())
+}
+
+fn artifact(
+    db: &Database,
+    job: &JobRow,
+    kind: ArtifactKind,
+    env: &JobEnv<'_>,
+) -> Result<(), StageError> {
+    // Resuming after a crash: the result may already be stored.
+    if artifacts::by_job(db.conn(), job.id)
+        .map_err(db_error)?
+        .is_some()
+    {
+        return Ok(());
+    }
+    let model = model_of(env, false)?;
+    let backend = backend(env)?;
+    let revision = db.transcript_revision(job.recording_id).map_err(db_error)?;
+    let source = load_source(db, job.recording_id)?;
+    let progress = |done: usize, total: usize| (env.progress)((done * 100 / total.max(1)) as i32);
+    let cancel = || cancelled(env);
+    let ctx = run_context(backend, &model, &progress, &cancel);
+    let outcome = extract::extract_kind(kind, &ctx, &source)?;
+    artifacts::insert(
+        db.conn(),
+        &NewArtifact {
+            recording_id: Some(job.recording_id),
+            project: None,
+            kind,
+            json: &outcome.json,
+            valid: outcome.valid,
+            issues: &outcome.issues,
+            warnings: &outcome.warnings,
+            model: &model,
+            transcript_revision: revision,
+            job_id: Some(job.id),
+        },
+    )
+    .map_err(db_error)?;
+    db.mark_recording_has_summaries(job.recording_id)
+        .map_err(db_error)?;
+    Ok(())
+}
+
+/// After the text exists (or was corrected), queue the next automatic stages.
+fn chain_after_text(
+    db: &Database,
+    recording_id: i64,
+    config: &WorkerConfig,
+    after_transcription: bool,
+) -> Result<(), StageError> {
+    let source = load_source(db, recording_id)?;
+    if source.is_empty() {
+        return Ok(());
+    }
+    if after_transcription {
+        if let Some(model) = config.correction_model.as_deref().filter(|m| !m.is_empty()) {
+            let hash = input_hash(&source, "correct", model, jobs::PIPELINE_VERSION);
+            jobs::enqueue(db.conn(), recording_id, Stage::Correct, None, &hash)
+                .map_err(db_error)?;
+            return Ok(());
+        }
+    }
+    let Some(model) = config.ai_model.as_deref().filter(|m| !m.is_empty()) else {
+        return Ok(());
+    };
+    let hash = input_hash(&source, "title", model, jobs::PIPELINE_VERSION);
+    jobs::enqueue(
+        db.conn(),
+        recording_id,
+        Stage::Summarize,
+        Some("title"),
+        &hash,
+    )
+    .map_err(db_error)?;
+    for kind in AUTO_KINDS {
+        enqueue_artifact_with(db, recording_id, kind, model, &source).map_err(db_error)?;
+    }
+    Ok(())
+}
+
+/// Stage a kind of result belongs to.
+pub fn stage_of(kind: ArtifactKind) -> Stage {
+    match kind {
+        ArtifactKind::Executive | ArtifactKind::Complete => Stage::Summarize,
+        _ => Stage::Extract,
+    }
+}
+
+fn enqueue_artifact_with(
+    db: &Database,
+    recording_id: i64,
+    kind: ArtifactKind,
+    model: &str,
+    source: &[SourceSegment],
+) -> rusqlite::Result<(i64, bool)> {
+    let hash = input_hash(source, kind.key(), model, kind.template_version());
+    jobs::enqueue(
+        db.conn(),
+        recording_id,
+        stage_of(kind),
+        Some(kind.key()),
+        &hash,
+    )
+}
+
+/// What a request from the UI did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Requested {
+    Queued,
+    AlreadyRunning,
+    /// Same text, same model, already done: a new version would be identical.
+    UpToDate,
+}
+
+/// "Crear" / "Regenerar" / "Reintentar" for one kind.
+pub fn request_artifact(
+    db: &Database,
+    recording_id: i64,
+    kind: ArtifactKind,
+    model: &str,
+) -> rusqlite::Result<Requested> {
+    let source = load_source(db, recording_id).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let (id, created) = enqueue_artifact_with(db, recording_id, kind, model, &source)?;
+    if created {
+        return Ok(Requested::Queued);
+    }
+    let Some(job) = jobs::get(db.conn(), id)? else {
+        return Ok(Requested::Queued);
+    };
+    Ok(match job.status {
+        s if s.is_active() => Requested::AlreadyRunning,
+        jobs::JobStatus::Done => {
+            // A done job whose result is an invalid draft may be asked again.
+            let invalid =
+                artifacts::latest(db.conn(), recording_id, kind)?.is_some_and(|a| !a.valid);
+            if invalid {
+                let hash = format!("{}+{}", job.input_hash, job.attempts + chrono_nonce());
+                jobs::enqueue(
+                    db.conn(),
+                    recording_id,
+                    stage_of(kind),
+                    Some(kind.key()),
+                    &hash,
+                )?;
+                Requested::Queued
+            } else {
+                Requested::UpToDate
+            }
+        }
+        _ => {
+            jobs::apply(db.conn(), id, JobEvent::Retry)?;
+            Requested::Queued
+        }
+    })
+}
+
+fn chrono_nonce() -> i64 {
+    chrono::Local::now().timestamp()
+}
+
+/// "Transcribir ahora" / "Reintentar" for the text of a recording.
+pub fn request_transcription(db: &Database, recording_id: i64) -> rusqlite::Result<Requested> {
+    let parts = db.list_track_parts_for_recording(recording_id)?;
+    let identity: Vec<String> = if parts.is_empty() {
+        db.get_recording(recording_id)?
+            .map(|e| vec![e.filepath])
+            .unwrap_or_default()
+    } else {
+        parts
+            .iter()
+            .map(|p| format!("{}|{}|{}", p.path, p.start_sample, p.length))
+            .collect()
+    };
+    let refs: Vec<&str> = identity.iter().map(String::as_str).collect();
+    let hash = stable_hash(&refs);
+    let (id, created) = jobs::enqueue(db.conn(), recording_id, Stage::Transcribe, None, &hash)?;
+    if created {
+        return Ok(Requested::Queued);
+    }
+    match jobs::get(db.conn(), id)?.map(|j| j.status) {
+        Some(s) if s.is_active() => Ok(Requested::AlreadyRunning),
+        Some(jobs::JobStatus::Done) => {
+            // Explicit re-transcription of the same audio (e.g. after changing model).
+            let again = format!("{hash}+{}", chrono_nonce());
+            jobs::enqueue(db.conn(), recording_id, Stage::Transcribe, None, &again)?;
+            Ok(Requested::Queued)
+        }
+        _ => {
+            jobs::apply(db.conn(), id, JobEvent::Retry)?;
+            Ok(Requested::Queued)
+        }
+    }
+}
+
+/// Retries a failed or cancelled job.
+pub fn retry_job(db: &Database, job_id: i64) -> rusqlite::Result<bool> {
+    Ok(jobs::apply(db.conn(), job_id, JobEvent::Retry)?.is_some())
+}
+
+// ── Consent prompts for remote providers ─────────────────────────────────────
+
+/// A request waiting for the person's answer.
+pub struct PendingConsent {
+    pub preview: OutboundPreview,
+    answer: mpsc::Sender<bool>,
+}
+
+impl PendingConsent {
+    pub fn answer(self, approved: bool) {
+        let _ = self.answer.send(approved);
+    }
+}
+
+type Notify = Box<dyn Fn() + Send + Sync>;
+
+/// Consent gate answered by the UI: the requesting thread waits until the dialog is
+/// answered (or the app quits).
+#[derive(Clone, Default)]
+pub struct PromptGate {
+    pending: Arc<Mutex<Vec<PendingConsent>>>,
+    notify: Arc<Mutex<Option<Notify>>>,
+}
+
+impl PromptGate {
+    pub fn set_notify(&self, notify: Box<dyn Fn() + Send + Sync>) {
+        if let Ok(mut n) = self.notify.lock() {
+            *n = Some(notify);
+        }
+    }
+
+    /// The oldest request waiting for an answer, if any.
+    pub fn take_pending(&self) -> Option<PendingConsent> {
+        let mut pending = self.pending.lock().ok()?;
+        (!pending.is_empty()).then(|| pending.remove(0))
+    }
+
+    pub fn has_pending(&self) -> bool {
+        self.pending.lock().is_ok_and(|p| !p.is_empty())
+    }
+}
+
+impl ConsentGate for PromptGate {
+    fn approve(&self, preview: &OutboundPreview) -> bool {
+        let (tx, rx) = mpsc::channel();
+        match self.pending.lock() {
+            Ok(mut pending) => pending.push(PendingConsent {
+                preview: preview.clone(),
+                answer: tx,
+            }),
+            Err(_) => return false,
+        }
+        if let Ok(notify) = self.notify.lock() {
+            if let Some(notify) = notify.as_ref() {
+                notify();
+            }
+        }
+        rx.recv().unwrap_or(false)
+    }
+}
+
+/// Recordings whose jobs are queued or running, and the newest failure of each stage.
+pub fn job_overview(
+    db: &Database,
+    recording_id: i64,
+) -> rusqlite::Result<HashMap<(Stage, Option<String>), JobRow>> {
+    let mut map = HashMap::new();
+    for job in jobs::jobs_for_recording(db.conn(), recording_id)? {
+        map.insert((job.stage, job.kind.clone()), job);
+    }
+    Ok(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::database::NewRecording;
+    use crate::notebook::llm::ScriptedBackend;
+    use crate::notebook::model::Tasks;
+
+    fn setup() -> (tempfile::TempDir, Database, i64) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let txt = dir.path().join("grabacion_1.txt");
+        std::fs::write(&txt, "").expect("txt");
+        let db = Database::open(&dir.path().join("r.db")).expect("open");
+        let id = db
+            .insert_recording(NewRecording {
+                filename: "grabacion_1.txt",
+                filepath: &txt.to_string_lossy(),
+                created_at: "2026-10-20 10:00:00",
+                duration_secs: 60.0,
+                ollama_used: false,
+                ollama_model: None,
+                title: None,
+                tags: None,
+            })
+            .expect("recording");
+        db.replace_segments(
+            id,
+            &[
+                NewSegment {
+                    start_sec: 0.0,
+                    end_sec: 3.0,
+                    text: "Podríamos publicarlo el viernes.",
+                    track: Some("system"),
+                    speaker_label: Some("Sistema"),
+                },
+                NewSegment {
+                    start_sec: 3.0,
+                    end_sec: 6.0,
+                    text: "Acordamos publicar el viernes y Laura prepara la etiqueta.",
+                    track: Some("system"),
+                    speaker_label: Some("Sistema"),
+                },
+                NewSegment {
+                    start_sec: 6.0,
+                    end_sec: 9.0,
+                    text: "yo me encargo de las notas",
+                    track: Some("mic"),
+                    speaker_label: Some("Micrófono"),
+                },
+            ],
+        )
+        .expect("segments");
+        (dir, db, id)
+    }
+
+    fn config(db_path: PathBuf) -> WorkerConfig {
+        WorkerConfig {
+            db_path,
+            ai_model: Some("qwen3.5:2b".into()),
+            ollama_host: "localhost".into(),
+            ollama_port: 11434,
+            ..WorkerConfig::default()
+        }
+    }
+
+    fn env<'a>(
+        config: &'a WorkerConfig,
+        backend: &'a ScriptedBackend,
+        cancel: &'a AtomicBool,
+    ) -> JobEnv<'a> {
+        JobEnv {
+            config,
+            backend: Ok(backend),
+            cancel,
+            progress: &|_| {},
+        }
+    }
+
+    #[test]
+    fn extraction_jobs_store_versions_once_even_when_resumed() {
+        let (dir, db, rid) = setup();
+        let cfg = config(dir.path().join("r.db"));
+        let ids = db.get_segments_by_recording(rid).expect("segments");
+        let reply = format!(
+            r#"{{"tasks":[{{"title":"Preparar la etiqueta","owner":"Laura","due_text":"el viernes","segment_ids":[{}],"quote":"Laura prepara la etiqueta"}}]}}"#,
+            ids[1].id
+        );
+        let backend = ScriptedBackend::ok(&[&reply]);
+        let cancel = AtomicBool::new(false);
+        assert_eq!(
+            request_artifact(&db, rid, ArtifactKind::Tasks, "qwen3.5:2b").expect("req"),
+            Requested::Queued
+        );
+        let job = jobs::claim_next(db.conn()).expect("claim").expect("job");
+        run_job(&db, &job, &env(&cfg, &backend, &cancel)).expect("runs");
+        // Resumed after a crash before "done" was written: nothing is sent again.
+        run_job(&db, &job, &env(&cfg, &backend, &cancel)).expect("idempotent");
+        assert_eq!(backend.requests().len(), 1);
+        let stored = artifacts::latest(db.conn(), rid, ArtifactKind::Tasks)
+            .expect("q")
+            .expect("row");
+        assert!(stored.valid);
+        let tasks: Tasks = serde_json::from_value(stored.json).expect("tasks");
+        assert_eq!(
+            tasks.tasks[0].due_text, None,
+            "the date was for the publication"
+        );
+        jobs::apply(db.conn(), job.id, JobEvent::Succeed).expect("done");
+        assert_eq!(
+            request_artifact(&db, rid, ArtifactKind::Tasks, "qwen3.5:2b").expect("req"),
+            Requested::UpToDate
+        );
+        // Editing the text makes a new request possible (new input).
+        db.update_segment_text(ids[2].id, Some("Yo me encargo de las notas."))
+            .expect("edit");
+        assert_eq!(
+            request_artifact(&db, rid, ArtifactKind::Tasks, "qwen3.5:2b").expect("req"),
+            Requested::Queued
+        );
+    }
+
+    #[test]
+    fn corrections_update_segments_and_chain_the_ai_stages() {
+        let (dir, db, rid) = setup();
+        let mut cfg = config(dir.path().join("r.db"));
+        cfg.correction_model = Some("qwen3.5:2b".into());
+        let ids = db.get_segments_by_recording(rid).expect("segments");
+        let reply = format!(
+            r#"{{"segments":[{{"id":{},"text":"Yo me encargo de las notas."}}]}}"#,
+            ids[2].id
+        );
+        let backend = ScriptedBackend::ok(&[&reply]);
+        let cancel = AtomicBool::new(false);
+        let source = load_source(&db, rid).expect("source");
+        jobs::enqueue(
+            db.conn(),
+            rid,
+            Stage::Correct,
+            None,
+            &input_hash(&source, "correct", "m", 1),
+        )
+        .expect("q");
+        let job = jobs::claim_next(db.conn()).expect("claim").expect("job");
+        run_job(&db, &job, &env(&cfg, &backend, &cancel)).expect("runs");
+        let segments = db.get_segments_by_recording(rid).expect("segments");
+        assert_eq!(segments[2].display_text(), "Yo me encargo de las notas.");
+        assert!(segments[2].is_ai_corrected());
+        assert_eq!(
+            segments[2].text, "yo me encargo de las notas",
+            "Whisper text kept"
+        );
+        let queued: Vec<(Stage, Option<String>)> = jobs::jobs_for_recording(db.conn(), rid)
+            .expect("jobs")
+            .into_iter()
+            .filter(|j| j.status == jobs::JobStatus::Queued)
+            .map(|j| (j.stage, j.kind))
+            .collect();
+        assert_eq!(
+            queued.len(),
+            4,
+            "title + executive + tasks + decisions: {queued:?}"
+        );
+        let mirror = std::fs::read_to_string(dir.path().join("grabacion_1.txt")).expect("txt");
+        assert!(mirror.contains("[00:06] Micrófono: Yo me encargo de las notas."));
+    }
+
+    #[test]
+    fn a_title_typed_by_the_user_is_never_replaced() {
+        let (dir, db, rid) = setup();
+        let cfg = config(dir.path().join("r.db"));
+        let cancel = AtomicBool::new(false);
+        let reply = r#"{"title":"Lanzamiento de la versión","tags":["lanzamiento","etiqueta"]}"#;
+        let (id, _) =
+            jobs::enqueue(db.conn(), rid, Stage::Summarize, Some("title"), "h").expect("q");
+        let job = jobs::get(db.conn(), id).expect("get").expect("row");
+        // The user renames the recording while the job runs.
+        db.update_recording_title(rid, Some("Mi reunión"))
+            .expect("rename");
+        run_job(
+            &db,
+            &job,
+            &env(&cfg, &ScriptedBackend::ok(&[reply]), &cancel),
+        )
+        .expect("runs");
+        let entry = db.get_recording(rid).expect("q").expect("row");
+        assert_eq!(entry.title.as_deref(), Some("Mi reunión"));
+        assert_eq!(
+            entry.tags.as_deref(),
+            Some("lanzamiento, etiqueta"),
+            "tags still added"
+        );
+        // Without a user title the generated one is used, and may be refreshed later.
+        db.update_recording_title(rid, None).expect("clear");
+        run_job(
+            &db,
+            &job,
+            &env(&cfg, &ScriptedBackend::ok(&[reply]), &cancel),
+        )
+        .expect("runs");
+        let entry = db.get_recording(rid).expect("q").expect("row");
+        assert_eq!(entry.title.as_deref(), Some("Lanzamiento de la versión"));
+        assert_eq!(entry.title_source.as_deref(), Some("auto"));
+    }
+
+    #[test]
+    fn failures_are_recoverable_and_nothing_is_resent_automatically() {
+        let (dir, db, rid) = setup();
+        let cfg = config(dir.path().join("r.db"));
+        let cancel = AtomicBool::new(false);
+        let backend = ScriptedBackend::new([Err(LlmError::Unreachable)]);
+        request_artifact(&db, rid, ArtifactKind::Decisions, "qwen3.5:2b").expect("req");
+        let job = jobs::claim_next(db.conn()).expect("claim").expect("job");
+        let err = run_job(&db, &job, &env(&cfg, &backend, &cancel)).expect_err("fails");
+        assert!(matches!(
+            err,
+            StageError::Failed {
+                recoverable: true,
+                ..
+            }
+        ));
+        assert_eq!(backend.requests().len(), 1);
+        let StageError::Failed { message, .. } = err else {
+            return;
+        };
+        jobs::fail(db.conn(), job.id, &message, true).expect("fail");
+        assert_eq!(
+            request_artifact(&db, rid, ArtifactKind::Decisions, "qwen3.5:2b").expect("req"),
+            Requested::Queued
+        );
+        assert_eq!(
+            jobs::get(db.conn(), job.id)
+                .expect("get")
+                .expect("row")
+                .status,
+            jobs::JobStatus::Queued
+        );
+    }
+
+    #[test]
+    fn transcription_without_a_model_fails_but_can_be_retried() {
+        let (dir, db, rid) = setup();
+        let cfg = config(dir.path().join("r.db"));
+        let cancel = AtomicBool::new(false);
+        assert_eq!(
+            request_transcription(&db, rid).expect("req"),
+            Requested::Queued
+        );
+        assert_eq!(
+            request_transcription(&db, rid).expect("req"),
+            Requested::AlreadyRunning
+        );
+        let job = jobs::claim_next(db.conn()).expect("claim").expect("job");
+        let err = run_job(&db, &job, &env(&cfg, &ScriptedBackend::ok(&[]), &cancel))
+            .expect_err("no model");
+        assert!(
+            matches!(err, StageError::Failed { ref message, .. } if message.contains("Falta el modelo"))
+        );
+        assert_eq!(
+            db.get_segments_by_recording(rid).expect("s").len(),
+            3,
+            "old text untouched"
+        );
+    }
+
+    #[test]
+    fn the_worker_thread_resumes_interrupted_jobs_and_runs_them() {
+        let (dir, db, rid) = setup();
+        let ids = db.get_segments_by_recording(rid).expect("segments");
+        request_artifact(&db, rid, ArtifactKind::Decisions, "qwen3.5:2b").expect("req");
+        jobs::claim_next(db.conn()).expect("claim");
+        // The app quit while the job was running.
+        let reply = format!(
+            r#"{{"decisions":[{{"text":"Publicar el viernes","state":"confirmada","reasons":[],"replaces":null,"segment_ids":[{}],"quote":"Acordamos publicar el viernes"}}]}}"#,
+            ids[1].id
+        );
+        let backend: Arc<dyn ChatBackend> = Arc::new(ScriptedBackend::ok(&[&reply]));
+        let factory: BackendFactory = Arc::new(move |_| Ok(backend.clone()));
+        let worker = Worker::start(config(dir.path().join("r.db")), factory, Box::new(|| {}));
+        let mut done = false;
+        for _ in 0..100 {
+            std::thread::sleep(Duration::from_millis(50));
+            let job = jobs::latest(db.conn(), rid, Stage::Extract, Some("decisions"))
+                .expect("q")
+                .expect("row");
+            if job.status == jobs::JobStatus::Done {
+                done = true;
+                break;
+            }
+        }
+        worker.shutdown();
+        assert!(done, "the interrupted job ran again");
+        assert!(
+            artifacts::latest(db.conn(), rid, ArtifactKind::Decisions)
+                .expect("q")
+                .expect("row")
+                .valid
+        );
+    }
+
+    #[test]
+    fn paused_workers_do_not_take_jobs() {
+        let (dir, db, rid) = setup();
+        let factory: BackendFactory = Arc::new(|_| Err(LlmError::Unreachable));
+        let worker = Worker::start(config(dir.path().join("r.db")), factory, Box::new(|| {}));
+        worker.set_paused(true);
+        std::thread::sleep(Duration::from_millis(100));
+        request_artifact(&db, rid, ArtifactKind::Tasks, "m").expect("req");
+        worker.wake();
+        std::thread::sleep(Duration::from_millis(300));
+        let job = jobs::latest(db.conn(), rid, Stage::Extract, Some("tasks"))
+            .expect("q")
+            .expect("row");
+        assert_eq!(job.status, jobs::JobStatus::Queued);
+        worker.shutdown();
+    }
+
+    #[test]
+    fn prompt_gate_waits_for_the_answer() {
+        let gate = PromptGate::default();
+        let asking = gate.clone();
+        let handle = std::thread::spawn(move || {
+            asking.approve(&OutboundPreview {
+                provider: "http://192.0.2.1:11434".into(),
+                model: "m".into(),
+                text: "texto".into(),
+            })
+        });
+        let mut pending = None;
+        for _ in 0..100 {
+            pending = gate.take_pending();
+            if pending.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let pending = pending.expect("asked");
+        assert_eq!(pending.preview.text, "texto");
+        pending.answer(true);
+        assert!(handle.join().expect("thread"));
+    }
+
+    #[test]
+    fn legacy_wavs_are_read_as_16k_mono() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("old.wav");
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = hound::WavWriter::create(&path, spec).expect("create");
+        for _ in 0..48_000 {
+            w.write_sample(16_384i16).expect("l");
+            w.write_sample(0i16).expect("r");
+        }
+        w.finalize().expect("finalize");
+        let samples = read_wav_mono_16k(&path).expect("read");
+        assert_eq!(samples.len(), 16_000);
+        assert!((samples[100] - 0.25).abs() < 1e-3);
+    }
+}

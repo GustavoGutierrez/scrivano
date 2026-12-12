@@ -24,6 +24,12 @@ pub struct RecordingEntry {
     /// Local time (`%Y-%m-%d %H:%M:%S`) when the recording was sent to the trash.
     /// `None` for recordings in the library.
     pub deleted_at: Option<String>,
+    /// `user` when the person typed or changed the title (never overwritten by the
+    /// AI), `auto` for generated or default titles, `None` for older recordings.
+    pub title_source: Option<String>,
+    /// Bumped whenever the transcript text or its voices change (staleness of AI
+    /// results).
+    pub transcript_revision: i64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -52,7 +58,7 @@ impl RecordingEntry {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TranscriptSegment {
     pub id: i64,
     pub recording_id: i64,
@@ -66,12 +72,23 @@ pub struct TranscriptSegment {
     /// Track the segment was transcribed from (`mic` / `system`); `None` for recordings
     /// made before dual-track capture.
     pub track: Option<String>,
+    /// Text corrected by the local AI (punctuation, obvious typos). Below the user's
+    /// edit and above the Whisper text.
+    pub corrected_text: Option<String>,
 }
 
 impl TranscriptSegment {
-    /// Text shown to the user: the edit when present, otherwise the original.
+    /// Text shown to the user: the user's edit, else the AI correction, else Whisper's.
     pub fn display_text(&self) -> &str {
-        self.edited_text.as_deref().unwrap_or(&self.text)
+        self.edited_text
+            .as_deref()
+            .or(self.corrected_text.as_deref())
+            .unwrap_or(&self.text)
+    }
+
+    /// `true` when the AI correction is what is shown.
+    pub fn is_ai_corrected(&self) -> bool {
+        self.edited_text.is_none() && self.corrected_text.is_some()
     }
 
     /// `true` when the user changed the original text.
@@ -146,6 +163,25 @@ pub struct Database {
     conn: Connection,
 }
 
+/// Columns of `transcript_segments` read into [`TranscriptSegment`] (in order).
+pub const SEGMENT_COLUMNS: &str =
+    "id, recording_id, start_sec, end_sec, text, speaker_label, edited_text, track, corrected_text";
+
+/// Reads a row selected with [`SEGMENT_COLUMNS`].
+pub fn segment_from_row(row: &Row<'_>) -> Result<TranscriptSegment> {
+    Ok(TranscriptSegment {
+        id: row.get(0)?,
+        recording_id: row.get(1)?,
+        start_sec: row.get(2)?,
+        end_sec: row.get(3)?,
+        text: row.get(4)?,
+        speaker_label: row.get(5)?,
+        edited_text: row.get(6)?,
+        track: row.get(7)?,
+        corrected_text: row.get(8)?,
+    })
+}
+
 /// One stored WAV part of a capture track (`track_parts`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackPartRow {
@@ -206,7 +242,13 @@ impl Database {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let db = Database { conn };
         db.init()?;
+        crate::notebook::schema::migrate(&db.conn, Some(db_path.as_path()))?;
         Ok(db)
+    }
+
+    /// The underlying connection, for the notebook modules (jobs, artifacts, search).
+    pub fn conn(&self) -> &Connection {
+        &self.conn
     }
 
     fn init(&self) -> Result<()> {
@@ -487,9 +529,48 @@ impl Database {
     /// Renames a recording. The title is trimmed; a blank title is stored as NULL so the
     /// UI falls back to the filename. `tags` are left untouched.
     pub fn update_recording_title(&self, recording_id: i64, title: Option<&str>) -> Result<()> {
+        // A typed title is the user's: the AI never replaces it afterwards.
         self.conn.execute(
-            "UPDATE recordings SET title = ?1 WHERE id = ?2",
+            "UPDATE recordings SET title = ?1,
+                    title_source = CASE WHEN ?1 IS NULL THEN NULL ELSE 'user' END
+             WHERE id = ?2",
             params![normalize_optional_text(title), recording_id],
+        )?;
+        Ok(())
+    }
+
+    /// Stores a generated title and tags unless the user already named the recording
+    /// (checked in the same statement, so a rename during processing always wins).
+    /// Returns `true` when the title was written.
+    pub fn set_generated_title_and_tags(
+        &self,
+        recording_id: i64,
+        title: Option<&str>,
+        tags: Option<&str>,
+    ) -> Result<bool> {
+        if let Some(tags) = normalize_optional_text(tags) {
+            self.conn.execute(
+                "UPDATE recordings SET tags = ?1 WHERE id = ?2",
+                params![tags, recording_id],
+            )?;
+        }
+        let Some(title) = normalize_optional_text(title) else {
+            return Ok(false);
+        };
+        let changed = self.conn.execute(
+            "UPDATE recordings SET title = ?1, title_source = 'auto'
+             WHERE id = ?2 AND COALESCE(title_source, '') <> 'user'
+               AND (title IS NULL OR TRIM(title) = '' OR title_source = 'auto')",
+            params![title, recording_id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Marks where the current title came from (`user` or `auto`).
+    pub fn set_title_source(&self, recording_id: i64, source: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE recordings SET title_source = ?1 WHERE id = ?2",
+            params![source, recording_id],
         )?;
         Ok(())
     }
@@ -540,7 +621,8 @@ impl Database {
         let sql = format!(
             "SELECT id, filename, filepath, created_at, duration_secs, ollama_used, ollama_model,
                     title, tags, meeting_id, source_app, sample_rate, channels, language,
-                    has_transcript, has_summaries, is_favorite, category, deleted_at
+                    has_transcript, has_summaries, is_favorite, category, deleted_at,
+                    title_source, transcript_revision
              FROM recordings {tail}"
         );
         let mut stmt = self.conn.prepare(&sql)?;
@@ -621,6 +703,10 @@ impl Database {
             "summaries",
             "track_parts",
             "recording_events",
+            "jobs",
+            "actions",
+            "artifacts",
+            "recording_voices",
         ] {
             tx.execute(
                 &format!("DELETE FROM {table} WHERE recording_id = ?1"),
@@ -682,40 +768,127 @@ impl Database {
     }
 
     pub fn get_segments_by_recording(&self, recording_id: i64) -> Result<Vec<TranscriptSegment>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, recording_id, start_sec, end_sec, text, speaker_label, edited_text, track
-             FROM transcript_segments WHERE recording_id = ?1 ORDER BY start_sec, id",
-        )?;
-        let rows = stmt.query_map(params![recording_id], |row| {
-            Ok(TranscriptSegment {
-                id: row.get(0)?,
-                recording_id: row.get(1)?,
-                start_sec: row.get(2)?,
-                end_sec: row.get(3)?,
-                text: row.get(4)?,
-                speaker_label: row.get(5)?,
-                edited_text: row.get(6)?,
-                track: row.get(7)?,
-            })
-        })?;
-        let mut segments = Vec::new();
-        for row in rows {
-            segments.push(row?);
-        }
-        Ok(segments)
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {SEGMENT_COLUMNS}
+             FROM transcript_segments WHERE recording_id = ?1 ORDER BY start_sec, id"
+        ))?;
+        let rows = stmt.query_map(params![recording_id], segment_from_row)?;
+        rows.collect()
     }
 
     /// Stores a user edit of a segment without touching the original text. A blank edit,
-    /// or one equal to the original, clears the edit.
+    /// or one equal to the text shown without it, clears the edit. Results of the AI
+    /// for the recording become stale (their old versions are kept).
     pub fn update_segment_text(&self, segment_id: i64, edited: Option<&str>) -> Result<()> {
         let edited = normalize_optional_text(edited).map(str::to_string);
-        self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        let changed = tx.execute(
             "UPDATE transcript_segments
-             SET edited_text = CASE WHEN ?1 IS NULL OR ?1 = TRIM(text) THEN NULL ELSE ?1 END
-             WHERE id = ?2",
+             SET edited_text = CASE
+                 WHEN ?1 IS NULL OR ?1 = TRIM(COALESCE(corrected_text, text)) THEN NULL
+                 ELSE ?1 END
+             WHERE id = ?2 AND COALESCE(edited_text, '') <> COALESCE(
+                 CASE WHEN ?1 IS NULL OR ?1 = TRIM(COALESCE(corrected_text, text)) THEN NULL
+                 ELSE ?1 END, '')",
             params![edited, segment_id],
         )?;
-        Ok(())
+        if changed > 0 {
+            bump_revision_of_segment(&tx, segment_id)?;
+        }
+        tx.commit()
+    }
+
+    /// Assigns a segment to another voice (manual correction, no biometrics).
+    pub fn set_segment_speaker(&self, segment_id: i64, voice_key: &str) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let changed = tx.execute(
+            "UPDATE transcript_segments SET speaker_label = ?1
+             WHERE id = ?2 AND COALESCE(speaker_label, '') <> ?1",
+            params![voice_key, segment_id],
+        )?;
+        if changed > 0 {
+            bump_revision_of_segment(&tx, segment_id)?;
+        }
+        tx.commit()
+    }
+
+    /// Replaces every segment of a recording in one transaction (a new transcription):
+    /// the index follows through triggers and AI results become stale.
+    pub fn replace_segments(&self, recording_id: i64, segments: &[NewSegment<'_>]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM transcript_segments WHERE recording_id = ?1",
+            params![recording_id],
+        )?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO transcript_segments
+                    (recording_id, start_sec, end_sec, text, track, speaker_label)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for s in segments {
+                stmt.execute(params![
+                    recording_id,
+                    s.start_sec,
+                    s.end_sec,
+                    s.text,
+                    s.track,
+                    s.speaker_label
+                ])?;
+            }
+        }
+        tx.execute(
+            "UPDATE recordings SET has_transcript = ?1 WHERE id = ?2",
+            params![!segments.is_empty() as i64, recording_id],
+        )?;
+        bump_revision(&tx, recording_id)?;
+        tx.commit()
+    }
+
+    /// Stores AI corrections (`segment id → text`) of one recording in one transaction.
+    /// Ids of other recordings are ignored. Returns how many segments changed.
+    pub fn apply_corrections(
+        &self,
+        recording_id: i64,
+        corrections: &[(i64, String)],
+    ) -> Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut changed = 0;
+        {
+            let mut stmt = tx.prepare(
+                "UPDATE transcript_segments
+                 SET corrected_text = CASE WHEN ?1 = TRIM(text) THEN NULL ELSE ?1 END
+                 WHERE id = ?2 AND recording_id = ?3
+                   AND COALESCE(corrected_text, '') <> CASE WHEN ?1 = TRIM(text) THEN '' ELSE ?1 END",
+            )?;
+            for (id, text) in corrections {
+                changed += stmt.execute(params![text.trim(), id, recording_id])?;
+            }
+        }
+        if changed > 0 {
+            bump_revision(&tx, recording_id)?;
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// Current transcript revision of a recording (0 when unknown).
+    pub fn transcript_revision(&self, recording_id: i64) -> Result<i64> {
+        match self.conn.query_row(
+            "SELECT transcript_revision FROM recordings WHERE id = ?1",
+            params![recording_id],
+            |row| row.get(0),
+        ) {
+            Ok(rev) => Ok(rev),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(0),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// One recording by id, in the library or in the trash.
+    pub fn get_recording(&self, recording_id: i64) -> Result<Option<RecordingEntry>> {
+        let rows = self.query_recordings(&format!("WHERE id = {}", recording_id))?;
+        Ok(rows.into_iter().next())
     }
 
     /// Discards the user edit of a segment, showing the original text again.
@@ -1160,7 +1333,47 @@ fn recording_from_row(row: &Row<'_>) -> Result<RecordingEntry> {
         is_favorite: row.get::<_, i64>(16)? != 0,
         category: row.get(17)?,
         deleted_at: row.get(18)?,
+        title_source: row.get(19)?,
+        transcript_revision: row.get(20)?,
     })
+}
+
+/// A segment to store with [`Database::replace_segments`].
+#[derive(Debug, Clone, Copy)]
+pub struct NewSegment<'a> {
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub text: &'a str,
+    pub track: Option<&'a str>,
+    pub speaker_label: Option<&'a str>,
+}
+
+/// Increments the transcript revision of a recording and marks the AI results made
+/// from an older revision as stale (they are kept as previous versions).
+pub fn bump_revision(conn: &Connection, recording_id: i64) -> Result<i64> {
+    conn.execute(
+        "UPDATE recordings SET transcript_revision = transcript_revision + 1 WHERE id = ?1",
+        params![recording_id],
+    )?;
+    let revision: i64 = conn.query_row(
+        "SELECT transcript_revision FROM recordings WHERE id = ?1",
+        params![recording_id],
+        |row| row.get(0),
+    )?;
+    conn.execute(
+        "UPDATE artifacts SET stale = 1 WHERE recording_id = ?1 AND transcript_revision < ?2",
+        params![recording_id, revision],
+    )?;
+    Ok(revision)
+}
+
+fn bump_revision_of_segment(conn: &Connection, segment_id: i64) -> Result<()> {
+    let recording_id: i64 = conn.query_row(
+        "SELECT recording_id FROM transcript_segments WHERE id = ?1",
+        params![segment_id],
+        |row| row.get(0),
+    )?;
+    bump_revision(conn, recording_id).map(|_| ())
 }
 
 /// Most recent summary of `template` (highest id), e.g. after "Recalcular resúmenes".

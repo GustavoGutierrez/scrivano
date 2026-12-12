@@ -1,12 +1,12 @@
 //! Left panel: the recordings library (search, filter, date groups, rows) and the
 //! settings navigation. Also owns the deferred `RecordingAction`s.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use eframe::egui::{self, FontFamily, FontId, Rect, Sense, Vec2};
 use egui_phosphor::regular as icons;
 
-use super::components::{self, ActionButton, ButtonKind};
+use super::components::{self, ActionButton, ButtonKind, IconTextStyle};
 use super::detail::EXPORT_FORMATS;
 use super::theme::*;
 use super::{App, LibraryRowsCache, SettingsSection, ShellView, PHOSPHOR_FILL_FAMILY};
@@ -24,6 +24,10 @@ pub(super) const CATEGORY_MAX_CHARS: usize = 40;
 
 /// Id of the library search field (used to focus it with Ctrl+K).
 const SEARCH_FIELD_ID: &str = "library_search";
+/// Characters needed before the search also looks inside the transcripts.
+const TEXT_SEARCH_MIN_CHARS: usize = 3;
+/// Transcript fragments listed for one search.
+const TEXT_HITS_LIMIT: usize = 20;
 
 /// User intents collected while rendering and applied afterwards, so rendering never
 /// mutates the database while entries are being iterated.
@@ -287,13 +291,39 @@ impl App {
         {
             return;
         }
+        // The transcript also counts: recordings whose text matches are shown, and the
+        // matching fragments are listed above with a jump to their time.
+        let text_hits = if self.library_query.trim().chars().count() >= TEXT_SEARCH_MIN_CHARS {
+            self.db
+                .as_ref()
+                .and_then(|db| {
+                    crate::notebook::search::library_matches(
+                        db.conn(),
+                        &self.library_query,
+                        TEXT_HITS_LIMIT,
+                    )
+                    .ok()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let text_ids: HashSet<i64> = text_hits.iter().map(|h| h.recording_id).collect();
         let item_indices: Vec<usize> = self
             .recordings
             .iter()
             .enumerate()
             .filter(|(_, e)| matches_filter(e, &self.recording_filter))
-            .filter(|(_, e)| matches_query(e, &self.library_query))
+            .filter(|(_, e)| matches_query(e, &self.library_query) || text_ids.contains(&e.id))
             .map(|(index, _)| index)
+            .collect();
+        let visible_text: HashSet<i64> = item_indices
+            .iter()
+            .map(|i| self.recordings[*i].id)
+            .collect();
+        let text_hits = text_hits
+            .into_iter()
+            .filter(|h| visible_text.contains(&h.recording_id))
             .collect();
         let visible: Vec<&RecordingEntry> =
             item_indices.iter().map(|i| &self.recordings[*i]).collect();
@@ -313,7 +343,76 @@ impl App {
             item_indices,
             rows,
             offsets,
+            text_hits,
         });
+    }
+
+    /// "En el texto": transcript fragments matching the search, with a jump to their time.
+    fn text_hits_section(
+        &mut self,
+        ui: &mut egui::Ui,
+        hits: &[crate::notebook::search::LibraryHit],
+    ) {
+        if hits.is_empty() {
+            return;
+        }
+        let p = palette(ui);
+        components::collapsible(
+            ui,
+            "library_text_hits",
+            meta(
+                ui,
+                format!("En el texto de las grabaciones ({})", hits.len()),
+            ),
+            true,
+            |ui| {
+                egui::ScrollArea::vertical()
+                    .id_source("library_text_hits_scroll")
+                    .max_height(ROW_HEIGHT * 3.0)
+                    .show(ui, |ui| {
+                        for hit in hits {
+                            let title = self
+                                .recordings
+                                .iter()
+                                .find(|r| r.id == hit.recording_id)
+                                .map(|r| display_title(r).to_string())
+                                .unwrap_or_default();
+                            let stamp = crate::transcript_view::format_offset(hit.start_sec);
+                            let row = egui::Frame::none()
+                                .rounding(RADIUS)
+                                .inner_margin(egui::Margin::symmetric(SPACE_8, SPACE_4))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    components::icon_text(
+                                        ui,
+                                        icons::PLAY,
+                                        &format!("{title} · {stamp}"),
+                                        IconTextStyle::meta(p.text_secondary),
+                                    );
+                                    ui.add(egui::Label::new(body(&hit.snippet)).wrap(true));
+                                });
+                            let response = components::clickable(ui.interact(
+                                row.response.rect,
+                                egui::Id::new(("text_hit", hit.segment_id)),
+                                egui::Sense::click(),
+                            ))
+                            .on_hover_text("Abrir la grabación en este momento");
+                            if response.hovered() {
+                                ui.painter().rect_stroke(
+                                    row.response.rect,
+                                    RADIUS,
+                                    egui::Stroke::new(BORDER_WIDTH, p.border_strong),
+                                );
+                            }
+                            components::paint_focus_ring(ui, &response, row.response.rect);
+                            if response.clicked() {
+                                self.open_text_hit(hit);
+                            }
+                        }
+                    });
+            },
+        );
+        ui.add_space(SPACE_8);
     }
 
     fn library_list(&mut self, ui: &mut egui::Ui) {
@@ -326,6 +425,7 @@ impl App {
         let Some(cache) = self.library_rows_cache.take() else {
             return;
         };
+        self.text_hits_section(ui, &cache.text_hits);
         if cache.rows.is_empty() {
             ui.add_space(SPACE_16);
             ui.label(meta(

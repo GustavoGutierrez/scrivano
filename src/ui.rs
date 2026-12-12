@@ -50,6 +50,8 @@ mod detail;
 mod health;
 #[path = "ui/library.rs"]
 mod library;
+#[path = "ui/notebook.rs"]
+mod notebook;
 #[path = "ui/onboarding.rs"]
 mod onboarding;
 #[path = "ui/player.rs"]
@@ -166,6 +168,8 @@ struct LibraryRowsCache {
     item_indices: Vec<usize>,
     rows: Vec<LibraryRow>,
     offsets: Vec<f32>,
+    /// Transcript fragments that match the search (Ctrl+K also searches the text).
+    text_hits: Vec<crate::notebook::search::LibraryHit>,
 }
 
 /// Theme currently applied to the egui context, plus the eframe-reported system theme at
@@ -312,6 +316,13 @@ pub struct App {
     close_dialog: bool,
     /// "Finalizar y salir": close as soon as the audio is saved.
     exit_after_save: bool,
+    // ── Smart notebook (see `notebook.rs`) ─────────────────────────────────────
+    /// Background jobs: transcription, correction and AI results.
+    worker: Option<crate::notebook::worker::Worker>,
+    /// Answers "send this text to the remote provider?" from the UI.
+    consent_gate: crate::notebook::worker::PromptGate,
+    nb: notebook::NotebookUi,
+    egui_ctx: Option<egui::Context>,
 }
 
 impl App {
@@ -325,6 +336,7 @@ impl App {
         install_waker(cc, &hub);
         hub.set_tray_mode(settings.tray_icon_mode);
         ollama::set_endpoint(&settings.ollama_host, settings.ollama_port);
+        ollama::set_remote_allowed(settings.ollama_remote_allowed);
         let logo_source = decode_sidebar_logo();
 
         let mut settings = settings;
@@ -409,7 +421,7 @@ impl App {
             .then_some(onboarding::OnboardingStep::Welcome);
         let ollama_port_text = settings.ollama_port.to_string();
 
-        Self {
+        let mut app = Self {
             whisper_ctx: ctx.map(Arc::new),
             shell_view: ShellView::Library,
             settings_section: SettingsSection::Audio,
@@ -502,7 +514,28 @@ impl App {
             window_hidden: false,
             close_dialog: false,
             exit_after_save: false,
-        }
+            worker: None,
+            consent_gate: crate::notebook::worker::PromptGate::default(),
+            nb: notebook::NotebookUi::default(),
+            egui_ctx: Some(cc.egui_ctx.clone()),
+        };
+        app.start_worker(&cc.egui_ctx);
+        app
+    }
+
+    /// Starts the background worker (it resumes jobs left by a previous run).
+    fn start_worker(&mut self, ctx: &egui::Context) {
+        use crate::notebook::worker::{ollama_factory, Worker};
+        let repaint = ctx.clone();
+        self.consent_gate
+            .set_notify(Box::new(move || repaint.request_repaint()));
+        let repaint = ctx.clone();
+        let factory = ollama_factory(Arc::new(self.consent_gate.clone()));
+        self.worker = Some(Worker::start(
+            self.worker_config(),
+            factory,
+            Box::new(move || repaint.request_repaint()),
+        ));
     }
 
     fn reload_recordings(&mut self) {

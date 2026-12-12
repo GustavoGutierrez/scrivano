@@ -499,6 +499,12 @@ pub struct AppSettings {
     pub ollama_host: String,
     /// Ollama port (default: 11434)
     pub ollama_port: u16,
+    /// The person enabled a provider outside this computer (Ajustes → IA local →
+    /// "Proveedor remoto"). Off by default: only loopback hosts are used, and even when
+    /// on, every request shows the provider, model and exact text first.
+    pub ollama_remote_allowed: bool,
+    /// Column names of the Jira CSV export: summary, issue type, description, labels.
+    pub jira_columns: String,
     /// Use Ollama for STT (alternative to Whisper)
     pub use_ollama_for_stt: bool,
     /// Summary model for Ollama (e.g., llama3.2, gemma4:e2b)
@@ -568,6 +574,8 @@ impl Default for AppSettings {
             ollama_model: String::new(),
             ollama_host: "localhost".to_string(),
             ollama_port: 11434,
+            ollama_remote_allowed: false,
+            jira_columns: crate::export::JiraColumns::default().to_setting(),
             use_ollama_for_stt: false,
             summary_model: "llama3.2".to_string(),
             summary_stream_mode: "auto".to_string(),

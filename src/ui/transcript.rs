@@ -10,6 +10,7 @@ use super::player::PlayerMode;
 use super::theme::*;
 use super::{App, SegmentEdit};
 use crate::database::{RecordingEntry, TranscriptSegment};
+use crate::notebook::voices::{self, VoiceNames};
 use crate::transcript_view::{active_segment, format_offset, match_ranges, segment_matches};
 
 /// Id of the transcript search field.
@@ -18,10 +19,18 @@ const TRANSCRIPT_SEARCH_ID: &str = "transcript_search";
 /// User intents collected while drawing the list and applied afterwards.
 enum TranscriptAction {
     PlayFrom(f64),
-    StartEdit { segment_id: i64, text: String },
+    StartEdit {
+        segment_id: i64,
+        text: String,
+    },
     SaveEdit,
     CancelEdit,
     Restore(i64),
+    /// Manual reassignment of a segment to another voice.
+    SetSpeaker {
+        segment_id: i64,
+        key: String,
+    },
 }
 
 impl App {
@@ -35,9 +44,15 @@ impl App {
         if segments.is_empty() {
             self.plain_transcript(ui, entry);
         } else {
-            self.transcript_toolbar(ui, &segments);
+            let names = self.voice_names(entry.id);
+            let keys = voices::keys_in_use(&segments);
+            self.transcript_toolbar(ui, &segments, &names, !keys.is_empty());
             ui.add_space(SPACE_12);
-            self.segment_list(ui, entry, &segments, &mut actions);
+            if self.nb.voices_open {
+                self.voices_card(ui, entry, &keys);
+                ui.add_space(SPACE_12);
+            }
+            self.segment_list(ui, entry, &segments, &names, &keys, &mut actions);
         }
 
         self.segments_cache = Some((entry.id, segments));
@@ -79,9 +94,27 @@ impl App {
         );
     }
 
-    fn transcript_toolbar(&mut self, ui: &mut egui::Ui, segments: &[TranscriptSegment]) {
+    fn transcript_toolbar(
+        &mut self,
+        ui: &mut egui::Ui,
+        segments: &[TranscriptSegment],
+        names: &VoiceNames,
+        has_voices: bool,
+    ) {
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if has_voices
+                    && ui
+                        .add(
+                            ActionButton::new(ButtonKind::Secondary, "Voces")
+                                .icon(icons::USERS)
+                                .tooltip("Poner nombre a las voces de esta grabación"),
+                        )
+                        .clicked()
+                {
+                    self.nb.voices_open = !self.nb.voices_open;
+                    self.nb.voice_buffers.clear();
+                }
                 if ui
                     .add(
                         ActionButton::new(ButtonKind::Secondary, "Copiar texto")
@@ -92,7 +125,10 @@ impl App {
                 {
                     let text = segments
                         .iter()
-                        .map(|s| s.display_text().trim())
+                        .map(|s| match names.of_segment(s) {
+                            Some(voice) => format!("{voice}: {}", s.display_text().trim()),
+                            None => s.display_text().trim().to_string(),
+                        })
                         .collect::<Vec<_>>()
                         .join("\n");
                     ui.output_mut(|o| o.copied_text = text);
@@ -150,9 +186,23 @@ impl App {
         ui: &mut egui::Ui,
         entry: &RecordingEntry,
         segments: &[TranscriptSegment],
+        names: &VoiceNames,
+        keys: &[(String, usize)],
         actions: &mut Vec<TranscriptAction>,
     ) {
         let p = palette(ui);
+        let focused = self
+            .nb
+            .focus_segment
+            .filter(|(rid, _)| *rid == entry.id)
+            .map(|(_, segment)| segment);
+        // Voices offered when reassigning a segment: those in use, then the manual ones.
+        let mut voice_keys: Vec<String> = keys.iter().map(|(k, _)| k.clone()).collect();
+        for key in voices::MANUAL_KEYS {
+            if !voice_keys.iter().any(|k| k == key) {
+                voice_keys.push(key.to_string());
+            }
+        }
         let active = if self.is_playback_active(entry) {
             let starts: Vec<f64> = segments.iter().map(|s| s.start_sec).collect();
             active_segment(&starts, self.playback_position(entry))
@@ -170,12 +220,16 @@ impl App {
                 continue;
             }
             let is_active = active == Some(index);
+            let is_focused = focused == Some(segment.id);
             let row_id = egui::Id::new(("transcript_row", segment.id));
             let hovered = ui
                 .data(|d| d.get_temp::<egui::Rect>(row_id))
                 .is_some_and(|rect| ui.rect_contains_pointer(rect));
             let fill = if is_active {
                 p.selection
+            } else if is_focused {
+                // Evidence followed from a summary, task, decision or answer.
+                p.highlight
             } else if hovered {
                 p.surface_hover
             } else {
@@ -215,12 +269,21 @@ impl App {
                             self.segment_editor(ui, actions);
                         } else {
                             let show_tools = hovered || stamp_response.has_focus();
-                            segment_text(ui, segment, &query, show_tools, actions, p);
+                            let tools = SegmentTools {
+                                show: show_tools,
+                                names,
+                                voice_keys: &voice_keys,
+                            };
+                            segment_text(ui, segment, &query, &tools, actions, p);
                         }
                     });
                 });
             ui.data_mut(|d| d.insert_temp(row_id, row.response.rect));
             if is_active && scroll_to_active {
+                row.response.scroll_to_me(Some(Align::Center));
+            }
+            if is_focused && self.nb.focus_scroll_pending {
+                self.nb.focus_scroll_pending = false;
                 row.response.scroll_to_me(Some(Align::Center));
             }
         }
@@ -281,6 +344,11 @@ impl App {
             TranscriptAction::Restore(segment_id) => {
                 self.persist_segment_change(entry.id, |db| db.restore_segment_text(segment_id));
             }
+            TranscriptAction::SetSpeaker { segment_id, key } => {
+                self.persist_segment_change(entry.id, |db| {
+                    db.set_segment_speaker(segment_id, &key)
+                });
+            }
         }
     }
 
@@ -296,7 +364,14 @@ impl App {
         if let Err(e) = result {
             eprintln!("[db] Error guardando la corrección: {}", e);
             self.show_error("No se pudo guardar la corrección. Inténtalo de nuevo.");
+        } else if let Some(db) = &self.db {
+            // The text file mirrors the segments; results made before become stale.
+            if let Err(e) = crate::notebook::worker::write_transcript_mirror(db, recording_id) {
+                eprintln!("[db] Error actualizando el archivo de texto: {}", e);
+            }
         }
+        self.nb.dirty = true;
+        self.detail_transcript = None;
         self.segments_cache = Some((recording_id, self.load_segments(recording_id)));
     }
 
@@ -316,16 +391,51 @@ impl App {
     }
 }
 
-/// Segment text with highlighted matches, plus edit / restore tools.
+/// What the tools of a segment row need.
+struct SegmentTools<'a> {
+    show: bool,
+    names: &'a VoiceNames,
+    voice_keys: &'a [String],
+}
+
+/// Segment text with highlighted matches, plus edit / restore / voice tools.
 fn segment_text(
     ui: &mut egui::Ui,
     segment: &TranscriptSegment,
     query: &str,
-    show_tools: bool,
+    tools: &SegmentTools<'_>,
     actions: &mut Vec<TranscriptAction>,
     p: &Palette,
 ) {
+    let show_tools = tools.show;
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+        if show_tools && segment.speaker_label.is_some() {
+            components::menu_button(
+                ui,
+                icons::USER_SWITCH,
+                "",
+                "Cambiar la voz de este texto",
+                |ui| {
+                    for key in tools.voice_keys {
+                        let current = segment.speaker_label.as_deref() == Some(key.as_str());
+                        let glyph = if current {
+                            icons::CHECK
+                        } else {
+                            icons::DOT_OUTLINE
+                        };
+                        if components::menu_item(ui, glyph, tools.names.display(key)).clicked() {
+                            if !current {
+                                actions.push(TranscriptAction::SetSpeaker {
+                                    segment_id: segment.id,
+                                    key: key.clone(),
+                                });
+                            }
+                            ui.close_menu();
+                        }
+                    }
+                },
+            );
+        }
         // Tools take space only when visible, so the text keeps its width otherwise.
         if (show_tools || segment.is_edited())
             && ui
@@ -355,7 +465,7 @@ fn segment_text(
         ui.with_layout(Layout::top_down(Align::Min), |ui| {
             ui.add_space(SPACE_8);
             // Dual-track recordings: whose voice it is (icon + text, colour of the track).
-            if let Some(label) = segment.speaker_label.as_deref().filter(|l| !l.is_empty()) {
+            if let Some(label) = tools.names.of_segment(segment) {
                 let (glyph, color) = match segment.track.as_deref() {
                     Some("system") => (icons::SPEAKER_HIGH, p.track_system),
                     _ => (icons::MICROPHONE, p.track_mic),
@@ -371,6 +481,8 @@ fn segment_text(
             ui.add(egui::Label::new(job).wrap(true));
             if segment.is_edited() {
                 ui.label(meta(ui, "Corregido por ti"));
+            } else if segment.is_ai_corrected() {
+                ui.label(meta(ui, "Corregido por la IA local"));
             }
         });
     });

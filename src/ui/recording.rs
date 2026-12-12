@@ -734,10 +734,6 @@ impl App {
         };
         let p = palette(ui);
         let state = job.snapshot();
-        let pct = job
-            .progress
-            .load(std::sync::atomic::Ordering::SeqCst)
-            .max(0);
         let running = |ui: &mut egui::Ui, text: &str, pct: Option<i32>, color| {
             ui.label(body(text).strong());
             ui.add_space(SPACE_8);
@@ -750,44 +746,21 @@ impl App {
         };
         match &state.stage {
             Stage::SavingAudio => running(ui, "Guardando el audio…", None, p.action),
-            Stage::Transcribing { track, step, steps } => running(
-                ui,
-                &format!(
-                    "Convirtiendo la voz en texto: {} ({step} de {steps})",
-                    track.speaker_label().to_lowercase()
-                ),
-                Some(pct),
-                p.action,
-            ),
-            Stage::Improving => running(ui, "Mejorando el texto con IA local…", Some(pct), p.info),
-            Stage::Titling => running(ui, "Poniendo título y etiquetas…", None, p.info),
             Stage::Done => {
-                ui.label(body("La transcripción está lista."));
+                ui.label(body("Audio guardado. El texto se crea en segundo plano."));
             }
             Stage::Failed(reason) => {
                 let text = if state.saved.is_some() {
-                    format!("El audio está guardado, pero no se pudo crear el texto. {reason}")
+                    format!("El audio está guardado, pero no se pudo preparar el texto. {reason}")
                 } else {
                     format!("No se pudo guardar el audio. {reason}")
                 };
                 components::callout(ui, NoticeKind::Error, &text);
             }
-            Stage::Cancelled => {
-                components::callout(
-                    ui,
-                    NoticeKind::Info,
-                    "Has cancelado la transcripción. El audio está guardado.",
-                );
-            }
         }
         ui.add_space(SPACE_8);
         ui.horizontal(|ui| {
             if state.stage.is_running() {
-                if !matches!(state.stage, Stage::SavingAudio)
-                    && components::ghost_button(ui, Some(icons::X), "Cancelar").clicked()
-                {
-                    self.cancel_job();
-                }
                 ui.label(meta(
                     ui,
                     "Puedes revisar otras grabaciones mientras tanto. Al terminar se abrirá la \
