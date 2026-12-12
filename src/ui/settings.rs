@@ -56,7 +56,7 @@ impl App {
         });
     }
 
-    fn save_settings(&mut self) {
+    pub(super) fn save_settings(&mut self) {
         self.settings.input_device_id = self
             .input_devices
             .get(self.selected_input_index)
@@ -75,6 +75,17 @@ impl App {
             .cloned()
             .unwrap_or_default();
         self.model_changed = false;
+        if let Ok(port) = self.ollama_port_text.trim().parse::<u16>() {
+            self.settings.ollama_port = port;
+        }
+        let (host, port) = crate::ollama::normalize_endpoint(
+            &self.settings.ollama_host,
+            self.settings.ollama_port,
+        );
+        self.settings.ollama_host = host;
+        self.settings.ollama_port = port;
+        self.ollama_port_text = port.to_string();
+        crate::ollama::set_endpoint(&self.settings.ollama_host, self.settings.ollama_port);
 
         self.config_save_notification = Some(match self.settings.save() {
             Ok(()) => ("Cambios guardados".to_string(), false),
@@ -107,7 +118,12 @@ impl App {
             }
             ui.add_space(SPACE_16);
 
-            components::field_label(ui, "Micrófono");
+            components::field_label_help(
+                ui,
+                "Micrófono",
+                "El micrófono que recoge tu voz. Si usas auriculares con micrófono, elígelos \
+                 aquí. Puedes probarlo con el asistente de configuración (Ajustes, sección Sistema).",
+            );
             device_combo(
                 ui,
                 "input_device_settings",
@@ -116,7 +132,12 @@ impl App {
             );
             ui.add_space(SPACE_16);
 
-            components::field_label(ui, "Salida del sistema (respaldo)");
+            components::field_label_help(
+                ui,
+                "Salida del sistema (respaldo)",
+                "Los altavoces o auriculares por los que escuchas. Si no hay micrófono, \
+                 Scrivano graba lo que suena por aquí.",
+            );
             device_combo(
                 ui,
                 "output_device_settings",
@@ -137,14 +158,30 @@ impl App {
     fn render_transcription_section(&mut self, ui: &mut egui::Ui) {
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            components::card_title(ui, icons::WAVEFORM, "Modelo Whisper");
+            components::card_title_help(
+                ui,
+                icons::WAVEFORM,
+                "Modelo de transcripción",
+                "Archivo que convierte la voz en texto en tu equipo. Los modelos más grandes \
+                 entienden mejor, pero tardan más. Se cambia al reiniciar Scrivano.",
+            );
             if self.available_models.is_empty() {
                 let p = palette(ui);
                 components::status_badge(ui, "No se encontraron modelos", p.destructive);
                 ui.label(meta(
                     ui,
-                    "Copia un modelo ggml-*.bin en la carpeta models/.",
+                    "Copia un archivo ggml-….bin en la carpeta de modelos y reinicia Scrivano.",
                 ));
+                ui.add_space(SPACE_8);
+                if components::secondary_button(
+                    ui,
+                    Some(icons::FOLDER_OPEN),
+                    "Abrir carpeta de modelos",
+                )
+                .clicked()
+                {
+                    self.apply_fix(crate::health::FixAction::OpenModelsFolder, ui.ctx());
+                }
                 return;
             }
             let current = self
@@ -189,7 +226,13 @@ impl App {
     fn render_ollama_section(&mut self, ui: &mut egui::Ui) {
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            components::card_title(ui, icons::SPARKLE, "IA local");
+            components::card_title_help(
+                ui,
+                icons::SPARKLE,
+                "IA local",
+                "Ollama es un programa gratuito que ejecuta IA en tu equipo. Es opcional: \
+                 mejora el texto y crea resúmenes sin enviar nada a internet.",
+            );
             let p = palette(ui);
             if !self.ollama_available {
                 components::status_badge(ui, "Ollama no está disponible", p.warning);
@@ -198,6 +241,21 @@ impl App {
                     ui,
                     "Instala Ollama y ponlo en marcha para mejorar el texto y crear resúmenes.",
                 ));
+                ui.add_space(SPACE_8);
+                ui.horizontal_wrapped(|ui| {
+                    if components::secondary_button(
+                        ui,
+                        Some(icons::DOWNLOAD_SIMPLE),
+                        "Descargar Ollama",
+                    )
+                    .clicked()
+                    {
+                        self.apply_fix(crate::health::FixAction::OpenOllamaDownload, ui.ctx());
+                    }
+                    self.recheck_button(ui);
+                });
+                ui.add_space(SPACE_8);
+                self.ollama_connection_fields(ui);
                 return;
             }
             components::status_badge(ui, "Ollama disponible", p.action);
@@ -247,13 +305,54 @@ impl App {
                     .ollama_selected_index
                     .min(self.ollama_models.len().saturating_sub(1));
             }
+            ui.add_space(SPACE_8);
+            self.ollama_connection_fields(ui);
         });
+    }
+
+    /// Host and port of Ollama, behind "Conexión (avanzado)". Applied on "Guardar cambios".
+    fn ollama_connection_fields(&mut self, ui: &mut egui::Ui) {
+        components::collapsible(
+            ui,
+            "ollama_connection",
+            body("Conexión (avanzado)"),
+            false,
+            |ui| {
+                ui.label(meta(
+                    ui,
+                    "Solo cámbialo si Ollama funciona en otro equipo o en otro puerto. \
+                     Pulsa «Guardar cambios» para aplicarlo.",
+                ));
+                ui.add_space(SPACE_8);
+                let width = components::field_width(ui);
+                components::field_label(ui, "Dirección");
+                components::text_input(ui, &mut self.settings.ollama_host, width);
+                ui.add_space(SPACE_8);
+                components::field_label(ui, "Puerto");
+                components::text_input(ui, &mut self.ollama_port_text, width);
+                if self.ollama_port_text.trim().parse::<u16>().is_err() {
+                    let p = palette(ui);
+                    components::icon_text(
+                        ui,
+                        icons::WARNING,
+                        "Escribe un número entre 1 y 65535.",
+                        IconTextStyle::meta(ui.visuals().text_color()).icon_color(p.warning),
+                    );
+                }
+            },
+        );
     }
 
     fn render_summary_section(&mut self, ui: &mut egui::Ui) {
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            components::card_title(ui, icons::STACK, "Resúmenes");
+            components::card_title_help(
+                ui,
+                icons::STACK,
+                "Resúmenes",
+                "Scrivano usa la IA local (Ollama) para crear resúmenes, tareas y decisiones \
+                 de cada grabación.",
+            );
             if !(self.ollama_available && self.ollama_enabled) {
                 ui.label(body_secondary(
                     ui,
@@ -262,7 +361,12 @@ impl App {
                 return;
             }
 
-            components::field_label(ui, "Modelo para resúmenes");
+            components::field_label_help(
+                ui,
+                "Modelo para resúmenes",
+                "El modelo de Ollama que escribe los resúmenes. Los más grandes resumen mejor, \
+                 pero tardan más.",
+            );
             if !self.ollama_models.is_empty() {
                 let current = self.settings.summary_model.clone();
                 let width = components::field_width(ui);
@@ -293,7 +397,12 @@ impl App {
             }
 
             ui.add_space(SPACE_16);
-            components::field_label(ui, "Modo de generación");
+            components::field_label_help(
+                ui,
+                "Modo de generación",
+                "«auto» funciona en casi todos los casos. «stream» muestra el texto mientras se \
+                 escribe; «non_stream» espera a tenerlo completo.",
+            );
             let width = components::field_width(ui);
             let current_mode = self.settings.summary_stream_mode.clone();
             let mut chosen_mode = None;
@@ -316,7 +425,11 @@ impl App {
             }
 
             ui.add_space(SPACE_16);
-            components::field_label(ui, "Razonamiento del modelo");
+            components::field_label_help(
+                ui,
+                "Razonamiento del modelo",
+                "Algunos modelos «piensan» antes de responder. Normalmente conviene ocultarlo.",
+            );
             let policy_label = |policy: &str| match policy {
                 "hide_thinking" => "Ocultar siempre".to_string(),
                 "store_but_hide" => "Guardar pero ocultar".to_string(),
@@ -416,7 +529,13 @@ impl App {
         ui.add_space(SPACE_16);
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            components::card_title(ui, icons::GLOBE, "Idioma de las grabaciones");
+            components::card_title_help(
+                ui,
+                icons::GLOBE,
+                "Idioma de las grabaciones",
+                "El idioma en el que se habla en tus grabaciones. Elegirlo bien mejora mucho el \
+                 texto.",
+            );
             let width = components::field_width(ui);
             let current = self.settings.language_default.clone();
             let label = |code: &str| match code {
@@ -467,6 +586,27 @@ impl App {
         });
 
         ui.add_space(SPACE_16);
+        components::card_frame(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            components::card_title(ui, icons::MAGIC_WAND, "Asistente de configuración");
+            ui.label(meta(
+                ui,
+                "Revisa los permisos, prueba el micrófono y elige el idioma paso a paso.",
+            ));
+            ui.add_space(SPACE_8);
+            ui.horizontal_wrapped(|ui| {
+                if components::secondary_button(ui, Some(icons::MAGIC_WAND), "Abrir el asistente")
+                    .clicked()
+                {
+                    self.open_onboarding();
+                }
+                if components::ghost_button(ui, Some(icons::LIFEBUOY), "Estado y ayuda").clicked() {
+                    self.open_health(ui.ctx());
+                }
+            });
+        });
+
+        ui.add_space(SPACE_16);
         super::about::render_about_card(ui);
     }
 }
@@ -496,7 +636,7 @@ fn section_copy(section: SettingsSection) -> (&'static str, &'static str) {
 }
 
 /// Combo box listing `(name, id)` devices; updates `selected` on click.
-fn device_combo(
+pub(super) fn device_combo(
     ui: &mut egui::Ui,
     id_source: &str,
     devices: &[(String, String)],

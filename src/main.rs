@@ -34,11 +34,13 @@ fn main() -> eframe::Result<()> {
     let model_path = settings.whisper_model.clone();
 
     eprintln!("[main] Cargando modelo: {}", model_path);
+    // Without a model the app still opens: it can record, and "Estado y ayuda" explains
+    // how to add one (closing silently would leave the user with no clue).
     let ctx = match init_whisper(&model_path, settings.whisper_use_gpu) {
-        Ok((ctx, _backend)) => ctx,
+        Ok((ctx, _backend)) => Some(ctx),
         Err(e) => {
             eprintln!("[main] No se pudo cargar el modelo Whisper: {:#}", e);
-            std::process::exit(1);
+            None
         }
     };
 

@@ -109,6 +109,7 @@ impl App {
                     self.bulk_actions_bar(ui);
                     ui.add_space(SPACE_8);
                 }
+                self.health_indicator(ui);
                 let trash_label = match self.trash_entries.len() {
                     0 => "Papelera".to_string(),
                     n => format!("Papelera ({})", n),
@@ -131,6 +132,7 @@ impl App {
     pub(super) fn open_trash(&mut self) {
         self.show_trash = true;
         self.show_recorder = false;
+        self.show_health = false;
         self.library_open_narrow = false;
         self.cancel_rename();
     }
@@ -584,6 +586,7 @@ impl App {
             text: name
                 .unwrap_or_else(|| format!("Se enviaron {} grabaciones a la papelera.", ids.len())),
             undo_trash: ids.to_vec(),
+            open_health: false,
         });
     }
 

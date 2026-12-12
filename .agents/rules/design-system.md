@@ -64,7 +64,7 @@ Tests in `src/ui/theme.rs` must keep passing:
 | Spacing | `SPACE_4`, `SPACE_8`, `SPACE_12`, `SPACE_16`, `SPACE_24`, `SPACE_32` |
 | Shape | `RADIUS` 8, `RADIUS_PILL` 12, `BORDER_WIDTH` 1, `FOCUS_WIDTH` 2 |
 | Targets | `MIN_TARGET` 36 (minimum height of every interactive control), `ROW_HEIGHT` 64 |
-| Layout | `SIDEBAR_DEFAULT/MIN/MAX_WIDTH` 300/240/380, `NARROW_WINDOW_WIDTH` 960, `CONTENT_MAX_WIDTH` 880, `FIELD_MAX_WIDTH` 420, `MENU_WIDTH`, `SPECTRUM_HEIGHT`, `LOGO_SIZE` |
+| Layout | `SIDEBAR_DEFAULT/MIN/MAX_WIDTH` 300/240/380, `NARROW_WINDOW_WIDTH` 960, `CONTENT_MAX_WIDTH` 880, `FIELD_MAX_WIDTH` 420, `MENU_WIDTH`, `HELP_TIP_WIDTH` 320, `ONBOARDING_WIDTH` 640, `SPECTRUM_HEIGHT`, `LOGO_SIZE` |
 
 - Text helpers: `title`, `section`, `body`, `body_secondary(ui, …)`, `meta(ui, …)`, `icon(glyph)`.
 - NEVER use a font size below **12**, and never write literal sizes in `.size(N)`,
@@ -106,7 +106,10 @@ unit-tested. Change it there, never per call site.
 | Icon + text (labels, metadata, status lines) | `icon_text(ui, icon, text, IconTextStyle::body/meta/section(..))`; separators `icon_text_separator` |
 | Tabs | `tab_bar(ui, &mut value, &[(v, icon, "Label")])` |
 | Search box with clear button | `search_field(ui, id, &mut query, hint, trailing)` |
-| Inline notice (info / error, optional action) | `notice_banner(ui, NoticeKind, text, action)` → `NoticeResponse` |
+| Inline notice (info / warning / error, optional action) | `notice_banner(ui, NoticeKind, text, action)` → `NoticeResponse` |
+| Non-dismissable message inside a card | `callout(ui, NoticeKind, text)` |
+| Contextual help ("?" with tooltip + click popover) | `help_tip(ui, text)`; with a label `field_label_help(ui, label, help)`, with a card title `card_title_help(ui, icon, title, help)` |
+| Live level bar (no percentage) | `level_meter(ui, percent, color, accessible_label)` |
 | Exclusive choice (2–4 options) | `segmented(ui, &mut value, &[(v, "Label")])` |
 | Text field | `text_input(ui, &mut text, width)` |
 | Dropdown | `combo_box(ui, id, text, width, \|ui\| …)` + `combo_option` |
@@ -143,15 +146,18 @@ helper to `components.rs`, using theme constants only, and list it here.
   `CentralPanel`.
 - The sidebar collapses below `NARROW_WINDOW_WIDTH`. Content columns use
   `CONTENT_MAX_WIDTH.min(ui.available_width())`.
-- Modules: `shell.rs` (frame, theme sync, dialogs, shortcuts, notices), `library.rs`
+- Modules: `health.rs` ("Estado y ayuda": checks, permission guide, FAQ, sidebar health
+  indicator), `onboarding.rs` (first-run assistant), `shell.rs` (frame, theme sync, dialogs, shortcuts, notices), `library.rs`
   (sidebar, virtualized list, row menus, selection, settings nav), `detail.rs` (header and
   tabs), `transcript.rs` (transcript tab), `player.rs` (bottom audio player), `trash.rs`
   (Papelera and purge dialog), `recording.rs`, `settings.rs`, `about.rs`, `spectrum.rs`,
   `actions.rs` / `lifecycle.rs` (side effects), `components.rs`, `theme.rs`.
 - Pure logic (search, grouping, selection, virtual rows, dates, theme resolution,
-  transcript timestamps and matches, waveform peaks, keyboard shortcuts) lives outside
-  `src/ui/` (`library_index.rs`, `appearance.rs`, `transcript_view.rs`, `waveform.rs`,
-  `shortcuts.rs`) and is unit-tested.
+  transcript timestamps and matches, waveform peaks, keyboard shortcuts, environment
+  checks, permission-opening strategies) lives outside `src/ui/` (`library_index.rs`,
+  `appearance.rs`, `transcript_view.rs`, `waveform.rs`, `shortcuts.rs`, `health.rs`,
+  `system_open.rs`) and is unit-tested. External programs run through
+  `process_util::run_with_timeout` (never block the UI thread).
 - Below `COMPACT_WIDTH` the detail header moves its metadata to a second line and the
   player switches to its two-row layout; recording controls stay visible.
 - Mutating the database while rendering goes through a deferred action enum, for example

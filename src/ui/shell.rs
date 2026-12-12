@@ -23,9 +23,22 @@ const STOP_DELAY_SECS: u64 = 3;
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // Coming back from Configuración (or any other window): check again.
+        let focus_regained = ctx.input(|i| i.focused) && !self.window_focused;
         self.sync_theme(ctx, frame);
+        if focus_regained {
+            self.recheck_health_soon(ctx);
+        }
+        self.poll_health(ctx);
         self.refresh_background_state(ctx);
+        self.poll_capture_failure(ctx);
         self.tick_stop_countdown();
+
+        // First-run assistant: full window, never while recording.
+        if self.onboarding.is_some() && !self.is_recording() {
+            self.show_onboarding(ctx);
+            return;
+        }
         self.handle_shortcuts(ctx);
 
         let narrow = ctx.screen_rect().width() < NARROW_WINDOW_WIDTH;
@@ -133,6 +146,34 @@ impl App {
                 }
             }
         }
+    }
+
+    /// A capture thread that stopped on its own: stop the recording (saving what was
+    /// captured) and explain what happened, with a way to fix it.
+    fn poll_capture_failure(&mut self, ctx: &egui::Context) {
+        let failure = self
+            .capture_error
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        let Some(failure) = failure else {
+            return;
+        };
+        if !self.is_recording() || self.is_stopping {
+            return;
+        }
+        let has_audio = self
+            .audio_buffer
+            .lock()
+            .map(|buffer| !buffer.is_empty())
+            .unwrap_or(false);
+        if has_audio {
+            self.request_stop();
+        } else {
+            self.cancel_recording();
+        }
+        self.show_error_with_help(crate::health::capture_failure_message(failure, has_audio));
+        self.start_health_check(ctx);
     }
 
     /// Runs the stop countdown regardless of which view is visible.
@@ -280,6 +321,7 @@ impl App {
         self.shell_view = ShellView::Library;
         self.show_recorder = true;
         self.show_trash = false;
+        self.show_health = false;
         self.library_open_narrow = false;
         self.cancel_rename();
     }
@@ -339,6 +381,7 @@ impl App {
                 match self.shell_view {
                     ShellView::Settings => self.show_settings_central(ui),
                     ShellView::Library if self.show_recorder => self.show_recorder_view(ui),
+                    ShellView::Library if self.show_health => self.show_health_view(ui),
                     ShellView::Library if self.show_trash => self.show_trash_view(ui),
                     ShellView::Library => self.show_detail_or_empty(ui),
                 }
@@ -387,8 +430,13 @@ impl App {
             ui.ctx()
                 .request_repaint_after(Duration::from_secs_f64(INFO_NOTICE_SECS));
         }
-        let action =
-            (!notice.undo_trash.is_empty()).then_some((icons::ARROW_U_UP_LEFT, "Deshacer"));
+        let action = if !notice.undo_trash.is_empty() {
+            Some((icons::ARROW_U_UP_LEFT, "Deshacer"))
+        } else if notice.open_health {
+            Some((icons::LIFEBUOY, "Ver cómo arreglarlo"))
+        } else {
+            None
+        };
         let response = ui
             .scope(|ui| {
                 ui.set_max_width(CONTENT_MAX_WIDTH.min(ui.available_width()));
@@ -405,7 +453,11 @@ impl App {
             NoticeResponse::Action => {
                 self.notice = None;
                 self.notice_shown_at = None;
-                self.restore_from_trash(&notice.undo_trash);
+                if notice.open_health {
+                    self.open_health(ui.ctx());
+                } else {
+                    self.restore_from_trash(&notice.undo_trash);
+                }
             }
         }
     }

@@ -167,6 +167,7 @@ pub struct ActionButton<'a> {
     icon_family: Option<egui::FontFamily>,
     icon_color: Option<Color32>,
     enabled: bool,
+    accessible: Option<&'a str>,
 }
 
 impl<'a> ActionButton<'a> {
@@ -182,7 +183,15 @@ impl<'a> ActionButton<'a> {
             icon_family: None,
             icon_color: None,
             enabled: true,
+            accessible: None,
         }
+    }
+
+    /// Accessible label when it differs from the tooltip (e.g. no tooltip while a
+    /// popover is open).
+    pub fn accessible(mut self, label: &'a str) -> Self {
+        self.accessible = Some(label);
+        self
     }
 
     pub fn icon(mut self, icon: &'a str) -> Self {
@@ -266,7 +275,11 @@ impl egui::Widget for ActionButton<'_> {
             Sense::hover()
         };
         let (rect, response) = ui.allocate_exact_size(desired, sense);
-        let accessible = self.tooltip.unwrap_or(self.label).to_string();
+        let accessible = self
+            .accessible
+            .or(self.tooltip)
+            .unwrap_or(self.label)
+            .to_string();
         response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, accessible.clone()));
 
         if ui.is_rect_visible(rect) {
@@ -759,6 +772,7 @@ pub fn search_field(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeKind {
     Info,
+    Warning,
     Error,
 }
 
@@ -779,10 +793,7 @@ pub fn notice_banner(
     action: Option<(&str, &str)>,
 ) -> NoticeResponse {
     let p = palette(ui);
-    let (glyph, color) = match kind {
-        NoticeKind::Info => (egui_phosphor::regular::INFO, p.info),
-        NoticeKind::Error => (egui_phosphor::regular::WARNING_CIRCLE, p.destructive),
-    };
+    let (glyph, color) = notice_style(p, kind);
     let mut result = NoticeResponse::None;
     egui::Frame::none()
         .fill(p.surface)
@@ -815,6 +826,50 @@ pub fn notice_banner(
     result
 }
 
+/// Glyph and colour of a notice kind.
+fn notice_style(p: &Palette, kind: NoticeKind) -> (&'static str, Color32) {
+    match kind {
+        NoticeKind::Info => (egui_phosphor::regular::INFO, p.info),
+        NoticeKind::Warning => (egui_phosphor::regular::WARNING, p.warning),
+        NoticeKind::Error => (egui_phosphor::regular::WARNING_CIRCLE, p.destructive),
+    }
+}
+
+/// Inline message inside a card (icon + wrapped text, bordered in the kind's colour).
+/// Unlike [`notice_banner`] it cannot be dismissed: it explains the current state.
+pub fn callout(ui: &mut Ui, kind: NoticeKind, text: &str) {
+    let p = palette(ui);
+    let (glyph, color) = notice_style(p, kind);
+    egui::Frame::none()
+        .fill(p.surface)
+        .stroke(Stroke::new(BORDER_WIDTH, color))
+        .rounding(RADIUS)
+        .inner_margin(egui::Margin::symmetric(SPACE_12, SPACE_8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let style = IconTextStyle::body(ui.visuals().text_color()).icon_color(color);
+            let mut job = icon_text_job(glyph, text, &style);
+            job.wrap.max_width = ui.available_width();
+            ui.add(egui::Label::new(job).wrap(true));
+        });
+}
+
+/// Live level bar (0–100) without a percentage: shows that sound arrives.
+pub fn level_meter(ui: &mut Ui, percent: i32, color: Color32, accessible: &str) -> Response {
+    let p = palette(ui);
+    let width = ui.available_width().min(FIELD_MAX_WIDTH);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, SPACE_12), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::ProgressIndicator, accessible));
+    ui.painter()
+        .rect_filled(rect, RADIUS_PILL, p.surface_pressed);
+    let fill_w = rect.width() * percent.clamp(0, 100) as f32 / 100.0;
+    if fill_w > 0.0 {
+        let fill = Rect::from_min_size(rect.min, Vec2::new(fill_w, rect.height()));
+        ui.painter().rect_filled(fill, RADIUS_PILL, color);
+    }
+    response
+}
+
 // ── Layout helpers ──────────────────────────────────────────────────────────
 
 /// Card container: surface fill, 1 pt border, 8 pt radius, 16 pt padding.
@@ -843,6 +898,54 @@ pub fn card_title(ui: &mut Ui, glyph: &str, heading: &str) {
         IconTextStyle::section(ui.visuals().strong_text_color(), palette(ui).text_secondary);
     icon_text(ui, glyph, heading, style);
     ui.add_space(SPACE_8);
+}
+
+/// Card title followed by a [`help_tip`].
+pub fn card_title_help(ui: &mut Ui, glyph: &str, heading: &str, help: &str) {
+    ui.horizontal(|ui| {
+        let style =
+            IconTextStyle::section(ui.visuals().strong_text_color(), palette(ui).text_secondary);
+        icon_text(ui, glyph, heading, style);
+        help_tip(ui, help);
+    });
+    ui.add_space(SPACE_4);
+}
+
+/// Small "?" button for contextual help: the text shows as a tooltip on hover and as a
+/// popover on click (Enter/Space when focused). The popover closes on Escape or a click
+/// elsewhere. Use it next to settings and controls whose purpose is not obvious.
+pub fn help_tip(ui: &mut Ui, text: &str) -> Response {
+    let popup_id = ui.make_persistent_id(("help_tip", text));
+    let open = ui.memory(|m| m.is_popup_open(popup_id));
+    let button = ActionButton::new(ButtonKind::Ghost, "")
+        .icon(egui_phosphor::regular::QUESTION)
+        .icon_color(palette(ui).text_secondary)
+        .accessible("Ayuda");
+    // While the popover is open the same text as a tooltip would only cover it.
+    let response = if open {
+        ui.add(button)
+    } else {
+        ui.add(button.tooltip(text))
+    };
+    if response.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(popup_id));
+    }
+    egui::popup::popup_below_widget(ui, popup_id, &response, |ui| {
+        ui.set_max_width(HELP_TIP_WIDTH);
+        // Popups lay out justified; plain left-aligned text reads better.
+        ui.with_layout(egui::Layout::top_down(Align::Min), |ui| {
+            ui.add(egui::Label::new(body(text)).wrap(true));
+        });
+    });
+    response
+}
+
+/// Label above a form field, with a [`help_tip`] after it.
+pub fn field_label_help(ui: &mut Ui, text: &str, help: &str) {
+    ui.horizontal(|ui| {
+        ui.label(body(text).strong());
+        help_tip(ui, help);
+    });
 }
 
 /// Label above a form field.

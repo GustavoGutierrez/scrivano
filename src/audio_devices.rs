@@ -3,15 +3,21 @@
 //! Provides functionality to enumerate available audio input and output devices
 //! using PulseAudio command-line tools.
 
-use serde::{Deserialize, Serialize};
-use std::process::Command;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
 
 use crate::appearance::ThemeMode;
+use crate::process_util::{run_with_timeout, RunError};
+
+/// Longest wait for one `pactl` call (a stuck audio server must never freeze the app).
+const PACTL_TIMEOUT: Duration = Duration::from_secs(4);
 
 static PACTL_FAILURE_LOGGED: AtomicBool = AtomicBool::new(false);
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioDevice {
     pub name: String,
     pub id: String,
@@ -42,19 +48,22 @@ fn run_pactl(args: &[&str]) -> Option<String> {
     let mut errors = Vec::new();
 
     for candidate in pactl_candidates() {
-        let output = Command::new(&candidate).args(args).output();
-        match output {
-            Ok(out) if out.status.success() => {
-                return Some(String::from_utf8_lossy(&out.stdout).to_string());
-            }
+        match run_with_timeout(&candidate, args, PACTL_TIMEOUT) {
+            Ok(out) if out.success() => return Some(out.stdout),
             Ok(out) => {
-                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
                 errors.push(format!(
-                    "candidate='{}' status={} stderr='{}'",
-                    candidate, out.status, stderr
+                    "candidate='{}' status={:?} stderr='{}'",
+                    candidate,
+                    out.code,
+                    out.stderr.trim()
                 ));
             }
-            Err(e) => {
+            // A hung server will hang every candidate the same way: stop here.
+            Err(RunError::TimedOut) => {
+                errors.push(format!("candidate='{}' timed out", candidate));
+                break;
+            }
+            Err(RunError::Spawn(e)) => {
                 errors.push(format!("candidate='{}' error='{}'", candidate, e));
             }
         }
@@ -114,6 +123,53 @@ fn parse_output_devices(output: &str) -> Vec<AudioDevice> {
         .collect()
 }
 
+/// Maps device names to their human description from `pactl list sources|sinks`
+/// (blocks with `Name: alsa_input…` followed by `Description: Micrófono interno`).
+fn parse_descriptions(output: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let mut current_name: Option<String> = None;
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(name) = trimmed.strip_prefix("Name:") {
+            current_name = Some(name.trim().to_string());
+        } else if let Some(description) = trimmed.strip_prefix("Description:") {
+            let description = description.trim();
+            if let Some(name) = current_name.take() {
+                if !description.is_empty() {
+                    map.insert(name, description.to_string());
+                }
+            }
+        }
+    }
+    map
+}
+
+/// Replaces technical device names with their description when one is known.
+fn apply_descriptions(
+    devices: &mut [AudioDevice],
+    descriptions: &HashMap<String, String>,
+    strip: &str,
+) {
+    for device in devices {
+        let key = device.id.strip_suffix(strip).unwrap_or(&device.id);
+        if let Some(description) = descriptions.get(key) {
+            device.name = description.clone();
+        }
+    }
+}
+
+fn describe_inputs(devices: &mut [AudioDevice]) {
+    if let Some(list) = run_pactl(&["list", "sources"]) {
+        apply_descriptions(devices, &parse_descriptions(&list), "");
+    }
+}
+
+fn describe_outputs(devices: &mut [AudioDevice]) {
+    if let Some(list) = run_pactl(&["list", "sinks"]) {
+        apply_descriptions(devices, &parse_descriptions(&list), ".monitor");
+    }
+}
+
 fn parse_default_from_info(output: &str, key: &str) -> Option<String> {
     output.lines().find_map(|line| {
         let (k, v) = line.split_once(':')?;
@@ -152,7 +208,8 @@ fn default_sink_name() -> Option<String> {
     run_pactl(&["info"]).and_then(|v| parse_default_from_info(&v, "Default Sink"))
 }
 
-pub fn get_input_devices() -> Vec<AudioDevice> {
+/// Microphones the audio server reports (no fallback entry), with friendly names.
+fn real_input_devices() -> Vec<AudioDevice> {
     let mut devices = run_pactl(&["list", "short", "sources"])
         .map(|v| parse_input_devices(&v))
         .unwrap_or_default();
@@ -162,6 +219,76 @@ pub fn get_input_devices() -> Vec<AudioDevice> {
             .map(|v| parse_input_devices(&v))
             .unwrap_or_default();
     }
+    describe_inputs(&mut devices);
+    devices
+}
+
+/// Outputs the audio server reports (no fallback entry), with friendly names.
+fn real_output_devices() -> Vec<AudioDevice> {
+    let mut devices = run_pactl(&["list", "short", "sinks"])
+        .map(|v| parse_output_devices(&v))
+        .unwrap_or_default();
+
+    if devices.is_empty() {
+        devices = run_pactl(&["list", "sinks", "short"])
+            .map(|v| parse_output_devices(&v))
+            .unwrap_or_default();
+    }
+    describe_outputs(&mut devices);
+    devices
+}
+
+/// What the audio server answered, for the environment checks.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AudioProbe {
+    /// `pactl info` succeeded: the sound service answers.
+    pub server_reachable: bool,
+    /// Real microphones (no placeholder).
+    pub inputs: Vec<AudioDevice>,
+    /// Real outputs (no placeholder).
+    pub outputs: Vec<AudioDevice>,
+}
+
+/// Asks the audio server whether it answers and which devices it has. Every call has
+/// a timeout, so this never blocks for long (still, call it off the UI thread).
+pub fn probe_audio() -> AudioProbe {
+    let server_reachable = run_pactl(&["info"]).is_some();
+    if !server_reachable {
+        return AudioProbe::default();
+    }
+    AudioProbe {
+        server_reachable,
+        inputs: real_input_devices(),
+        outputs: real_output_devices(),
+    }
+}
+
+/// Device list for pickers: the real devices, or one "default" placeholder.
+pub fn with_input_fallback(mut devices: Vec<AudioDevice>) -> Vec<AudioDevice> {
+    if devices.is_empty() {
+        devices.push(AudioDevice {
+            name: "Micrófono predeterminado".to_string(),
+            id: "default".to_string(),
+            is_input: true,
+        });
+    }
+    devices
+}
+
+/// Device list for pickers: the real outputs, or one "default" placeholder.
+pub fn with_output_fallback(mut devices: Vec<AudioDevice>) -> Vec<AudioDevice> {
+    if devices.is_empty() {
+        devices.push(AudioDevice {
+            name: "Salida predeterminada".to_string(),
+            id: "default.monitor".to_string(),
+            is_input: false,
+        });
+    }
+    devices
+}
+
+pub fn get_input_devices() -> Vec<AudioDevice> {
+    let mut devices = real_input_devices();
 
     if devices.is_empty() {
         if let Some(default_source) = default_source_name() {
@@ -173,27 +300,11 @@ pub fn get_input_devices() -> Vec<AudioDevice> {
         }
     }
 
-    if devices.is_empty() {
-        devices.push(AudioDevice {
-            name: "Default (PulseAudio)".to_string(),
-            id: "default".to_string(),
-            is_input: true,
-        });
-    }
-
-    devices
+    with_input_fallback(devices)
 }
 
 pub fn get_output_devices() -> Vec<AudioDevice> {
-    let mut devices = run_pactl(&["list", "short", "sinks"])
-        .map(|v| parse_output_devices(&v))
-        .unwrap_or_default();
-
-    if devices.is_empty() {
-        devices = run_pactl(&["list", "sinks", "short"])
-            .map(|v| parse_output_devices(&v))
-            .unwrap_or_default();
-    }
+    let mut devices = real_output_devices();
 
     if devices.is_empty() {
         if let Some(default_sink) = default_sink_name() {
@@ -205,15 +316,7 @@ pub fn get_output_devices() -> Vec<AudioDevice> {
         }
     }
 
-    if devices.is_empty() {
-        devices.push(AudioDevice {
-            name: "Default (PulseAudio)".to_string(),
-            id: "default.monitor".to_string(),
-            is_input: false,
-        });
-    }
-
-    devices
+    with_output_fallback(devices)
 }
 
 pub fn get_default_input_device() -> Option<AudioDevice> {
@@ -280,6 +383,20 @@ fn find_models_dir() -> Option<std::path::PathBuf> {
         }
     }
     None
+}
+
+/// Folder where the user should put Whisper models (the one "Abrir carpeta de modelos"
+/// opens). Inside a snap it is the writable `$SNAP_USER_DATA/models`; otherwise the
+/// folder of the configured model, or `models/` in the working directory.
+pub fn user_models_dir(snap_user_data: Option<&str>, model_path: &str) -> std::path::PathBuf {
+    if let Some(data) = snap_user_data.filter(|d| !d.trim().is_empty()) {
+        return std::path::PathBuf::from(data).join("models");
+    }
+    std::path::Path::new(model_path)
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| std::path::PathBuf::from("models"))
 }
 
 /// Scan the models directory and return all `.bin` files as
@@ -368,6 +485,8 @@ pub struct AppSettings {
     pub custom_prompt_decisions: String,
     /// Visual theme: follow the desktop, light or dark.
     pub theme_mode: ThemeMode,
+    /// The first-run assistant was finished or skipped.
+    pub onboarding_completed: bool,
 }
 
 impl Default for AppSettings {
@@ -406,6 +525,7 @@ impl Default for AppSettings {
             custom_prompt_tasks: String::new(),
             custom_prompt_decisions: String::new(),
             theme_mode: ThemeMode::default(),
+            onboarding_completed: false,
         }
     }
 }
@@ -520,6 +640,94 @@ mod tests {
         assert_eq!(settings.recordings_folder, "/tmp/rec");
         assert!(settings.ollama_enabled);
         assert_eq!(settings.theme_mode, ThemeMode::System);
+    }
+
+    #[test]
+    fn parse_descriptions_maps_names_to_friendly_text() {
+        let output = "Source #0\n\tState: SUSPENDED\n\tName: alsa_input.usb-Mic-00.analog-stereo\n\tDescription: Micrófono USB\n\tDriver: x\nSource #1\n\tName: alsa_output.pci.analog-stereo.monitor\n\tDescription: Monitor of Altavoces\n";
+        let map = parse_descriptions(output);
+        assert_eq!(
+            map.get("alsa_input.usb-Mic-00.analog-stereo")
+                .map(String::as_str),
+            Some("Micrófono USB")
+        );
+        assert_eq!(map.len(), 2);
+    }
+
+    #[test]
+    fn apply_descriptions_renames_known_devices_and_keeps_ids() {
+        let mut devices = vec![
+            AudioDevice {
+                name: "alsa_output.pci.analog-stereo".into(),
+                id: "alsa_output.pci.analog-stereo.monitor".into(),
+                is_input: false,
+            },
+            AudioDevice {
+                name: "bluez_output.x".into(),
+                id: "bluez_output.x.monitor".into(),
+                is_input: false,
+            },
+        ];
+        let mut map = HashMap::new();
+        map.insert(
+            "alsa_output.pci.analog-stereo".to_string(),
+            "Altavoces integrados".to_string(),
+        );
+        apply_descriptions(&mut devices, &map, ".monitor");
+        assert_eq!(devices[0].name, "Altavoces integrados");
+        assert_eq!(devices[0].id, "alsa_output.pci.analog-stereo.monitor");
+        assert_eq!(
+            devices[1].name, "bluez_output.x",
+            "unknown devices keep their name"
+        );
+    }
+
+    #[test]
+    fn fallbacks_add_a_single_default_device_only_when_empty() {
+        let inputs = with_input_fallback(Vec::new());
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(inputs[0].id, "default");
+        let outputs = with_output_fallback(Vec::new());
+        assert_eq!(outputs[0].id, "default.monitor");
+        let real = vec![AudioDevice {
+            name: "Mic".into(),
+            id: "mic".into(),
+            is_input: true,
+        }];
+        assert_eq!(with_input_fallback(real.clone()), real);
+    }
+
+    #[test]
+    fn user_models_dir_prefers_snap_user_data() {
+        assert_eq!(
+            user_models_dir(
+                Some("/home/u/snap/scrivano/x2"),
+                "/snap/scrivano/models/a.bin"
+            ),
+            std::path::PathBuf::from("/home/u/snap/scrivano/x2/models")
+        );
+        assert_eq!(
+            user_models_dir(None, "/opt/Scrivano/models/a.bin"),
+            std::path::PathBuf::from("/opt/Scrivano/models")
+        );
+        assert_eq!(
+            user_models_dir(Some("  "), "a.bin"),
+            std::path::PathBuf::from("models")
+        );
+    }
+
+    #[test]
+    fn settings_without_onboarding_flag_start_the_assistant() {
+        let old = "recordings_folder = \"/tmp/rec\"\n";
+        let settings: AppSettings = toml::from_str(old).expect("old settings must load");
+        assert!(!settings.onboarding_completed);
+        let done = AppSettings {
+            onboarding_completed: true,
+            ..AppSettings::default()
+        };
+        let text = toml::to_string_pretty(&done).expect("serialize");
+        let back: AppSettings = toml::from_str(&text).expect("deserialize");
+        assert!(back.onboarding_completed);
     }
 
     #[test]

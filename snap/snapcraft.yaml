@@ -40,7 +40,9 @@ description: |
   - Your recordings stay private
 
   **After Installation:**
-  Once installed from the Snap Store, grant audio permissions by running:
+  Open Scrivano: a short assistant checks the microphone and sound permissions and opens
+  the system permission page for you (Settings > Applications > Scrivano). Advanced users
+  can also run:
   ```
   sudo snap connect scrivano:audio-record
   sudo snap connect scrivano:pulseaudio
@@ -126,6 +128,8 @@ parts:
       - libpulse0
       - libpulse-mainloop-glib0
       - pulseaudio-utils
+      # gdbus: opens Settings > Applications > Scrivano from the permission assistant
+      - libglib2.0-bin
       - libsndfile1
       - libogg0
       - libvorbis0a
@@ -266,6 +270,7 @@ parts:
       - usr/bin/pactl
       - usr/bin/pacat
       - usr/bin/paplay
+      - usr/bin/gdbus
       - usr/share/alsa/
       - lib/x86_64-linux-gnu/alsa-lib/
 

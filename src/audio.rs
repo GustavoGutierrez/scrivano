@@ -49,6 +49,28 @@ const WAVE_WINDOW: usize = 8_192;
 
 pub type ChunkSink = Arc<dyn Fn(&[f32]) + Send + Sync + 'static>;
 
+/// Why the capture thread stopped on its own (shown to the user in plain words).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureFailure {
+    /// The sound service did not answer (often a missing permission inside the snap).
+    ServerUnavailable,
+    /// The chosen microphone or output could not be opened.
+    SourceUnavailable,
+    /// The capture stopped in the middle of a recording.
+    Interrupted,
+}
+
+/// Where the capture thread leaves its failure, if any. The UI polls it.
+pub type CaptureErrorSlot = Arc<Mutex<Option<CaptureFailure>>>;
+
+fn report_failure(slot: Option<&CaptureErrorSlot>, failure: CaptureFailure) {
+    if let Some(slot) = slot {
+        if let Ok(mut guard) = slot.lock() {
+            *guard = Some(failure);
+        }
+    }
+}
+
 fn process_resampled_batch(
     float_16k: &[f32],
     float_44k: &[f32],
@@ -200,13 +222,16 @@ pub fn spawn_system_audio_recorder(
     waveform_buffer: Arc<Mutex<Vec<f32>>>,
     source_name: String,
     chunk_sink: Option<ChunkSink>,
+    error_slot: Option<CaptureErrorSlot>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
+        let fail = |failure| report_failure(error_slot.as_ref(), failure);
         // ── Build PulseAudio mainloop + context on this thread ──────────────
         let mut mainloop = match Mainloop::new() {
             Some(m) => m,
             None => {
                 eprintln!("[audio] Failed to create PulseAudio mainloop");
+                fail(CaptureFailure::ServerUnavailable);
                 return;
             }
         };
@@ -215,6 +240,7 @@ pub fn spawn_system_audio_recorder(
             Some(c) => c,
             None => {
                 eprintln!("[audio] Failed to create PulseAudio context");
+                fail(CaptureFailure::ServerUnavailable);
                 return;
             }
         };
@@ -224,6 +250,7 @@ pub fn spawn_system_audio_recorder(
             .is_err()
         {
             eprintln!("[audio] Failed to connect to PulseAudio");
+            fail(CaptureFailure::ServerUnavailable);
             return;
         }
 
@@ -232,6 +259,7 @@ pub fn spawn_system_audio_recorder(
             match mainloop.iterate(true) {
                 IterateResult::Err(_) | IterateResult::Quit(_) => {
                     eprintln!("[audio] Mainloop exited during context connect");
+                    fail(CaptureFailure::ServerUnavailable);
                     return;
                 }
                 IterateResult::Success(_) => {}
@@ -240,6 +268,7 @@ pub fn spawn_system_audio_recorder(
                 ContextState::Ready => break,
                 ContextState::Failed | ContextState::Terminated => {
                     eprintln!("[audio] PulseAudio context failed");
+                    fail(CaptureFailure::ServerUnavailable);
                     return;
                 }
                 _ => {}
@@ -263,6 +292,7 @@ pub fn spawn_system_audio_recorder(
             Some(s) => s,
             None => {
                 eprintln!("[audio] Failed to create PulseAudio stream");
+                fail(CaptureFailure::SourceUnavailable);
                 return;
             }
         };
@@ -276,6 +306,7 @@ pub fn spawn_system_audio_recorder(
 
         if !connect_record_stream(&mut stream, source_for_record.as_deref()) {
             eprintln!("[audio] Failed to connect recording stream");
+            fail(CaptureFailure::SourceUnavailable);
             return;
         }
 
@@ -288,6 +319,7 @@ pub fn spawn_system_audio_recorder(
             match mainloop.iterate(true) {
                 IterateResult::Err(_) | IterateResult::Quit(_) => {
                     eprintln!("[audio] Mainloop exited during recording");
+                    fail(CaptureFailure::Interrupted);
                     break;
                 }
                 IterateResult::Success(_) => {}
@@ -305,6 +337,7 @@ pub fn spawn_system_audio_recorder(
                     }
                     if !connect_record_stream(&mut stream, source_for_record.as_deref()) {
                         eprintln!("[audio] Recover reconnect failed");
+                        fail(CaptureFailure::Interrupted);
                         break;
                     }
                 }
@@ -345,6 +378,7 @@ pub fn spawn_system_audio_recorder(
                     capture_started_at = Instant::now();
                 } else {
                     eprintln!("[audio] Failed to reconnect stream with default source");
+                    fail(CaptureFailure::Interrupted);
                     break;
                 }
             }
@@ -446,6 +480,21 @@ pub fn calculate_peak_level(samples: &[f32]) -> f32 {
     peak.min(1.0)
 }
 
+/// Quietest level the meter shows (dBFS); anything below reads as silence.
+const METER_FLOOR_DB: f32 = -60.0;
+
+/// Level meter position (0–100) for `samples`, on a decibel scale so normal speech
+/// (around -30 dBFS) fills about half of the bar instead of a few per cent.
+pub fn level_meter_percent(samples: &[f32]) -> i32 {
+    let rms = calculate_rms_level(samples);
+    if rms <= 0.0 || !rms.is_finite() {
+        return 0;
+    }
+    let db = 20.0 * rms.log10();
+    let fraction = ((db - METER_FLOOR_DB) / -METER_FLOOR_DB).clamp(0.0, 1.0);
+    (fraction * 100.0).round() as i32
+}
+
 /// Get audio level as percentage (0-100)
 pub fn get_audio_level_percentage(samples: &[f32]) -> f32 {
     let rms = calculate_rms_level(samples);
@@ -459,6 +508,30 @@ pub fn get_audio_level_percentage(samples: &[f32]) -> f32 {
 mod tests {
     use super::*;
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn level_meter_uses_a_decibel_scale() {
+        assert_eq!(level_meter_percent(&[]), 0);
+        assert_eq!(level_meter_percent(&[0.0; 64]), 0);
+        // Full-scale square wave: 0 dBFS.
+        assert_eq!(level_meter_percent(&[1.0, -1.0, 1.0, -1.0]), 100);
+        // -30 dBFS (rms ≈ 0.0316) sits in the middle.
+        let speech = vec![0.031_622_8_f32; 128];
+        assert_eq!(level_meter_percent(&speech), 50);
+        // Below the floor reads as silence.
+        assert_eq!(level_meter_percent(&[0.000_1; 32]), 0);
+    }
+
+    #[test]
+    fn capture_failures_are_reported_into_the_slot() {
+        let slot: CaptureErrorSlot = Arc::new(Mutex::new(None));
+        report_failure(Some(&slot), CaptureFailure::ServerUnavailable);
+        assert_eq!(
+            *slot.lock().unwrap(),
+            Some(CaptureFailure::ServerUnavailable)
+        );
+        report_failure(None, CaptureFailure::Interrupted);
+    }
 
     #[test]
     fn recording_flag_stops_thread() {

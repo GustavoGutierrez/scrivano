@@ -5,10 +5,11 @@ use std::sync::atomic::Ordering;
 use eframe::egui::{self, Sense};
 use egui_phosphor::regular as icons;
 
-use super::components::{self, ActionButton, ButtonKind, IconTextStyle};
+use super::components::{self, ActionButton, ButtonKind, IconTextStyle, NoticeKind};
 use super::spectrum;
 use super::theme::*;
 use super::{truncate_ui_text, App};
+use crate::health::RecordingBlocker;
 
 impl App {
     pub(super) fn show_recorder_view(&mut self, ui: &mut egui::Ui) {
@@ -67,9 +68,16 @@ impl App {
             "Puedes cambiar el dispositivo en Ajustes, sección Audio.",
         ));
         ui.add_space(SPACE_16);
+        self.recording_readiness(ui);
+        // One primary action per view: while a permission is missing, fixing it is.
+        let kind = if self.needs_permission_guide() {
+            ButtonKind::Secondary
+        } else {
+            ButtonKind::Primary
+        };
         if ui
             .add(
-                ActionButton::new(ButtonKind::Primary, "Iniciar grabación")
+                ActionButton::new(kind, "Iniciar grabación")
                     .icon(icons::RECORD)
                     .min_width(MIN_TARGET * 6.0),
             )
@@ -78,6 +86,42 @@ impl App {
             self.recording_start = Some(std::time::Instant::now());
             self.start_recording();
         }
+    }
+
+    /// Explains, before recording, what would make it fail (instead of failing silently).
+    fn recording_readiness(&mut self, ui: &mut egui::Ui) {
+        let blocker = self
+            .health
+            .report
+            .as_ref()
+            .and_then(|r| r.recording_blocker());
+        if self.needs_permission_guide() {
+            self.permission_guide(ui);
+            ui.add_space(SPACE_16);
+        } else if blocker == Some(RecordingBlocker::AudioServer) {
+            self.readiness_notice(
+                ui,
+                NoticeKind::Warning,
+                "Scrivano no consigue usar el sonido del equipo, así que la grabación podría \
+                 quedar vacía.",
+            );
+        }
+        if self.whisper_ctx.is_none() {
+            self.readiness_notice(
+                ui,
+                NoticeKind::Info,
+                "Falta el modelo de transcripción: se guardará el audio, pero no el texto.",
+            );
+        }
+    }
+
+    fn readiness_notice(&mut self, ui: &mut egui::Ui, kind: NoticeKind, text: &str) {
+        components::callout(ui, kind, text);
+        ui.add_space(SPACE_4);
+        if components::ghost_button(ui, Some(icons::LIFEBUOY), "Ver cómo arreglarlo").clicked() {
+            self.open_health(ui.ctx());
+        }
+        ui.add_space(SPACE_12);
     }
 
     fn live_recording_card(&mut self, ui: &mut egui::Ui) {

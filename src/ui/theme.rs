@@ -180,6 +180,10 @@ pub const FIELD_MAX_WIDTH: f32 = 420.0;
 pub const SPECTRUM_HEIGHT: f32 = 80.0;
 /// Width of the category menu and its input.
 pub const MENU_WIDTH: f32 = 220.0;
+/// Width of the popover opened by a help tip ("?").
+pub const HELP_TIP_WIDTH: f32 = 320.0;
+/// Width of the first-run assistant card.
+pub const ONBOARDING_WIDTH: f32 = 640.0;
 /// Height of multi-line prompt editors.
 pub const PROMPT_EDITOR_HEIGHT: f32 = 96.0;
 /// Width of the playback volume slider.

@@ -13,6 +13,10 @@ use crate::ollama_block;
 use crate::recording_session::RecordingSession;
 use crate::transcription::{transcribe_with_segments, TranscriptionLanguage};
 
+/// Transcript text when no Whisper model is loaded (the audio is still saved).
+const NO_MODEL_TEXT: &str = "Sin transcripción: falta el modelo que convierte la voz en texto. \
+     El audio se guardó. Abre «Estado y ayuda» para añadir el modelo";
+
 impl App {
     pub(super) fn start_recording(&mut self) {
         if let Some(handle) = self.recorder_thread.take() {
@@ -28,6 +32,11 @@ impl App {
         self.stop_requested_time = None;
         self.transcript_edit = "Grabando...".to_string();
         *self.transcript.lock().unwrap() = "Grabando...".to_string();
+        if let Ok(mut slot) = self.capture_error.lock() {
+            *slot = None;
+        }
+        // The microphone test and a recording never share the device.
+        self.stop_mic_test();
         self.recording.store(true, Ordering::SeqCst);
         self.recording_start_timestamp = Some(local_now_string());
 
@@ -85,6 +94,7 @@ impl App {
             self.waveform_buffer.clone(),
             source_name,
             chunk_sink,
+            Some(self.capture_error.clone()),
         ));
     }
 
@@ -187,15 +197,23 @@ impl App {
                 let tp2 = tp.clone();
                 let language = TranscriptionLanguage::from_code(&language_default)
                     .unwrap_or(TranscriptionLanguage::Spanish);
-                match transcribe_with_segments(&ctx, &audio_data, language, move |pct| {
-                    tp2.store(pct, Ordering::SeqCst);
-                }) {
+                let result = match ctx.as_deref() {
+                    Some(ctx) => transcribe_with_segments(ctx, &audio_data, language, move |pct| {
+                        tp2.store(pct, Ordering::SeqCst);
+                    }),
+                    None => Err(anyhow::anyhow!(NO_MODEL_TEXT)),
+                };
+                match result {
                     Ok((text, segs)) => {
                         if text.trim().is_empty() {
                             ("(Whisper no detectó habla)".to_string(), segs)
                         } else {
                             (text, segs)
                         }
+                    }
+                    Err(_) if ctx.is_none() => {
+                        tp.store(100, Ordering::SeqCst);
+                        (format!("({})", NO_MODEL_TEXT), Vec::new())
                     }
                     Err(e) => {
                         eprintln!("Error transcripción: {}", e);

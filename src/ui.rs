@@ -9,6 +9,8 @@
 //! - `player`: single bottom player (waveform, seek, speed, volume)
 //! - `trash`: trash screen and permanent-delete confirmation
 //! - `settings` / `about`: settings sections (central)
+//! - `health`: "Estado y ayuda" (environment checks, permission guide, FAQ)
+//! - `onboarding`: first-run assistant
 //! - `actions` / `lifecycle`: non-rendering behaviour
 
 use std::{
@@ -24,6 +26,7 @@ use eframe::egui;
 use whisper_rs::WhisperContext;
 
 use crate::appearance::{detect_desktop_theme, ResolvedTheme};
+use crate::audio::CaptureErrorSlot;
 use crate::audio_chunker::AudioChunker;
 use crate::audio_devices::{get_input_devices, get_output_devices, scan_models, AppSettings};
 use crate::database::{Database, RecordingEntry, Summary, TranscriptSegment};
@@ -40,10 +43,14 @@ mod actions;
 mod components;
 #[path = "ui/detail.rs"]
 mod detail;
+#[path = "ui/health.rs"]
+mod health;
 #[path = "ui/library.rs"]
 mod library;
 #[path = "ui/lifecycle.rs"]
 mod lifecycle;
+#[path = "ui/onboarding.rs"]
+mod onboarding;
 #[path = "ui/player.rs"]
 mod player;
 #[path = "ui/recording.rs"]
@@ -112,6 +119,8 @@ struct Notice {
     text: String,
     /// Recordings that "Deshacer" brings back from the trash.
     undo_trash: Vec<i64>,
+    /// Offer "Ver cómo arreglarlo" (opens "Estado y ayuda").
+    open_health: bool,
 }
 
 /// Segment being edited in the transcript tab.
@@ -163,7 +172,8 @@ pub struct App {
     pub waveform_buffer: Arc<Mutex<Vec<f32>>>,
     pub transcript: Arc<Mutex<String>>,
     transcript_edit: String,
-    whisper_ctx: Arc<WhisperContext>,
+    /// `None` when no model could be loaded: recording still works, transcription not.
+    whisper_ctx: Option<Arc<WhisperContext>>,
     // ── Navigation ────────────────────────────────────────────────────────────
     shell_view: ShellView,
     settings_section: SettingsSection,
@@ -184,6 +194,8 @@ pub struct App {
     recordings_generation: u64,
     /// Central panel shows the trash.
     show_trash: bool,
+    /// Central panel shows "Estado y ayuda".
+    show_health: bool,
     trash_entries: Vec<RecordingEntry>,
     /// Recordings waiting for the permanent-delete confirmation.
     pending_purge: Option<Vec<i64>>,
@@ -277,6 +289,14 @@ pub struct App {
     chunk_ui_state: Arc<Mutex<ChunkUiState>>,
     chunk_pipeline: Option<Arc<Mutex<ChunkPipeline>>>,
     recorder_thread: Option<JoinHandle<()>>,
+    /// Failure reported by the capture thread of the current recording.
+    capture_error: CaptureErrorSlot,
+    // ── Environment checks and first-run assistant ───────────────────────────
+    health: health::HealthState,
+    onboarding: Option<onboarding::OnboardingStep>,
+    mic_test: Option<onboarding::MicTest>,
+    /// Port field of the Ollama settings (text while editing).
+    ollama_port_text: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -367,10 +387,11 @@ impl ChunkPipeline {
 impl App {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
-        ctx: WhisperContext,
+        ctx: Option<WhisperContext>,
         settings: AppSettings,
     ) -> Self {
         install_fonts(&cc.egui_ctx);
+        ollama::set_endpoint(&settings.ollama_host, settings.ollama_port);
         let logo_source = decode_sidebar_logo();
 
         let input_devices: Vec<(String, String)> = get_input_devices()
@@ -443,6 +464,10 @@ impl App {
             .unwrap_or_default();
         // Nothing recorded yet: start on the recorder so the first action is obvious.
         let show_recorder = recordings.is_empty();
+        // First launch: the assistant (people who already recorded are not first-timers).
+        let onboarding = (!settings.onboarding_completed && recordings.is_empty())
+            .then_some(onboarding::OnboardingStep::Welcome);
+        let ollama_port_text = settings.ollama_port.to_string();
 
         Self {
             recording: Arc::new(AtomicBool::new(false)),
@@ -451,7 +476,7 @@ impl App {
             waveform_buffer: Arc::new(Mutex::new(Vec::new())),
             transcript: Arc::new(Mutex::new(String::new())),
             transcript_edit: String::new(),
-            whisper_ctx: Arc::new(ctx),
+            whisper_ctx: ctx.map(Arc::new),
             shell_view: ShellView::Library,
             settings_section: SettingsSection::Audio,
             show_recorder,
@@ -465,6 +490,7 @@ impl App {
             library_rows_cache: None,
             recordings_generation: 0,
             show_trash: false,
+            show_health: false,
             trash_entries,
             pending_purge: None,
             notice: None,
@@ -532,6 +558,11 @@ impl App {
             chunk_ui_state: Arc::new(Mutex::new(ChunkUiState::default())),
             chunk_pipeline: None,
             recorder_thread: None,
+            capture_error: Arc::new(Mutex::new(None)),
+            health: health::HealthState::default(),
+            onboarding,
+            mic_test: None,
+            ollama_port_text,
         }
     }
 
@@ -604,6 +635,7 @@ impl App {
         };
         self.show_recorder = false;
         self.show_trash = false;
+        self.show_health = false;
         self.shell_view = ShellView::Library;
         self.library_open_narrow = false;
     }
@@ -615,6 +647,7 @@ impl App {
             kind: components::NoticeKind::Error,
             text: text.to_string(),
             undo_trash: Vec::new(),
+            open_health: false,
         });
     }
 
@@ -624,6 +657,18 @@ impl App {
             kind: components::NoticeKind::Info,
             text: text.to_string(),
             undo_trash: Vec::new(),
+            open_health: false,
+        });
+    }
+
+    /// Error with a "Ver cómo arreglarlo" button that opens "Estado y ayuda".
+    fn show_error_with_help(&mut self, text: &str) {
+        self.notice_shown_at = None;
+        self.notice = Some(Notice {
+            kind: components::NoticeKind::Error,
+            text: text.to_string(),
+            undo_trash: Vec::new(),
+            open_health: true,
         });
     }
 

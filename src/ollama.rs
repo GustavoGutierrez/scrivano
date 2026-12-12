@@ -10,9 +10,50 @@
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
-const OLLAMA_BASE: &str = "http://localhost:11434";
+/// Host used when the settings leave it empty.
+pub const DEFAULT_HOST: &str = "localhost";
+/// Port used when the settings leave it at 0.
+pub const DEFAULT_PORT: u16 = 11434;
+
+/// Host and port every request uses, taken from the settings (`set_endpoint`).
+static ENDPOINT: RwLock<Option<(String, u16)>> = RwLock::new(None);
+
+/// Cleans a user-typed host and port: trims, drops a leading `http://` / `https://` and
+/// a trailing `/`, and falls back to `localhost:11434` for empty values.
+pub fn normalize_endpoint(host: &str, port: u16) -> (String, u16) {
+    let host = host.trim();
+    let host = host
+        .strip_prefix("http://")
+        .or_else(|| host.strip_prefix("https://"))
+        .unwrap_or(host)
+        .trim_end_matches('/')
+        .trim();
+    let host = if host.is_empty() { DEFAULT_HOST } else { host };
+    let port = if port == 0 { DEFAULT_PORT } else { port };
+    (host.to_string(), port)
+}
+
+/// Makes every Ollama request use `host:port` (call it when settings load or change).
+pub fn set_endpoint(host: &str, port: u16) {
+    let endpoint = normalize_endpoint(host, port);
+    let mut guard = ENDPOINT.write().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(endpoint);
+}
+
+/// Current host and port (defaults until `set_endpoint` is called).
+pub fn endpoint() -> (String, u16) {
+    let guard = ENDPOINT.read().unwrap_or_else(|e| e.into_inner());
+    guard
+        .clone()
+        .unwrap_or_else(|| (DEFAULT_HOST.to_string(), DEFAULT_PORT))
+}
+
+fn base_url() -> String {
+    let (host, port) = endpoint();
+    format!("http://{}:{}", host, port)
+}
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -52,9 +93,10 @@ impl OllamaClient {
         }
     }
 
-    /// Create a client with default localhost:11434
+    /// Client for the host and port configured in the settings (see [`set_endpoint`]).
     pub fn default_client() -> Self {
-        Self::new("localhost", 11434)
+        let (host, port) = endpoint();
+        Self::new(&host, port)
     }
 
     /// Get the base URL for Ollama requests
@@ -231,7 +273,7 @@ where
         }
     });
 
-    let response = ureq::post(&format!("{}/api/chat", OLLAMA_BASE))
+    let response = ureq::post(&format!("{}/api/chat", base_url()))
         .timeout(std::time::Duration::from_secs(180))
         .send_json(body)
         .context("No se pudo conectar con Ollama")?;
@@ -293,7 +335,7 @@ where
         }
     });
 
-    let response = ureq::post(&format!("{}/api/chat", OLLAMA_BASE))
+    let response = ureq::post(&format!("{}/api/chat", base_url()))
         .timeout(std::time::Duration::from_secs(60))
         .send_json(body)
         .context("No se pudo conectar con Ollama")?;
@@ -353,6 +395,22 @@ fn build_system_prompt(custom_prompt: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalize_endpoint_cleans_user_input() {
+        assert_eq!(
+            normalize_endpoint("  http://192.168.1.20/ ", 8080),
+            ("192.168.1.20".to_string(), 8080)
+        );
+        assert_eq!(
+            normalize_endpoint("https://ollama.local", 0),
+            ("ollama.local".to_string(), DEFAULT_PORT)
+        );
+        assert_eq!(
+            normalize_endpoint("", 11434),
+            (DEFAULT_HOST.to_string(), 11434)
+        );
+    }
 
     #[test]
     #[ignore = "requires running Ollama instance"]

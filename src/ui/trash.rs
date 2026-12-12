@@ -26,6 +26,11 @@ impl App {
                 ui.set_max_width(CONTENT_MAX_WIDTH.min(ui.available_width()));
                 ui.horizontal(|ui| {
                     ui.label(title("Papelera"));
+                    components::help_tip(
+                        ui,
+                        "Las grabaciones que envías a la papelera se pueden restaurar. Se \
+                         borran del disco solo cuando las eliminas aquí o vacías la papelera.",
+                    );
                     if !self.trash_entries.is_empty() {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if components::danger_button(ui, Some(icons::TRASH), "Vaciar papelera")
