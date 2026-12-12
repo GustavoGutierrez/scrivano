@@ -537,6 +537,8 @@ pub struct AppSettings {
     pub follow_default_output: bool,
     /// Last origin declared in "Nueva grabación" (Google Meet, Zoom…).
     pub last_source_app: Option<String>,
+    /// When the system tray icon is shown (Ajustes → Sistema).
+    pub tray_icon_mode: crate::tray_model::TrayIconMode,
 }
 
 impl Default for AppSettings {
@@ -580,6 +582,7 @@ impl Default for AppSettings {
             system_capture_confirmed: false,
             follow_default_output: false,
             last_source_app: None,
+            tray_icon_mode: crate::tray_model::TrayIconMode::default(),
         }
     }
 }

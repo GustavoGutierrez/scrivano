@@ -17,9 +17,11 @@ use crate::capture::engine::{
 use crate::capture::level::{LevelTracker, SignalState};
 use crate::capture::manifest::{self, ManifestTrack, SessionManifest};
 use crate::capture::{CaptureMode, TrackKind, SAMPLE_RATE};
+use crate::coordinator::{Action, Command, Phase, SessionId};
 use crate::database::Database;
 use crate::library_index::local_now_string;
 use crate::processing::{self, Job, ProcessingConfig, SaveDetails, SavedRecording, Stage};
+use crate::recording_control::{ControlHub, Origin, Outcome, RecorderControl};
 
 /// Declared origins offered in "Nueva grabación" (stored as `source_app`, never inferred).
 pub(super) const SOURCE_APPS: [&str; 5] = ["Google Meet", "Zoom", "Teams", "Presencial", "Otro"];
@@ -178,8 +180,6 @@ pub(super) struct LiveCapture {
     pub auto_paused: bool,
     /// "Descartar" was pressed once: the next press confirms.
     pub discard_confirm: bool,
-    /// Last marker (useful seconds) and when it was added.
-    pub last_mark: Option<(f64, Instant)>,
     /// Last moment a lost track was announced (to announce each loss once).
     pub announced_losses: Vec<TrackKind>,
 }
@@ -299,6 +299,8 @@ enum JobInput {
     Finish {
         engine: CaptureEngine,
         details: Box<SaveDetails>,
+        /// Hub session told when the audio is saved (or could not be).
+        session: (Arc<ControlHub>, SessionId),
     },
     Recover {
         dir: PathBuf,
@@ -502,6 +504,10 @@ impl App {
         if self.capture.is_some() {
             return;
         }
+        if !matches!(self.hub.snapshot().phase, Phase::Idle | Phase::Failed) {
+            self.show_info("Espera un momento: se está guardando la grabación anterior.");
+            return;
+        }
         if self.needs_system_confirmation() {
             self.precheck.confirm_system = true;
             return;
@@ -572,6 +578,15 @@ impl App {
                 session_id: session_id.clone(),
             },
         );
+        let control: Arc<dyn RecorderControl> = metered.engine.shared().clone();
+        let Some(session) = self.hub.begin(control) else {
+            // Another session became active meanwhile: nothing was recorded yet.
+            drop(metered);
+            remove_session(&session_dir, &session_id);
+            self.show_info("Espera un momento: se está guardando la grabación anterior.");
+            return;
+        };
+        self.session = Some(session);
         self.capture = Some(LiveCapture {
             metered,
             session_dir: session_dir.clone(),
@@ -588,7 +603,6 @@ impl App {
             auto_paused: false,
             discard_confirm: false,
             announced_losses: Vec::new(),
-            last_mark: None,
         });
     }
 
@@ -600,6 +614,13 @@ impl App {
             capture.metered.pump();
             if !capture.started() && capture.metered.engine.open_state() == OpenState::Ready {
                 capture.metered.engine.start();
+                if let Some(id) = self.session {
+                    self.hub.started(id);
+                }
+            }
+            if !capture.paused() {
+                // Resumed (from here or from the tray): the "all sources lost" notice goes.
+                capture.auto_paused = false;
             }
             if capture.started() {
                 let statuses = capture.metered.engine.statuses();
@@ -610,8 +631,12 @@ impl App {
                     .collect();
                 // Every source lost: pause and ask for help (nothing useful arrives).
                 if !lost.is_empty() && lost.len() == statuses.len() && !capture.paused() {
-                    capture.metered.engine.pause();
-                    capture.auto_paused = true;
+                    if let Some(id) = self.session {
+                        let outcome = self
+                            .hub
+                            .dispatch(Command::Control(id, Action::Pause), Origin::Window);
+                        capture.auto_paused = outcome == Outcome::Done;
+                    }
                 }
                 for track in &lost {
                     if !capture.announced_losses.contains(track) {
@@ -637,39 +662,60 @@ impl App {
                 );
             }
         }
+        // "Finalizar" confirmed (here or from the tray): close the files now.
+        if let Some(id) = self.hub.take_finalize() {
+            self.finalize_capture(id, ctx);
+        }
         self.poll_job(ctx);
     }
 
-    pub(super) fn toggle_pause(&mut self) {
-        let Some(capture) = self.capture.as_mut() else {
-            return;
+    /// Sends a recording action through the hub shared with the tray. Refusals are
+    /// silent (the buttons already reflect the state); engine failures are shown.
+    pub(super) fn control(&mut self, action: Action) -> Outcome {
+        let Some(id) = self.session else {
+            return Outcome::Rejected(crate::coordinator::Rejection::Obsolete);
         };
-        if !capture.started() {
-            return;
+        let outcome = self
+            .hub
+            .dispatch(Command::Control(id, action), Origin::Window);
+        if let Outcome::Failed(cause) = &outcome {
+            eprintln!("[capture] {action:?}: {cause}");
+            self.show_error(&format!("No se pudo completar la acción. {cause}"));
         }
-        if capture.paused() {
-            capture.metered.engine.resume();
-            capture.auto_paused = false;
-        } else {
-            capture.metered.engine.pause();
-        }
+        outcome
     }
 
-    /// "Marcar": marker at the current useful time.
+    /// A recording transition is waiting for the engine (buttons are disabled).
+    pub(super) fn control_pending(&self) -> bool {
+        self.hub.snapshot().pending.is_some()
+    }
+
+    pub(super) fn toggle_pause(&mut self) {
+        if !self.capture_started() {
+            return;
+        }
+        let action = if self.hub.snapshot().phase == Phase::Paused {
+            Action::Resume
+        } else {
+            Action::Pause
+        };
+        self.control(action);
+    }
+
+    /// "Marcar": marker at the current useful time (debounced by the coordinator).
     /// The confirmation is shown next to the timer (a notice above would move the
     /// buttons under the pointer).
     pub(super) fn mark_moment(&mut self) {
-        if let Some(capture) = self.capture.as_mut().filter(|c| c.started()) {
-            let secs = capture.metered.engine.mark(None);
-            capture.last_mark = Some((secs, Instant::now()));
+        if self.capture_started() {
+            self.control(Action::Mark);
         }
     }
 
-    /// "Marcador en 00:20" for a few seconds after "Marcar".
+    /// "Marcador en 00:20" for a few seconds after "Marcar" (window or tray).
     pub(super) fn recent_mark(&self) -> Option<f64> {
-        self.capture
-            .as_ref()
-            .and_then(|c| c.last_mark)
+        self.hub
+            .snapshot()
+            .last_mark
             .filter(|(_, at)| at.elapsed() < MARK_CONFIRMATION)
             .map(|(secs, _)| secs)
     }
@@ -719,6 +765,9 @@ impl App {
         let Some(capture) = self.capture.take() else {
             return;
         };
+        if let Some(id) = self.session.take() {
+            self.hub.abandon(id);
+        }
         let dir = capture.session_dir.clone();
         let session_id = capture.details.session_id.clone();
         std::thread::spawn(move || {
@@ -740,23 +789,39 @@ impl App {
         }
     }
 
-    /// "Finalizar": closes the capture and saves the audio first; the text is created
-    /// afterwards in the background. A second press does nothing (the capture is gone).
+    /// "Finalizar": through the hub (the same path as the tray), which freezes the audio
+    /// at the click; then the files are closed and saved, and the text is created
+    /// afterwards in the background. A second press is refused by the coordinator.
     pub(super) fn finish_capture(&mut self, ctx: &egui::Context) {
-        let Some(capture) = self.capture.take() else {
+        let Some(capture) = self.capture.as_ref() else {
             return;
         };
         if !capture.started() {
-            self.capture = Some(capture);
             self.abandon_capture();
             return;
         }
+        self.control(Action::Finish);
+        if let Some(id) = self.hub.take_finalize() {
+            self.finalize_capture(id, ctx);
+        }
+    }
+
+    /// Finish confirmed for `id`: hands the engine to the background job.
+    fn finalize_capture(&mut self, id: SessionId, ctx: &egui::Context) {
+        if self.session != Some(id) {
+            return;
+        }
+        let Some(capture) = self.capture.take() else {
+            return;
+        };
+        self.session = None;
         self.write_error_reported = false;
         self.select_newest_pending = true;
         self.spawn_job(
             JobInput::Finish {
                 engine: capture.metered.engine,
                 details: Box::new(capture.details),
+                session: (self.hub.clone(), id),
             },
             ctx,
         );
@@ -785,9 +850,18 @@ impl App {
         std::thread::spawn(move || {
             let retry = matches!(input, JobInput::Retry(_));
             let saved = match input {
-                JobInput::Finish { engine, details } => {
+                JobInput::Finish {
+                    engine,
+                    details,
+                    session: (hub, id),
+                } => {
                     let output = engine.finish();
-                    processing::save_session(output, &details, &config.db_path)
+                    let saved = processing::save_session(output, &details, &config.db_path);
+                    match &saved {
+                        Ok(_) => hub.saved(id),
+                        Err(e) => hub.save_failed(id, format!("{e}")),
+                    }
+                    saved
                 }
                 JobInput::Recover { dir, folder } => {
                     processing::recover_session(&dir, &folder, &config.db_path)
@@ -896,6 +970,7 @@ impl App {
     pub(super) fn dismiss_job(&mut self) {
         if !self.is_busy_processing() {
             self.job = None;
+            self.hub.acknowledge_failure();
         }
     }
 

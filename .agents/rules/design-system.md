@@ -64,7 +64,7 @@ Tests in `src/ui/theme.rs` must keep passing:
 | Spacing | `SPACE_4`, `SPACE_8`, `SPACE_12`, `SPACE_16`, `SPACE_24`, `SPACE_32` |
 | Shape | `RADIUS` 8, `RADIUS_PILL` 12, `BORDER_WIDTH` 1, `FOCUS_WIDTH` 2 |
 | Targets | `MIN_TARGET` 36 (minimum height of every interactive control), `ROW_HEIGHT` 64 |
-| Layout | `SIDEBAR_DEFAULT/MIN/MAX_WIDTH` 300/240/380, `NARROW_WINDOW_WIDTH` 960, `CONTENT_MAX_WIDTH` 880, `FIELD_MAX_WIDTH` 420, `MENU_WIDTH`, `HELP_TIP_WIDTH` 320, `ONBOARDING_WIDTH` 640, `SPECTRUM_HEIGHT`, `LOGO_SIZE` |
+| Layout | `SIDEBAR_DEFAULT/MIN/MAX_WIDTH` 300/240/380, `NARROW_WINDOW_WIDTH` 960, `CONTENT_MAX_WIDTH` 880, `FIELD_MAX_WIDTH` 420, `MENU_WIDTH`, `HELP_TIP_WIDTH` 320, `ONBOARDING_WIDTH` 640, `DIALOG_WIDTH` 600, `SPECTRUM_HEIGHT`, `LOGO_SIZE` |
 
 - Text helpers: `title`, `section`, `body`, `body_secondary(ui, …)`, `meta(ui, …)`, `icon(glyph)`.
 - NEVER use a font size below **12**, and never write literal sizes in `.size(N)`,
@@ -151,7 +151,8 @@ helper to `components.rs`, using theme constants only, and list it here.
   indicator), `onboarding.rs` (first-run assistant), `shell.rs` (frame, theme sync, dialogs, shortcuts, notices), `library.rs`
   (sidebar, virtualized list, row menus, selection, settings nav), `detail.rs` (header and
   tabs), `transcript.rs` (transcript tab), `player.rs` (bottom audio player), `trash.rs`
-  (Papelera and purge dialog), `recording.rs`, `settings.rs`, `about.rs`, `spectrum.rs`,
+  (Papelera and purge dialog), `window.rs` (window policy while recording: hide or
+  minimize, show requests from the tray or a second launch, close dialog), `recording.rs`, `settings.rs`, `about.rs`, `spectrum.rs`,
   `actions.rs` / `lifecycle.rs` (side effects), `components.rs`, `theme.rs`.
 - Pure logic (search, grouping, selection, virtual rows, dates, theme resolution,
   transcript timestamps and matches, waveform peaks, keyboard shortcuts, environment

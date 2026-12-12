@@ -30,6 +30,8 @@ impl eframe::App for App {
         self.refresh_background_state(ctx);
         self.poll_capture(ctx);
         self.poll_audio_test(ctx);
+        // Show requests (tray, second launch) and closing while recording.
+        self.apply_window_policy(ctx);
 
         // First-run assistant: full window, never while recording.
         if self.onboarding.is_some() && !self.is_recording() {
@@ -51,6 +53,7 @@ impl eframe::App for App {
         }
         self.show_central(ctx, narrow);
         self.show_purge_dialog(ctx);
+        self.show_close_dialog(ctx);
         self.end_frame_previews();
     }
 }

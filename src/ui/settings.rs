@@ -5,6 +5,7 @@ use egui_phosphor::regular as icons;
 
 use crate::appearance::ThemeMode;
 use crate::ollama;
+use crate::tray_model::TrayIconMode;
 
 use super::components::{self, IconTextStyle};
 use super::theme::*;
@@ -655,6 +656,9 @@ impl App {
         });
 
         ui.add_space(SPACE_16);
+        self.tray_settings_card(ui);
+
+        ui.add_space(SPACE_16);
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             components::card_title_help(
@@ -739,6 +743,53 @@ impl App {
     }
 }
 
+impl App {
+    /// "Bandeja del sistema": when the tray icon shows and what closing the window does
+    /// while recording.
+    fn tray_settings_card(&mut self, ui: &mut egui::Ui) {
+        components::card_frame(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            components::card_title_help(
+                ui,
+                icons::TRAY,
+                "Bandeja del sistema",
+                "Un icono junto al reloj del escritorio para pausar, añadir marcadores o \
+                 finalizar sin abrir la ventana. En GNOME necesita la extensión de \
+                 indicadores de aplicaciones (viene activada en Ubuntu).",
+            );
+            if !cfg!(feature = "tray-icon") {
+                ui.label(meta(
+                    ui,
+                    "Esta versión de Scrivano no incluye el icono de la bandeja. Al cerrar la \
+                     ventana mientras grabas, se minimiza.",
+                ));
+                return;
+            }
+            components::field_label(ui, "Mostrar el icono");
+            let options: Vec<(TrayIconMode, &str)> =
+                TrayIconMode::ALL.iter().map(|m| (*m, m.label())).collect();
+            if components::segmented(ui, &mut self.settings.tray_icon_mode, &options) {
+                self.hub.set_tray_mode(self.settings.tray_icon_mode);
+            }
+            ui.add_space(SPACE_12);
+            components::field_label_help(
+                ui,
+                "Al cerrar la ventana mientras grabas",
+                "Cerrar la ventana nunca detiene la grabación. Scrivano te pregunta si quieres \
+                 seguir grabando en segundo plano o finalizar y salir. Solo se oculta si el \
+                 icono de la bandeja se ve; si no, se minimiza para que puedas volver desde la \
+                 barra de tareas.",
+            );
+            let now = if self.hub.snapshot().tray_verified {
+                "Ahora mismo se ocultaría: el icono de la bandeja está visible."
+            } else {
+                "Ahora mismo se minimizaría: no se detecta el icono en la bandeja del sistema."
+            };
+            ui.label(meta(ui, now));
+        });
+    }
+}
+
 /// Title and one-line description of each settings section.
 fn section_copy(section: SettingsSection) -> (&'static str, &'static str) {
     match section {
@@ -758,7 +809,7 @@ fn section_copy(section: SettingsSection) -> (&'static str, &'static str) {
         ),
         SettingsSection::System => (
             "Sistema",
-            "Apariencia, idioma, atajos, carpeta y datos de la aplicación.",
+            "Apariencia, bandeja, idioma, atajos, carpeta y datos de la aplicación.",
         ),
     }
 }

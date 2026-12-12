@@ -95,7 +95,7 @@ impl App {
                 let (heading, subtitle) = if self.capture_started() {
                     (
                         "Grabación en curso",
-                        "Puedes minimizar Scrivano: la grabación continúa.",
+                        "Puedes cerrar o minimizar la ventana: la grabación continúa.",
                     )
                 } else if self.is_recording() {
                     (
@@ -583,8 +583,11 @@ impl App {
     }
 
     /// Pausar/Reanudar, Marcar and Finalizar (right-to-left layouts add them in reverse).
+    /// Every button goes through the hub shared with the tray menu.
     pub(super) fn recording_controls(&mut self, ui: &mut egui::Ui) {
         let paused = self.capture_paused();
+        // A transition sent to the engine and not confirmed yet (from here or the tray).
+        let busy = self.control_pending();
         if ui
             .add(
                 ActionButton::new(ButtonKind::Danger, "Finalizar")
@@ -600,7 +603,7 @@ impl App {
             .add(
                 ActionButton::new(ButtonKind::Secondary, "Marcar")
                     .icon(icons::BOOKMARK_SIMPLE)
-                    .enabled(!paused)
+                    .enabled(!paused && !busy)
                     .tooltip("Añadir un marcador en este momento"),
             )
             .clicked()
@@ -612,7 +615,14 @@ impl App {
         } else {
             (icons::PAUSE, "Pausar")
         };
-        if components::secondary_button(ui, Some(icon), label).clicked() {
+        if ui
+            .add(
+                ActionButton::new(ButtonKind::Secondary, label)
+                    .icon(icon)
+                    .enabled(!busy),
+            )
+            .clicked()
+        {
             self.toggle_pause();
         }
     }

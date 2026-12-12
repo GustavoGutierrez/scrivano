@@ -100,6 +100,62 @@ impl EngineShared {
             note,
         });
     }
+
+    /// Pauses at a common cut. Returns the cut (useful samples), `None` when the clock
+    /// was not running. Safe from any thread (the tray and the UI share it).
+    pub fn pause(&self) -> Option<u64> {
+        let mut cut = None;
+        self.update_clock(|c, now| cut = c.pause(now));
+        if let Some(position) = cut {
+            self.push_event(position, EventKind::Pause, None, None);
+        }
+        cut
+    }
+
+    /// End of the recording: stops the useful clock *without* recording a pause and
+    /// returns the end position. Idempotent: once cut, the frozen position is returned,
+    /// so "Finalizar" can freeze the audio at the click (from the tray, any thread) and
+    /// [`CaptureEngine::finish`] closes the files later at the same cut.
+    pub fn final_cut(&self) -> u64 {
+        let mut cut = None;
+        self.update_clock(|c, now| cut = c.pause(now));
+        cut.unwrap_or_else(|| self.useful_position())
+    }
+
+    /// Resumes a paused clock; `false` when it was not paused.
+    pub fn resume(&self) -> bool {
+        let mut resumed = false;
+        let clock = self.update_clock(|c, now| resumed = c.resume(now));
+        if resumed {
+            self.push_event(clock.position_at(self.now()), EventKind::Resume, None, None);
+        }
+        resumed
+    }
+
+    pub fn is_started(&self) -> bool {
+        self.clock().is_started()
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.clock().is_paused()
+    }
+
+    /// Useful (recorded) seconds so far; frozen while paused.
+    pub fn useful_secs(&self) -> f64 {
+        self.clock().useful_secs(self.now())
+    }
+
+    /// Current useful position in samples (for markers).
+    pub fn useful_position(&self) -> u64 {
+        self.clock().position_at(self.now())
+    }
+
+    /// Records a marker at the current useful position and returns it (seconds).
+    pub fn mark(&self, note: Option<String>) -> f64 {
+        let position = self.useful_position();
+        self.push_event(position, EventKind::Marker, None, note);
+        super::samples_to_secs(position)
+    }
 }
 
 impl Default for EngineShared {
@@ -346,7 +402,7 @@ impl CaptureEngine {
     }
 
     pub fn is_started(&self) -> bool {
-        self.shared.clock().is_started()
+        self.shared.is_started()
     }
 
     /// Opens a failed track again (same source).
@@ -373,49 +429,30 @@ impl CaptureEngine {
 
     /// Pauses at a common cut. Returns the cut (useful samples).
     pub fn pause(&self) -> Option<u64> {
-        let mut cut = None;
-        self.shared.update_clock(|c, now| cut = c.pause(now));
-        if let Some(position) = cut {
-            self.shared
-                .push_event(position, EventKind::Pause, None, None);
-        }
-        cut
+        self.shared.pause()
     }
 
     pub fn resume(&self) -> bool {
-        let mut resumed = false;
-        let clock = self.shared.update_clock(|c, now| resumed = c.resume(now));
-        if resumed {
-            self.shared.push_event(
-                clock.position_at(self.shared.now()),
-                EventKind::Resume,
-                None,
-                None,
-            );
-        }
-        resumed
+        self.shared.resume()
     }
 
     pub fn is_paused(&self) -> bool {
-        self.shared.clock().is_paused()
+        self.shared.is_paused()
     }
 
     /// Useful (recorded) seconds so far; frozen while paused.
     pub fn useful_secs(&self) -> f64 {
-        self.shared.clock().useful_secs(self.shared.now())
+        self.shared.useful_secs()
     }
 
     /// Current useful position in samples (for markers).
     pub fn useful_position(&self) -> u64 {
-        self.shared.clock().position_at(self.shared.now())
+        self.shared.useful_position()
     }
 
     /// Records a marker at the current useful position and returns it (seconds).
     pub fn mark(&self, note: Option<String>) -> f64 {
-        let position = self.useful_position();
-        self.shared
-            .push_event(position, EventKind::Marker, None, note);
-        super::samples_to_secs(position)
+        self.shared.mark(note)
     }
 
     pub fn set_mic_muted(&self, muted: bool) {
@@ -452,21 +489,15 @@ impl CaptureEngine {
     /// Stops at a common end cut, waits for every thread and returns what was written.
     /// Blocks: call it from a background thread.
     pub fn finish(mut self) -> EngineOutput {
-        let end = self.pause();
+        // The end cut records no pause event (the end of a recording is not a pause).
+        let useful_samples = self.shared.final_cut();
         self.shared.stop.store(true, Ordering::SeqCst);
-        let useful_samples = end.unwrap_or_else(|| self.useful_position());
         let mut tracks = Vec::new();
         for runtime in self.tracks.drain(..) {
             let track = runtime.request.track;
             tracks.push((track, join_runtime(runtime)));
         }
-        let mut events = lock(&self.shared.events).clone();
-        // The final pause is the end of the recording, not a pause.
-        if end.is_some() {
-            if let Some(last) = events.iter().rposition(|e| e.kind == EventKind::Pause) {
-                events.remove(last);
-            }
-        }
+        let events = lock(&self.shared.events).clone();
         EngineOutput {
             tracks,
             useful_samples,
@@ -658,6 +689,36 @@ mod tests {
     use crate::capture::clock::admitted_len;
     use crate::capture::manifest::ManifestTrack;
     use crate::capture::CaptureMode;
+
+    #[test]
+    fn final_cut_is_idempotent_and_records_no_pause() {
+        let shared = EngineShared::new();
+        shared.update_clock(|c, now| c.start(now));
+        std::thread::sleep(Duration::from_millis(20));
+        let end = shared.final_cut();
+        assert!(end > 0);
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(shared.final_cut(), end, "frozen after the cut");
+        assert!(shared.is_paused());
+        assert!(lock(&shared.events).is_empty(), "the end is not a pause");
+    }
+
+    #[test]
+    fn shared_pause_resume_and_mark_work_without_the_engine() {
+        let shared = EngineShared::new();
+        assert_eq!(shared.pause(), None, "not started");
+        shared.update_clock(|c, now| c.start(now));
+        assert!(shared.pause().is_some());
+        assert!(shared.resume());
+        assert!(!shared.is_paused());
+        assert!(!shared.resume(), "already running");
+        shared.mark(None);
+        let kinds: Vec<EventKind> = lock(&shared.events).iter().map(|e| e.kind).collect();
+        assert_eq!(
+            kinds,
+            [EventKind::Pause, EventKind::Resume, EventKind::Marker]
+        );
+    }
 
     /// Fake capture thread: produces a 20 ms block of a constant level per track every
     /// 20 ms of real time, positioned like the real one.

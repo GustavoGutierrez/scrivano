@@ -10,7 +10,6 @@ whisper-rs = "0.15"
 whisper-rs-sys = { version = "0.14", optional = true }
 egui = "0.27"
 eframe = "0.27"
-tray-icon = { version = "0.15", optional = true }
 anyhow = "1"
 image = "0.25"
 thiserror = "1"
@@ -24,6 +23,15 @@ hound = "3.5"
 rodio = { version = "0.19", optional = true }
 egui-phosphor = { version = "0.5.0", features = ["regular", "fill"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# Raising a minimized window from another thread (eframe stops `update` while minimized).
+x11rb = "0.13"
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# System tray over D-Bus (StatusNotifierItem through ksni): no GTK main loop needed.
+tray-icon = { version = "0.28", optional = true, default-features = false, features = ["ksni"] }
+# Checking that a tray host really shows the icon (StatusNotifierWatcher over D-Bus).
+zbus = { version = "5", optional = true, default-features = false, features = ["async-io", "blocking-api"] }
 
 [dev-dependencies]
 tempfile = "3"
@@ -31,7 +39,7 @@ tempfile = "3"
 [features]
 default = ["audio-playback"]
 audio-playback = ["dep:rodio"]
-tray-icon = ["dep:tray-icon"]
+tray-icon = ["dep:tray-icon", "dep:zbus"]
 # NVIDIA GPU acceleration for Whisper. Requires the CUDA toolkit at build time
 # and an NVIDIA driver at runtime. Not enabled by default (the snap is CPU-only).
 cuda = ["whisper-rs/cuda", "dep:whisper-rs-sys"]

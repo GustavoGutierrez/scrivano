@@ -12,6 +12,7 @@
 //! - `health`: "Estado y ayuda" (environment checks, permission guide, FAQ)
 //! - `onboarding`: first-run assistant
 //! - `actions` / `capture`: non-rendering behaviour (capture controller, background job)
+//! - `window`: window policy while recording (hide/minimize, show requests, close dialog)
 
 use std::{
     collections::{HashMap, HashSet},
@@ -27,10 +28,13 @@ use whisper_rs::WhisperContext;
 
 use crate::appearance::{detect_desktop_theme, ResolvedTheme};
 use crate::audio_devices::{get_devices, saved_device_index, scan_models, AppSettings};
+use crate::coordinator::SessionId;
 use crate::database::{Database, RecordingEntry, Summary, TranscriptSegment};
 use crate::library_index::{DateGroup, LibraryRow, Selection};
 use crate::ollama;
+use crate::recording_control::{ControlHub, Wake};
 use crate::recording_filter::{sanitize_filter, RecordingFilter};
+use crate::window_bridge::WindowBridge;
 
 #[path = "ui/about.rs"]
 mod about;
@@ -62,6 +66,8 @@ mod theme;
 mod transcript;
 #[path = "ui/trash.rs"]
 mod trash;
+#[path = "ui/window.rs"]
+mod window;
 
 /// Font family name under which the Phosphor *Fill* variant is registered.
 const PHOSPHOR_FILL_FAMILY: &str = "phosphor-fill";
@@ -277,6 +283,16 @@ pub struct App {
     mic_test: Option<onboarding::MicTest>,
     /// Port field of the Ollama settings (text while editing).
     ollama_port_text: String,
+    // ── Recording control (shared with the tray and a second launch) ──────────
+    hub: Arc<ControlHub>,
+    /// Session of `capture` in the hub.
+    session: Option<SessionId>,
+    /// Hidden by the close policy (only while the tray icon is verified visible).
+    window_hidden: bool,
+    /// "La grabación sigue en curso" after closing the window while recording.
+    close_dialog: bool,
+    /// "Finalizar y salir": close as soon as the audio is saved.
+    exit_after_save: bool,
 }
 
 impl App {
@@ -284,8 +300,11 @@ impl App {
         cc: &eframe::CreationContext<'_>,
         ctx: Option<WhisperContext>,
         settings: AppSettings,
+        hub: Arc<ControlHub>,
     ) -> Self {
         install_fonts(&cc.egui_ctx);
+        install_waker(cc, &hub);
+        hub.set_tray_mode(settings.tray_icon_mode);
         ollama::set_endpoint(&settings.ollama_host, settings.ollama_port);
         let logo_source = decode_sidebar_logo();
 
@@ -455,6 +474,11 @@ impl App {
             onboarding,
             mic_test: None,
             ollama_port_text,
+            hub,
+            session: None,
+            window_hidden: false,
+            close_dialog: false,
+            exit_after_save: false,
         }
     }
 
@@ -594,6 +618,37 @@ fn device_pairs(devices: &[crate::audio_devices::AudioDevice]) -> Vec<(String, S
         .iter()
         .map(|d| (d.name.clone(), d.id.clone()))
         .collect()
+}
+
+/// Lets the tray thread and a second launch wake the UI. eframe stops calling `update`
+/// while the window is minimized, so "raise" also asks the X11 window manager to restore
+/// it (see `window_bridge`).
+fn install_waker(cc: &eframe::CreationContext<'_>, hub: &ControlHub) {
+    use raw_window_handle::HasWindowHandle;
+    let bridge = WindowBridge::new(cc.window_handle().ok().map(|h| h.as_raw()));
+    let ctx = cc.egui_ctx.clone();
+    hub.set_waker(Box::new(move |wake| {
+        ctx.request_repaint();
+        if wake != Wake::Raise || !bridge.available() {
+            return;
+        }
+        // Off the caller's thread (tray D-Bus or socket): restoring may retry briefly.
+        let spawned = std::thread::Builder::new()
+            .name("window-raise".into())
+            .spawn(move || match bridge.is_minimized() {
+                Ok(false) => {}
+                Ok(true) => {
+                    eprintln!("[window] restaurando la ventana minimizada");
+                    if let Err(e) = bridge.restore() {
+                        eprintln!("[window] no se pudo traer la ventana al frente: {e}");
+                    }
+                }
+                Err(e) => eprintln!("[window] no se pudo consultar la ventana: {e}"),
+            });
+        if let Err(e) = spawned {
+            eprintln!("[window] no se pudo traer la ventana al frente: {e}");
+        }
+    }));
 }
 
 /// Registers the Phosphor icon fonts (regular in the default families, fill in its own).

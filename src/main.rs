@@ -1,25 +1,11 @@
+use std::sync::Arc;
+
 use scrivano::audio_devices::AppSettings;
+use scrivano::coordinator::Command;
+use scrivano::recording_control::{ControlHub, Origin};
+use scrivano::single_instance::{self, Role};
 use scrivano::transcription::init_whisper;
 use scrivano::ui::{App, LOGO_PNG};
-
-#[cfg(feature = "tray-icon")]
-use tray_icon::{Icon, TrayIconBuilder};
-
-#[cfg(feature = "tray-icon")]
-fn create_tray_icon() -> tray_icon::TrayIcon {
-    use image::{ImageBuffer, Rgba};
-    let mut img = ImageBuffer::<Rgba<u8>, Vec<u8>>::new(16, 16);
-    for pixel in img.pixels_mut() {
-        pixel.0 = [30, 180, 60, 255];
-    }
-    let icon = Icon::from_rgba(img.into_raw(), 16, 16).expect("Failed to create tray icon");
-
-    TrayIconBuilder::new()
-        .with_icon(icon)
-        .with_tooltip("Scrivano")
-        .build()
-        .expect("Failed to build tray icon")
-}
 
 fn main() -> eframe::Result<()> {
     if std::env::args()
@@ -30,8 +16,35 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    // A second launch brings the running window to the front and exits. Problems with
+    // the lock or the socket never prevent opening Scrivano.
+    let instance = match single_instance::acquire(&single_instance::default_dir()) {
+        Ok(Role::Primary(primary)) => Some(primary),
+        Ok(Role::Delivered) => {
+            eprintln!("[main] Scrivano ya está abierto: se muestra su ventana.");
+            return Ok(());
+        }
+        Ok(Role::Unreachable(e)) => {
+            eprintln!("[main] Scrivano ya está abierto pero no responde ({e}).");
+            return Ok(());
+        }
+        Err(e) => {
+            eprintln!("[main] Sin control de instancia única: {e}");
+            None
+        }
+    };
+
     let settings = AppSettings::load();
     let model_path = settings.whisper_model.clone();
+    let hub = Arc::new(ControlHub::new(settings.tray_icon_mode));
+    if let Some(primary) = instance {
+        let hub = hub.clone();
+        if let Err(e) = primary.serve(move |_show| {
+            hub.dispatch(Command::Show, Origin::Instance);
+        }) {
+            eprintln!("[main] Sin control de instancia única: {e}");
+        }
+    }
 
     eprintln!("[main] Cargando modelo: {}", model_path);
     // Without a model the app still opens: it can record, and "Estado y ayuda" explains
@@ -44,11 +57,12 @@ fn main() -> eframe::Result<()> {
         }
     };
 
-    #[cfg(feature = "tray-icon")]
-    let _tray = create_tray_icon();
-
-    #[cfg(not(feature = "tray-icon"))]
-    eprintln!("[main] Tray icon deshabilitado (compila sin feature 'tray-icon')");
+    // The tray runs on its own thread and only talks to the hub; without it, recording
+    // works the same (the window minimizes instead of hiding).
+    #[cfg(all(target_os = "linux", feature = "tray-icon"))]
+    let tray = scrivano::tray::spawn(hub.clone());
+    #[cfg(not(all(target_os = "linux", feature = "tray-icon")))]
+    eprintln!("[main] Bandeja del sistema deshabilitada (compila con la feature 'tray-icon')");
 
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("Scrivano")
@@ -68,9 +82,12 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    eframe::run_native(
+    let result = eframe::run_native(
         "Scrivano",
         options,
-        Box::new(move |cc| Box::new(App::new(cc, ctx, settings))),
-    )
+        Box::new(move |cc| Box::new(App::new(cc, ctx, settings, hub))),
+    );
+    #[cfg(all(target_os = "linux", feature = "tray-icon"))]
+    drop(tray);
+    result
 }

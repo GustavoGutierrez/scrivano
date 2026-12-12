@@ -184,6 +184,8 @@ pub const MENU_WIDTH: f32 = 220.0;
 pub const HELP_TIP_WIDTH: f32 = 320.0;
 /// Width of the first-run assistant card.
 pub const ONBOARDING_WIDTH: f32 = 640.0;
+/// Content width of dialogs with three actions (e.g. closing while recording).
+pub const DIALOG_WIDTH: f32 = 600.0;
 /// Height of multi-line prompt editors.
 pub const PROMPT_EDITOR_HEIGHT: f32 = 96.0;
 /// Width of the playback volume slider.
