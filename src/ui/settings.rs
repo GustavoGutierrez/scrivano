@@ -1,409 +1,244 @@
-use eframe::egui::{self, Color32, FontId, RichText, Stroke};
+//! Settings sections (central panel). Navigation lives in the left panel (`library.rs`).
+
+use eframe::egui::{self, RichText};
 use egui_phosphor::regular as icons;
 
+use crate::appearance::ThemeMode;
 use crate::ollama;
 
 use super::components;
 use super::theme::*;
-use super::{settings_field_width, truncate_ui_text, App, SettingsSection};
+use super::{truncate_ui_text, App, SettingsSection};
 
 impl App {
-    pub(super) fn render_sidebar(&mut self, ui: &mut egui::Ui) {
-        ui.set_width(SETTINGS_SIDEBAR_WIDTH);
+    pub(super) fn show_settings_central(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical()
+            .id_source("settings_content_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_max_width(CONTENT_MAX_WIDTH.min(ui.available_width()));
+                let (heading, subtitle) = section_copy(self.settings_section);
+                components::screen_header(ui, heading, Some(subtitle));
 
-        ui.add_space(SPACING_ELEMENT);
-        ui.label(h3("Configuración").strong());
-        ui.add_space(SPACING_ELEMENT);
+                match self.settings_section {
+                    SettingsSection::Audio => self.render_audio_section(ui),
+                    SettingsSection::Transcription => self.render_transcription_section(ui),
+                    SettingsSection::Ollama => self.render_ollama_section(ui),
+                    SettingsSection::Summaries => self.render_summary_section(ui),
+                    SettingsSection::Prompts => self.render_prompts_section(ui),
+                    SettingsSection::System => self.render_system_section(ui),
+                }
 
-        let sections = [
-            (SettingsSection::Audio, "Audio", super::ICON_MIC),
-            (
-                SettingsSection::Transcription,
-                "Transcripción",
-                super::ICON_TRANSCRIPT,
-            ),
-            (SettingsSection::Ollama, "IA (Ollama)", super::ICON_MAGIC),
-            (SettingsSection::Summaries, "Resúmenes", super::ICON_MAGIC),
-            (SettingsSection::Prompts, "Prompts", super::ICON_FILE),
-            (SettingsSection::System, "Sistema", super::ICON_SETTINGS),
-        ];
-
-        for (section, label, icon) in sections {
-            let is_selected = self.settings_section == section;
-            let (bg, fg) = if is_selected {
-                (BG_STARDUST, ACCENT_CYAN)
-            } else {
-                (Color32::TRANSPARENT, TEXT_MOON)
-            };
-
-            let btn = egui::Button::new(
-                RichText::new(format!("{} {}", icon, label))
-                    .size(FONT_CAPTION)
-                    .color(fg),
-            )
-            .fill(bg)
-            .stroke(if is_selected {
-                Stroke::new(1.0, ACCENT_CYAN)
-            } else {
-                Stroke::new(0.0, Color32::TRANSPARENT)
-            })
-            .rounding(ROUNDING_SMALL)
-            .min_size(egui::vec2(140.0, 36.0));
-
-            if ui.add(btn).clicked() {
-                self.settings_section = section;
-            }
-            ui.add_space(SPACING_MICRO);
-        }
-    }
-
-    pub(super) fn show_settings_tab(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(SPACING_TIGHT);
-
-        egui::SidePanel::left("settings_sidebar")
-            .resizable(false)
-            .exact_width(SETTINGS_SIDEBAR_WIDTH)
-            .frame(egui::Frame::none())
-            .show_inside(ui, |ui| {
-                self.render_sidebar(ui);
-            });
-
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none())
-            .show_inside(ui, |ui| {
-                ui.set_min_height(ui.available_height().max(640.0));
-
-                egui::ScrollArea::vertical()
-                    .id_source("settings_content_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let available = ui.available_width();
-                        let content_width = SETTINGS_CONTENT_MAX_WIDTH.min(available);
-                        let side_padding = ((available - content_width) * 0.5).max(0.0);
-
-                        ui.add_space(SPACING_MICRO + 2.0);
-                        ui.horizontal(|ui| {
-                            ui.add_space(side_padding);
-                            ui.vertical(|ui| {
-                                ui.set_width(content_width);
-
-                                match self.settings_section {
-                                    SettingsSection::Audio => self.render_audio_section(ui),
-                                    SettingsSection::Transcription => {
-                                        self.render_transcription_section(ui)
-                                    }
-                                    SettingsSection::Ollama => self.render_ollama_section(ui),
-                                    SettingsSection::Summaries => self.render_summary_section(ui),
-                                    SettingsSection::Prompts => self.render_prompts_section(ui),
-                                    SettingsSection::System => self.render_system_section(ui),
-                                }
-
-                                ui.add_space(SPACING_CARD_PAD);
-
-                                components::card_frame(ui).show(ui, |ui| {
-                                    ui.vertical_centered(|ui| {
-                                        let save_btn = components::accent_button(
-                                            "Guardar configuración",
-                                            ACCENT_CYAN,
-                                            ACCENT_CYAN_HOVER,
-                                            egui::vec2(250.0, 42.0),
-                                        );
-
-                                        if ui.add(save_btn).clicked() {
-                                            self.settings.input_device_id = self
-                                                .input_devices
-                                                .get(self.selected_input_index)
-                                                .map(|(_, id)| id.clone());
-                                            self.settings.output_device_id = self
-                                                .output_devices
-                                                .get(self.selected_output_index)
-                                                .map(|(_, id)| id.clone());
-
-                                            if let Some((_, path)) =
-                                                self.available_models.get(self.selected_model_index)
-                                            {
-                                                self.settings.whisper_model = path.clone();
-                                            }
-
-                                            self.settings.ollama_enabled = self.ollama_enabled;
-                                            self.settings.ollama_model = self
-                                                .ollama_models
-                                                .get(self.ollama_selected_index)
-                                                .cloned()
-                                                .unwrap_or_default();
-
-                                            self.model_changed = false;
-
-                                            if let Err(e) = self.settings.save() {
-                                                self.config_save_notification =
-                                                    Some((format!("Error: {}", e), true));
-                                            } else {
-                                                self.config_save_notification = Some((
-                                                    "Configuración guardada".to_string(),
-                                                    false,
-                                                ));
-                                            }
-                                        }
-
-                                        if let Some((msg, is_error)) =
-                                            &self.config_save_notification
-                                        {
-                                            ui.add_space(SPACING_TIGHT);
-                                            ui.label(RichText::new(msg).size(FONT_BODY).color(
-                                                if *is_error {
-                                                    ACCENT_CRIMSON
-                                                } else {
-                                                    ACCENT_EMERALD
-                                                },
-                                            ));
-                                        }
-                                    });
-                                });
-
-                                ui.add_space(SPACING_ELEMENT + SPACING_MICRO);
-                            });
-                        });
-                    });
+                ui.add_space(SPACE_24);
+                ui.separator();
+                ui.add_space(SPACE_12);
+                self.save_footer(ui);
+                ui.add_space(SPACE_24);
             });
     }
 
-    pub(super) fn render_audio_section(&mut self, ui: &mut egui::Ui) {
-        components::card_frame(ui).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(h3(format!("{} Audio", super::ICON_MIC)).strong());
-                ui.add_space(SPACING_TIGHT);
-                if self.input_devices.is_empty() {
-                    components::status_badge(ui, "Sin dispositivos", ACCENT_AMBER);
+    fn save_footer(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if let Some((msg, is_error)) = &self.config_save_notification {
+                let p = palette(ui);
+                let (glyph, color) = if *is_error {
+                    (icons::WARNING_CIRCLE, p.destructive)
                 } else {
-                    components::status_badge(ui, "Capturando correctamente", ACCENT_EMERALD);
+                    (icons::CHECK_CIRCLE, p.action)
+                };
+                ui.label(icon(glyph).color(color));
+                ui.label(body(msg.clone()).color(color));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if components::primary_button(ui, Some(icons::CHECK), "Guardar cambios").clicked() {
+                    self.save_settings();
                 }
             });
+        });
+    }
 
-            ui.add_space(SPACING_MICRO + 2.0);
-            ui.label(caption(
-                "Selecciona la fuente principal para grabar y el fallback de sistema.",
-            ));
+    fn save_settings(&mut self) {
+        self.settings.input_device_id = self
+            .input_devices
+            .get(self.selected_input_index)
+            .map(|(_, id)| id.clone());
+        self.settings.output_device_id = self
+            .output_devices
+            .get(self.selected_output_index)
+            .map(|(_, id)| id.clone());
+        if let Some((_, path)) = self.available_models.get(self.selected_model_index) {
+            self.settings.whisper_model = path.clone();
+        }
+        self.settings.ollama_enabled = self.ollama_enabled;
+        self.settings.ollama_model = self
+            .ollama_models
+            .get(self.ollama_selected_index)
+            .cloned()
+            .unwrap_or_default();
+        self.model_changed = false;
 
-            ui.add_space(SPACING_ELEMENT + SPACING_MICRO / 2.0);
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new(format!(
-                            "{} Actualizar dispositivos",
-                            icons::ARROW_CLOCKWISE
-                        ))
-                        .size(FONT_CAPTION),
+        self.config_save_notification = Some(match self.settings.save() {
+            Ok(()) => ("Cambios guardados".to_string(), false),
+            Err(e) => (format!("No se pudieron guardar los cambios: {}", e), true),
+        });
+    }
+
+    fn render_audio_section(&mut self, ui: &mut egui::Ui) {
+        components::card_frame(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                components::card_title(ui, icons::MICROPHONE, "Dispositivos");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    if components::secondary_button(
+                        ui,
+                        Some(icons::ARROW_CLOCKWISE),
+                        "Actualizar dispositivos",
                     )
-                    .fill(BG_NEBULA)
-                    .stroke(Stroke::new(1.0, BG_ECLIPSE))
-                    .rounding(ROUNDING_SMALL),
-                )
-                .clicked()
-            {
-                self.refresh_audio_devices();
-            }
-
-            ui.add_space(SPACING_ELEMENT + SPACING_MICRO / 2.0);
-            ui.separator();
-            ui.add_space(SPACING_ELEMENT + SPACING_MICRO / 2.0);
-
-            ui.label(caption("Micrófono"));
-            ui.add_space(SPACING_MICRO + 1.0);
+                    .clicked()
+                    {
+                        self.refresh_audio_devices();
+                    }
+                });
+            });
+            let p = palette(ui);
             if self.input_devices.is_empty() {
-                ui.label(body("No se encontraron").color(TEXT_MOON));
+                components::status_badge(ui, "No se encontró ningún micrófono", p.warning);
             } else {
-                let current_input = self
-                    .input_devices
-                    .get(self.selected_input_index)
-                    .map(|(n, _)| truncate_ui_text(n, 48))
-                    .unwrap_or_else(|| "—".to_string());
-                let field_width = settings_field_width(ui);
-                let combo_resp = egui::ComboBox::from_id_source("input_device_settings")
-                    .selected_text(RichText::new(current_input).size(FONT_BODY))
-                    .width(field_width)
-                    .show_ui(ui, |ui| {
-                        for (i, (name, _)) in self.input_devices.iter().enumerate() {
-                            let selected = i == self.selected_input_index;
-                            let response = ui.selectable_label(
-                                selected,
-                                RichText::new(truncate_ui_text(name, 70)).size(FONT_BODY),
-                            );
-                            let response = response.on_hover_text(name);
-                            if response.clicked() {
-                                self.selected_input_index = i;
-                            }
-                        }
-                    });
-                combo_resp
-                    .response
-                    .on_hover_text("Dispositivo de captura principal");
+                components::status_badge(ui, "Dispositivos encontrados", p.action);
             }
+            ui.add_space(SPACE_16);
 
-            ui.add_space(SPACING_ELEMENT);
-            ui.label(caption("Salida de audio"));
-            ui.add_space(SPACING_MICRO + 1.0);
-            if self.output_devices.is_empty() {
-                ui.label(body("No se encontraron").color(TEXT_MOON));
-            } else {
-                let current_output = self
-                    .output_devices
-                    .get(self.selected_output_index)
-                    .map(|(n, _)| truncate_ui_text(n, 48))
-                    .unwrap_or_else(|| "—".to_string());
-                let field_width = settings_field_width(ui);
-                egui::ComboBox::from_id_source("output_device_settings")
-                    .selected_text(RichText::new(current_output).size(FONT_BODY))
-                    .width(field_width)
-                    .show_ui(ui, |ui| {
-                        for (i, (name, _)) in self.output_devices.iter().enumerate() {
-                            let selected = i == self.selected_output_index;
-                            let response = ui.selectable_label(
-                                selected,
-                                RichText::new(truncate_ui_text(name, 70)).size(FONT_BODY),
-                            );
-                            let response = response.on_hover_text(name);
-                            if response.clicked() {
-                                self.selected_output_index = i;
-                            }
-                        }
-                    });
-            }
+            components::field_label(ui, "Micrófono");
+            device_combo(
+                ui,
+                "input_device_settings",
+                &self.input_devices,
+                &mut self.selected_input_index,
+            );
+            ui.add_space(SPACE_16);
 
-            ui.add_space(SPACING_ELEMENT - SPACING_MICRO / 2.0);
-            ui.label(caption(
-                "Se prioriza el micrófono seleccionado; si falla, se usa la salida de sistema.",
-            ));
+            components::field_label(ui, "Salida del sistema (respaldo)");
+            device_combo(
+                ui,
+                "output_device_settings",
+                &self.output_devices,
+                &mut self.selected_output_index,
+            );
+            ui.add_space(SPACE_12);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(icon(icons::INFO).color(palette(ui).info));
+                ui.label(meta(
+                    ui,
+                    "Se graba el micrófono elegido. Si no hay micrófono, se graba lo que suena en esta salida.",
+                ));
+            });
         });
     }
 
-    pub(super) fn render_transcription_section(&mut self, ui: &mut egui::Ui) {
+    fn render_transcription_section(&mut self, ui: &mut egui::Ui) {
         components::card_frame(ui).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(h3(format!("{} Transcripción", super::ICON_TRANSCRIPT)).strong());
-                ui.add_space(SPACING_TIGHT);
-                components::status_badge(ui, "Activo", ACCENT_EMERALD);
-            });
-
-            ui.add_space(SPACING_ELEMENT);
-            ui.label(caption("Modelo Whisper"));
-            ui.add_space(SPACING_MICRO + 1.0);
-
+            ui.set_width(ui.available_width());
+            components::card_title(ui, icons::WAVEFORM, "Modelo Whisper");
             if self.available_models.is_empty() {
-                ui.label(body("No se encontraron modelos en models/").color(ACCENT_CRIMSON));
-            } else {
-                let current_name = self
-                    .available_models
-                    .get(self.selected_model_index)
-                    .map(|(n, _)| truncate_ui_text(n, 48))
-                    .unwrap_or_else(|| "—".to_string());
-                let field_width = settings_field_width(ui);
-                egui::ComboBox::from_id_source("whisper_model_settings")
-                    .selected_text(RichText::new(current_name).size(FONT_BODY))
-                    .width(field_width)
-                    .show_ui(ui, |ui| {
-                        for (i, (name, _)) in self.available_models.iter().enumerate() {
-                            let selected = i == self.selected_model_index;
-                            let response = ui.selectable_label(
-                                selected,
-                                RichText::new(truncate_ui_text(name, 70)).size(FONT_BODY),
-                            );
-                            let response = response.on_hover_text(name);
-                            if response.clicked() && i != self.selected_model_index {
-                                self.selected_model_index = i;
-                                self.model_changed = true;
-                            }
-                        }
-                    });
+                let p = palette(ui);
+                components::status_badge(ui, "No se encontraron modelos", p.destructive);
+                ui.label(meta(
+                    ui,
+                    "Copia un modelo ggml-*.bin en la carpeta models/.",
+                ));
+                return;
             }
-
+            let current = self
+                .available_models
+                .get(self.selected_model_index)
+                .map(|(n, _)| truncate_ui_text(n, 48))
+                .unwrap_or_else(|| "—".to_string());
+            let width = components::field_width(ui);
+            let mut chosen = None;
+            components::combo_box(ui, "whisper_model_settings", body(current), width, |ui| {
+                for (i, (name, _)) in self.available_models.iter().enumerate() {
+                    let selected = i == self.selected_model_index;
+                    if components::combo_option(ui, selected, body(truncate_ui_text(name, 70)))
+                        .on_hover_text(name)
+                        .clicked()
+                    {
+                        chosen = Some(i);
+                    }
+                }
+            });
+            if let Some(i) = chosen {
+                if i != self.selected_model_index {
+                    self.selected_model_index = i;
+                    self.model_changed = true;
+                }
+            }
+            if let Some((_, path)) = self.available_models.get(self.selected_model_index) {
+                ui.label(meta(ui, path.clone()));
+            }
             if self.model_changed {
-                ui.add_space(SPACING_TIGHT);
-                ui.label(
-                    caption("⚠ El modelo nuevo se aplica al reiniciar la aplicación.")
-                        .color(ACCENT_AMBER),
-                );
+                ui.add_space(SPACE_8);
+                ui.horizontal(|ui| {
+                    ui.label(icon(icons::WARNING).color(palette(ui).warning));
+                    ui.label(body("El modelo nuevo se usará al reiniciar Scrivano."));
+                });
             }
-
-            ui.add_space(SPACING_ELEMENT);
-            ui.label(caption("Calidad: Alta · Latencia: Media"));
         });
     }
 
-    pub(super) fn render_ollama_section(&mut self, ui: &mut egui::Ui) {
+    fn render_ollama_section(&mut self, ui: &mut egui::Ui) {
         components::card_frame(ui).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(h3(format!("{} IA (Ollama)", super::ICON_MAGIC)).strong());
-                ui.add_space(SPACING_ELEMENT);
-                let toggle_text = if self.ollama_enabled {
-                    caption("Activado").color(ACCENT_EMERALD)
-                } else {
-                    caption("Desactivado")
-                };
-                ui.checkbox(&mut self.ollama_enabled, toggle_text);
-            });
-
-            ui.add_space(SPACING_TIGHT);
+            ui.set_width(ui.available_width());
+            components::card_title(ui, icons::SPARKLE, "IA local");
+            let p = palette(ui);
             if !self.ollama_available {
-                components::status_badge(ui, "No disponible", ACCENT_AMBER);
-                ui.add_space(SPACING_MICRO + 2.0);
-                ui.label(caption(
-                    "Instala Ollama y ejecuta el servicio local para habilitar IA.",
+                components::status_badge(ui, "Ollama no está disponible", p.warning);
+                ui.add_space(SPACE_8);
+                ui.label(body_secondary(
+                    ui,
+                    "Instala Ollama y ponlo en marcha para mejorar el texto y crear resúmenes.",
                 ));
                 return;
             }
-
-            components::status_badge(ui, "Disponible", ACCENT_EMERALD);
-
+            components::status_badge(ui, "Ollama disponible", p.action);
+            ui.add_space(SPACE_12);
+            components::checkbox(
+                ui,
+                &mut self.ollama_enabled,
+                body("Mejorar el texto automáticamente al terminar de grabar"),
+            );
             if !self.ollama_enabled {
-                ui.add_space(SPACING_TIGHT);
-                ui.label(caption(
-                    "Activa la opción para seleccionar modelo y mejoras automáticas.",
-                ));
                 return;
             }
 
-            ui.add_space(SPACING_ELEMENT);
-            ui.label(caption("Modelo"));
-            ui.add_space(SPACING_MICRO + 1.0);
-
+            ui.add_space(SPACE_16);
+            components::field_label(ui, "Modelo");
             if self.ollama_models.is_empty() {
-                ui.label(body("No hay modelos instalados").color(ACCENT_CRIMSON));
+                ui.label(body("No hay modelos instalados.").color(p.destructive));
             } else {
-                let current_name = self
+                let current = self
                     .ollama_models
                     .get(self.ollama_selected_index)
                     .map(|name| truncate_ui_text(name, 48))
                     .unwrap_or_else(|| "—".to_string());
-                let field_width = settings_field_width(ui);
-                egui::ComboBox::from_id_source("ollama_model_settings")
-                    .selected_text(RichText::new(current_name).size(FONT_BODY))
-                    .width(field_width)
-                    .show_ui(ui, |ui| {
-                        for (i, name) in self.ollama_models.iter().enumerate() {
-                            let selected = i == self.ollama_selected_index;
-                            let response = ui.selectable_label(
-                                selected,
-                                RichText::new(truncate_ui_text(name, 70)).size(FONT_BODY),
-                            );
-                            let response = response.on_hover_text(name);
-                            if response.clicked() {
-                                self.ollama_selected_index = i;
-                            }
+                let width = components::field_width(ui);
+                let mut chosen = None;
+                components::combo_box(ui, "ollama_model_settings", body(current), width, |ui| {
+                    for (i, name) in self.ollama_models.iter().enumerate() {
+                        let selected = i == self.ollama_selected_index;
+                        if components::combo_option(ui, selected, body(truncate_ui_text(name, 70)))
+                            .on_hover_text(name)
+                            .clicked()
+                        {
+                            chosen = Some(i);
                         }
-                    });
+                    }
+                });
+                if let Some(i) = chosen {
+                    self.ollama_selected_index = i;
+                }
             }
-
-            ui.add_space(SPACING_TIGHT + SPACING_MICRO);
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new(format!("{} Actualizar modelos", icons::ARROW_CLOCKWISE))
-                            .size(FONT_CAPTION),
-                    )
-                    .fill(BG_NEBULA)
-                    .stroke(Stroke::new(1.0, BG_ECLIPSE))
-                    .rounding(ROUNDING_SMALL),
-                )
+            ui.add_space(SPACE_8);
+            if components::secondary_button(ui, Some(icons::ARROW_CLOCKWISE), "Actualizar modelos")
                 .clicked()
             {
                 self.ollama_models = ollama::list_models();
@@ -411,227 +246,288 @@ impl App {
                     .ollama_selected_index
                     .min(self.ollama_models.len().saturating_sub(1));
             }
-
-            ui.add_space(SPACING_ELEMENT);
-            ui.separator();
-            ui.add_space(SPACING_TIGHT + SPACING_MICRO);
-
-            ui.label(caption("Funciones activas"));
-            ui.add_space(SPACING_MICRO + 1.0);
-            ui.label(caption(format!(
-                "{} Corrección ortográfica",
-                super::ICON_CHECK
-            )));
-            ui.label(caption(format!("{} Mejora semántica", super::ICON_CHECK)));
-            ui.label(caption(format!("{} Limpieza de ruido", super::ICON_CHECK)));
-
-            ui.add_space(SPACING_TIGHT);
-            ui.label(caption("Uso estimado: Bajo").color(TEXT_DUST));
         });
     }
 
-    pub(super) fn render_summary_section(&mut self, ui: &mut egui::Ui) {
+    fn render_summary_section(&mut self, ui: &mut egui::Ui) {
         components::card_frame(ui).show(ui, |ui| {
-            ui.label(h3(format!("{} Resúmenes", super::ICON_MAGIC)).strong());
-            ui.add_space(SPACING_ELEMENT);
-
+            ui.set_width(ui.available_width());
+            components::card_title(ui, icons::STACK, "Resúmenes");
             if !(self.ollama_available && self.ollama_enabled) {
-                ui.label(caption(
-                    "Activa Ollama para configurar los resúmenes automáticos.",
+                ui.label(body_secondary(
+                    ui,
+                    "Activa la IA local en «IA (Ollama)» para configurar los resúmenes.",
                 ));
                 return;
             }
 
-            ui.label(caption("Modelo para resúmenes"));
-            ui.add_space(SPACING_MICRO + 1.0);
+            components::field_label(ui, "Modelo para resúmenes");
             if !self.ollama_models.is_empty() {
-                let current_summary_model = &self.settings.summary_model;
-                let summary_idx = self
-                    .ollama_models
-                    .iter()
-                    .position(|m| m == current_summary_model)
-                    .unwrap_or(0);
-                let field_width = settings_field_width(ui);
-                egui::ComboBox::from_id_source("summary_model_settings")
-                    .selected_text(
-                        RichText::new(truncate_ui_text(current_summary_model, 48)).size(FONT_BODY),
-                    )
-                    .width(field_width)
-                    .show_ui(ui, |ui| {
-                        for (i, name) in self.ollama_models.iter().enumerate() {
-                            let selected = i == summary_idx;
-                            let response = ui.selectable_label(
-                                selected,
-                                RichText::new(truncate_ui_text(name, 70)).size(FONT_BODY),
-                            );
-                            let response = response.on_hover_text(name);
-                            if response.clicked() {
-                                self.settings.summary_model = name.clone();
+                let current = self.settings.summary_model.clone();
+                let width = components::field_width(ui);
+                let mut chosen = None;
+                components::combo_box(
+                    ui,
+                    "summary_model_settings",
+                    body(truncate_ui_text(&current, 48)),
+                    width,
+                    |ui| {
+                        for name in &self.ollama_models {
+                            if components::combo_option(
+                                ui,
+                                *name == current,
+                                body(truncate_ui_text(name, 70)),
+                            )
+                            .on_hover_text(name)
+                            .clicked()
+                            {
+                                chosen = Some(name.clone());
                             }
                         }
-                    });
+                    },
+                );
+                if let Some(name) = chosen {
+                    self.settings.summary_model = name;
+                }
             }
 
-            ui.add_space(SPACING_ELEMENT);
-            ui.label(caption("Modo streaming"));
-            ui.add_space(SPACING_MICRO + 1.0);
-            egui::ComboBox::from_id_source("stream_mode_settings")
-                .selected_text(RichText::new(&self.settings.summary_stream_mode).size(FONT_BODY))
-                .width(settings_field_width(ui))
-                .show_ui(ui, |ui| {
+            ui.add_space(SPACE_16);
+            components::field_label(ui, "Modo de generación");
+            let width = components::field_width(ui);
+            let current_mode = self.settings.summary_stream_mode.clone();
+            let mut chosen_mode = None;
+            components::combo_box(
+                ui,
+                "stream_mode_settings",
+                body(&current_mode),
+                width,
+                |ui| {
                     for mode in ["auto", "stream", "non_stream"] {
-                        let selected = self.settings.summary_stream_mode == mode;
-                        if ui
-                            .selectable_label(selected, RichText::new(mode).size(FONT_BODY))
-                            .clicked()
+                        if components::combo_option(ui, current_mode == mode, body(mode)).clicked()
                         {
-                            self.settings.summary_stream_mode = mode.to_string();
+                            chosen_mode = Some(mode.to_string());
                         }
                     }
-                });
+                },
+            );
+            if let Some(mode) = chosen_mode {
+                self.settings.summary_stream_mode = mode;
+            }
 
-            ui.add_space(SPACING_ELEMENT);
-            ui.label(caption("Política de thinking"));
-            ui.add_space(SPACING_MICRO + 1.0);
-            egui::ComboBox::from_id_source("thinking_policy_settings")
-                .selected_text(
-                    RichText::new(match self.settings.summary_thinking_policy.as_str() {
-                        "hide_thinking" => "Ocultar siempre",
-                        "store_but_hide" => "Guardar pero ocultar",
-                        "show_for_debug" => "Mostrar (debug)",
-                        _ => &self.settings.summary_thinking_policy,
-                    })
-                    .size(FONT_BODY),
-                )
-                .width(settings_field_width(ui))
-                .show_ui(ui, |ui| {
+            ui.add_space(SPACE_16);
+            components::field_label(ui, "Razonamiento del modelo");
+            let policy_label = |policy: &str| match policy {
+                "hide_thinking" => "Ocultar siempre".to_string(),
+                "store_but_hide" => "Guardar pero ocultar".to_string(),
+                "show_for_debug" => "Mostrar (diagnóstico)".to_string(),
+                other => other.to_string(),
+            };
+            let current_policy = self.settings.summary_thinking_policy.clone();
+            let mut chosen_policy = None;
+            components::combo_box(
+                ui,
+                "thinking_policy_settings",
+                body(policy_label(&current_policy)),
+                width,
+                |ui| {
                     for policy in ["hide_thinking", "store_but_hide", "show_for_debug"] {
-                        let selected = self.settings.summary_thinking_policy == policy;
-                        let label = match policy {
-                            "hide_thinking" => "Ocultar siempre",
-                            "store_but_hide" => "Guardar pero ocultar",
-                            "show_for_debug" => "Mostrar (debug)",
-                            _ => policy,
-                        };
-                        if ui
-                            .selectable_label(selected, RichText::new(label).size(FONT_BODY))
-                            .clicked()
+                        if components::combo_option(
+                            ui,
+                            current_policy == policy,
+                            body(policy_label(policy)),
+                        )
+                        .clicked()
                         {
-                            self.settings.summary_thinking_policy = policy.to_string();
+                            chosen_policy = Some(policy.to_string());
                         }
                     }
-                });
+                },
+            );
+            if let Some(policy) = chosen_policy {
+                self.settings.summary_thinking_policy = policy;
+            }
         });
     }
 
-    pub(super) fn render_prompts_section(&mut self, ui: &mut egui::Ui) {
+    fn render_prompts_section(&mut self, ui: &mut egui::Ui) {
         components::card_frame(ui).show(ui, |ui| {
-            ui.label(h3(format!("{} Prompts personalizados", super::ICON_FILE)).strong());
-            ui.add_space(SPACING_MICRO + 2.0);
-            ui.label(caption(
-                "Edita cada plantilla según el tipo de resumen que quieras generar.",
+            ui.set_width(ui.available_width());
+            components::card_title(ui, icons::TERMINAL_WINDOW, "Instrucciones por tipo de resumen");
+            ui.label(meta(
+                ui,
+                "Se añaden a las instrucciones de Scrivano. Déjalas vacías para usar las de siempre.",
             ));
-            ui.add_space(SPACING_ELEMENT);
-
-            egui::CollapsingHeader::new(body("Ejecutivo"))
-                .default_open(false)
-                .show(ui, |ui| {
-                    ui.add_space(SPACING_MICRO + 2.0);
+            ui.add_space(SPACE_12);
+            let settings = &mut self.settings;
+            for (id, label, hint, value) in [
+                (
+                    "prompt_executive",
+                    "Ejecutivo",
+                    "Ej: Enfócate en puntos clave, contexto y decisiones finales.",
+                    &mut settings.custom_prompt_executive,
+                ),
+                (
+                    "prompt_tasks",
+                    "Tareas",
+                    "Ej: Lista tareas con responsable, fecha y prioridad.",
+                    &mut settings.custom_prompt_tasks,
+                ),
+                (
+                    "prompt_decisions",
+                    "Decisiones",
+                    "Ej: Extrae acuerdos, alcance y fecha de ejecución.",
+                    &mut settings.custom_prompt_decisions,
+                ),
+            ] {
+                components::collapsible(ui, id, body(label).strong(), false, |ui| {
                     ui.add_sized(
-                        egui::vec2(ui.available_width(), 84.0),
-                        egui::TextEdit::multiline(&mut self.settings.custom_prompt_executive)
-                            .font(FontId::proportional(FONT_CAPTION))
-                            .hint_text(
-                                "Ej: Enfócate en puntos clave, contexto y decisiones finales.",
-                            ),
+                        egui::vec2(ui.available_width(), PROMPT_EDITOR_HEIGHT),
+                        egui::TextEdit::multiline(value)
+                            .font(editor_font())
+                            .hint_text(hint),
                     );
                 });
-
-            ui.add_space(SPACING_TIGHT);
-            egui::CollapsingHeader::new(body("Tareas"))
-                .default_open(false)
-                .show(ui, |ui| {
-                    ui.add_space(SPACING_MICRO + 2.0);
-                    ui.add_sized(
-                        egui::vec2(ui.available_width(), 84.0),
-                        egui::TextEdit::multiline(&mut self.settings.custom_prompt_tasks)
-                            .font(FontId::proportional(FONT_CAPTION))
-                            .hint_text("Ej: Lista tareas con responsable, fecha y prioridad."),
-                    );
-                });
-
-            ui.add_space(SPACING_TIGHT);
-            egui::CollapsingHeader::new(body("Decisiones"))
-                .default_open(false)
-                .show(ui, |ui| {
-                    ui.add_space(SPACING_MICRO + 2.0);
-                    ui.add_sized(
-                        egui::vec2(ui.available_width(), 84.0),
-                        egui::TextEdit::multiline(&mut self.settings.custom_prompt_decisions)
-                            .font(FontId::proportional(FONT_CAPTION))
-                            .hint_text("Ej: Extrae acuerdos, alcance y fecha de ejecución."),
-                    );
-                });
+                ui.add_space(SPACE_4);
+            }
         });
     }
 
-    pub(super) fn render_system_section(&mut self, ui: &mut egui::Ui) {
+    fn render_system_section(&mut self, ui: &mut egui::Ui) {
         components::card_frame(ui).show(ui, |ui| {
-            ui.label(h3(format!("{} Sistema", super::ICON_SETTINGS)).strong());
+            ui.set_width(ui.available_width());
+            components::card_title(ui, icons::PALETTE, "Apariencia");
+            components::field_label(ui, "Tema");
+            let options: Vec<(ThemeMode, &str)> =
+                ThemeMode::ALL.iter().map(|m| (*m, m.label())).collect();
+            if components::segmented(ui, &mut self.settings.theme_mode, &options)
+                && self.settings.theme_mode == ThemeMode::System
+            {
+                self.refresh_desktop_theme();
+            }
+            ui.add_space(SPACE_4);
+            ui.label(meta(
+                ui,
+                "Se aplica al instante. «Sistema» sigue el modo claro u oscuro del escritorio. \
+                 Pulsa «Guardar cambios» para conservarlo.",
+            ));
+        });
 
-            ui.add_space(SPACING_ELEMENT);
-            ui.label(caption("Idioma"));
-            ui.add_space(SPACING_MICRO + 1.0);
-            egui::ComboBox::from_id_source("language_settings")
-                .selected_text(RichText::new(&self.settings.language_default).size(FONT_BODY))
-                .width(settings_field_width(ui))
-                .show_ui(ui, |ui| {
-                    for lang in ["es", "en"] {
-                        let selected = self.settings.language_default == lang;
-                        if ui
-                            .selectable_label(selected, RichText::new(lang).size(FONT_BODY))
+        ui.add_space(SPACE_16);
+        components::card_frame(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            components::card_title(ui, icons::GLOBE, "Idioma de las grabaciones");
+            let width = components::field_width(ui);
+            let current = self.settings.language_default.clone();
+            let label = |code: &str| match code {
+                "es" => "Español".to_string(),
+                "en" => "Inglés".to_string(),
+                other => other.to_string(),
+            };
+            let mut chosen = None;
+            components::combo_box(
+                ui,
+                "language_settings",
+                body(label(&current)),
+                width,
+                |ui| {
+                    for code in ["es", "en"] {
+                        if components::combo_option(ui, current == code, body(label(code)))
                             .clicked()
                         {
-                            self.settings.language_default = lang.to_string();
+                            chosen = Some(code.to_string());
                         }
                     }
-                });
-
-            ui.add_space(SPACING_ELEMENT);
-            ui.separator();
-            ui.add_space(SPACING_ELEMENT);
-
-            ui.label(caption("Atajos de teclado"));
-            ui.add_space(SPACING_TIGHT);
-
-            ui.label(caption("Iniciar/Detener"));
-            ui.add_space(SPACING_MICRO);
-            ui.add_sized(
-                egui::vec2(settings_field_width(ui), 28.0),
-                egui::TextEdit::singleline(&mut self.settings.hotkey_start_stop)
-                    .font(FontId::proportional(FONT_BODY)),
+                },
             );
-
-            ui.add_space(SPACING_TIGHT + SPACING_MICRO);
-            ui.label(caption("Highlight"));
-            ui.add_space(SPACING_MICRO);
-            ui.add_sized(
-                egui::vec2(settings_field_width(ui), 28.0),
-                egui::TextEdit::singleline(&mut self.settings.hotkey_highlight)
-                    .font(FontId::proportional(FONT_BODY)),
-            );
-
-            ui.add_space(SPACING_ELEMENT);
-            ui.separator();
-            ui.add_space(SPACING_ELEMENT);
-
-            ui.label(caption("Carpeta de grabaciones"));
-            ui.add_space(SPACING_MICRO + 1.0);
-            ui.add(
-                egui::TextEdit::singleline(&mut self.settings.recordings_folder)
-                    .desired_width(f32::INFINITY)
-                    .font(FontId::proportional(FONT_BODY)),
-            );
+            if let Some(code) = chosen {
+                self.settings.language_default = code;
+            }
         });
+
+        ui.add_space(SPACE_16);
+        components::card_frame(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            components::card_title(ui, icons::KEYBOARD, "Atajos de teclado");
+            ui.label(meta(ui, "Ctrl+K busca en la biblioteca."));
+            ui.add_space(SPACE_8);
+            let width = components::field_width(ui);
+            components::field_label(ui, "Iniciar o detener");
+            components::text_input(ui, &mut self.settings.hotkey_start_stop, width);
+            ui.add_space(SPACE_8);
+            components::field_label(ui, "Añadir marcador");
+            components::text_input(ui, &mut self.settings.hotkey_highlight, width);
+        });
+
+        ui.add_space(SPACE_16);
+        components::card_frame(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            components::card_title(ui, icons::FOLDER, "Carpeta de grabaciones");
+            components::text_input(ui, &mut self.settings.recordings_folder, f32::INFINITY);
+        });
+
+        ui.add_space(SPACE_16);
+        super::about::render_about_card(ui);
+    }
+}
+
+/// Title and one-line description of each settings section.
+fn section_copy(section: SettingsSection) -> (&'static str, &'static str) {
+    match section {
+        SettingsSection::Audio => ("Audio", "Elige de dónde se graba el sonido."),
+        SettingsSection::Transcription => (
+            "Transcripción",
+            "El modelo que convierte la voz en texto, sin conexión a internet.",
+        ),
+        SettingsSection::Ollama => (
+            "IA (Ollama)",
+            "Mejora el texto y crea resúmenes con IA en tu equipo, sin enviar datos fuera.",
+        ),
+        SettingsSection::Summaries => ("Resúmenes", "Cómo se crean los resúmenes."),
+        SettingsSection::Prompts => (
+            "Prompts",
+            "Instrucciones propias para cada tipo de resumen.",
+        ),
+        SettingsSection::System => (
+            "Sistema",
+            "Apariencia, idioma, atajos, carpeta y datos de la aplicación.",
+        ),
+    }
+}
+
+/// Combo box listing `(name, id)` devices; updates `selected` on click.
+fn device_combo(
+    ui: &mut egui::Ui,
+    id_source: &str,
+    devices: &[(String, String)],
+    selected: &mut usize,
+) {
+    if devices.is_empty() {
+        ui.label(body_secondary(ui, "No se encontraron dispositivos."));
+        return;
+    }
+    let current = devices
+        .get(*selected)
+        .map(|(name, _)| truncate_ui_text(name, 48))
+        .unwrap_or_else(|| "—".to_string());
+    let width = components::field_width(ui);
+    let mut chosen = None;
+    components::combo_box(
+        ui,
+        id_source,
+        RichText::new(current).size(FONT_BODY),
+        width,
+        |ui| {
+            for (i, (name, _)) in devices.iter().enumerate() {
+                if components::combo_option(ui, i == *selected, body(truncate_ui_text(name, 70)))
+                    .on_hover_text(name)
+                    .clicked()
+                {
+                    chosen = Some(i);
+                }
+            }
+        },
+    );
+    if let Some(i) = chosen {
+        *selected = i;
     }
 }

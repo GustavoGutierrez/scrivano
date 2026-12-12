@@ -1,96 +1,403 @@
-//! Nebula Dark — Design System Constants for Scrivano
+//! Scrivano design tokens: light/dark palettes, type scale, spacing and shapes.
+//!
+//! Single source of truth for every visual value used under `src/ui/`. The rules that
+//! govern these tokens live in `.agents/rules/design-system.md`.
 
-use eframe::egui::{Color32, FontId, RichText, Stroke};
+use eframe::egui::{Color32, FontId, RichText, Stroke, Ui, Visuals};
 
-pub const BG_VOID: Color32 = Color32::from_rgb(9, 10, 15);
-pub const BG_NEBULA: Color32 = Color32::from_rgb(19, 22, 32);
-pub const BG_STARDUST: Color32 = Color32::from_rgb(26, 31, 46);
-pub const BG_STARDUST_HOVER: Color32 = Color32::from_rgb(32, 38, 55);
-pub const BG_ECLIPSE: Color32 = Color32::from_rgb(42, 48, 69);
+use crate::appearance::ResolvedTheme;
 
-pub const ACCENT_CYAN: Color32 = Color32::from_rgb(0, 212, 255);
-pub const ACCENT_CYAN_HOVER: Color32 = Color32::from_rgb(51, 222, 255);
-pub const ACCENT_CYAN_DIM: Color32 = Color32::from_rgb(0, 160, 200);
-pub const ACCENT_PURPLE: Color32 = Color32::from_rgb(168, 85, 247);
-pub const ACCENT_PURPLE_HOVER: Color32 = Color32::from_rgb(188, 115, 250);
-pub const ACCENT_PURPLE_DIM: Color32 = Color32::from_rgb(130, 60, 210);
-pub const ACCENT_EMERALD: Color32 = Color32::from_rgb(16, 185, 129);
-pub const ACCENT_EMERALD_HOVER: Color32 = Color32::from_rgb(52, 211, 153);
-pub const ACCENT_AMBER: Color32 = Color32::from_rgb(245, 158, 11);
-pub const ACCENT_CRIMSON: Color32 = Color32::from_rgb(239, 68, 68);
-pub const ACCENT_CRIMSON_HOVER: Color32 = Color32::from_rgb(248, 100, 100);
-
-pub const TEXT_STARLIGHT: Color32 = Color32::from_rgb(241, 245, 249);
-pub const TEXT_MOON: Color32 = Color32::from_rgb(148, 163, 184);
-pub const TEXT_DUST: Color32 = Color32::from_rgb(100, 116, 139);
-pub const TEXT_WHITE: Color32 = Color32::WHITE;
-
-pub const FONT_H1: f32 = 28.0;
-pub const FONT_H2: f32 = 20.0;
-pub const FONT_H3: f32 = 16.0;
-pub const FONT_BODY: f32 = 14.0;
-pub const FONT_CAPTION: f32 = 12.0;
-
-pub const SPACING_SECTION: f32 = 24.0;
-pub const SPACING_CARD_PAD: f32 = 20.0;
-pub const SPACING_ELEMENT: f32 = 12.0;
-pub const SPACING_TIGHT: f32 = 8.0;
-pub const SPACING_MICRO: f32 = 4.0;
-
-pub const ROUNDING_CARD: f32 = 12.0;
-pub const ROUNDING_BUTTON: f32 = 10.0;
-pub const ROUNDING_SMALL: f32 = 6.0;
-pub const ROUNDING_PILL: f32 = 20.0;
-
-// Layout constraints
-pub const SETTINGS_CONTENT_MAX_WIDTH: f32 = 760.0;
-pub const SETTINGS_FIELD_MAX_WIDTH: f32 = 420.0;
-pub const SETTINGS_SIDEBAR_WIDTH: f32 = 172.0;
-pub const MAIN_ACTION_BUTTON_WIDTH: f32 = 320.0;
-pub const MAIN_ACTION_BUTTON_HEIGHT: f32 = 56.0;
-pub const TRANSCRIPT_MAX_HEIGHT: f32 = 150.0;
-pub const SPECTRUM_HEIGHT: f32 = 90.0;
-pub const SPECTRUM_CANVAS_HEIGHT: f32 = 80.0;
-pub const ICON_BUTTON_SIZE: f32 = 24.0;
-/// Width of the inline rename field in the recordings list.
-pub const RECORDING_TITLE_FIELD_WIDTH: f32 = 260.0;
-/// Width of the category selector popup and its custom-category input.
-pub const CATEGORY_FIELD_WIDTH: f32 = 180.0;
-
-pub fn border_stroke() -> Stroke {
-    Stroke::new(1.0, BG_ECLIPSE)
+/// Semantic colours of one theme. Read it with [`palette`] so widgets follow the active theme.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Palette {
+    /// Window / panel background.
+    pub bg: Color32,
+    /// Cards, inputs, menus.
+    pub surface: Color32,
+    /// Hovered surface (rows, ghost and secondary buttons).
+    pub surface_hover: Color32,
+    /// Pressed surface.
+    pub surface_pressed: Color32,
+    /// Decorative separators and card borders.
+    pub border: Color32,
+    /// Borders of interactive controls (inputs, outlined buttons). ≥ 3:1 against `bg`.
+    pub border_strong: Color32,
+    /// Body text and headings.
+    pub text: Color32,
+    /// Metadata, captions, hints.
+    pub text_secondary: Color32,
+    /// Primary action fill (and accent text on surfaces).
+    pub action: Color32,
+    pub action_hover: Color32,
+    pub action_pressed: Color32,
+    /// Text and icons on top of `action`.
+    pub on_action: Color32,
+    /// Selected rows / nav items background.
+    pub selection: Color32,
+    /// Keyboard focus ring and text cursor.
+    pub focus: Color32,
+    /// System / information accent (system-audio track, links, info notes).
+    pub info: Color32,
+    /// Destructive actions and errors.
+    pub destructive: Color32,
+    pub destructive_hover: Color32,
+    pub destructive_pressed: Color32,
+    /// Text and icons on top of `destructive`.
+    pub on_destructive: Color32,
+    /// Pause state, favourites and warnings.
+    pub warning: Color32,
+    /// Microphone track (waveforms, meters).
+    pub track_mic: Color32,
+    /// System-audio track (waveforms, meters).
+    pub track_system: Color32,
 }
 
-pub fn h1(text: impl Into<String>) -> RichText {
-    RichText::new(text)
-        .size(FONT_H1)
-        .color(TEXT_STARLIGHT)
-        .strong()
+impl Palette {
+    pub const LIGHT: Palette = Palette {
+        bg: Color32::from_rgb(0xF3, 0xF6, 0xF8),
+        surface: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        surface_hover: Color32::from_rgb(0xE8, 0xEE, 0xF1),
+        surface_pressed: Color32::from_rgb(0xD9, 0xE2, 0xE7),
+        border: Color32::from_rgb(0xD5, 0xDD, 0xE2),
+        border_strong: Color32::from_rgb(0x7A, 0x89, 0x95),
+        text: Color32::from_rgb(0x16, 0x23, 0x2A),
+        text_secondary: Color32::from_rgb(0x49, 0x58, 0x66),
+        action: Color32::from_rgb(0x00, 0x66, 0x43),
+        action_hover: Color32::from_rgb(0x00, 0x55, 0x38),
+        action_pressed: Color32::from_rgb(0x00, 0x44, 0x2D),
+        on_action: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        selection: Color32::from_rgb(0xDD, 0xF3, 0xE8),
+        focus: Color32::from_rgb(0x00, 0x66, 0x43),
+        info: Color32::from_rgb(0x11, 0x68, 0x9B),
+        destructive: Color32::from_rgb(0xB5, 0x22, 0x33),
+        destructive_hover: Color32::from_rgb(0x9C, 0x1B, 0x2B),
+        destructive_pressed: Color32::from_rgb(0x82, 0x15, 0x23),
+        on_destructive: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        warning: Color32::from_rgb(0x8A, 0x5A, 0x00),
+        track_mic: Color32::from_rgb(0x00, 0x87, 0x58),
+        track_system: Color32::from_rgb(0x11, 0x68, 0x9B),
+    };
+
+    pub const DARK: Palette = Palette {
+        bg: Color32::from_rgb(0x10, 0x14, 0x17),
+        surface: Color32::from_rgb(0x19, 0x1F, 0x23),
+        surface_hover: Color32::from_rgb(0x23, 0x2B, 0x31),
+        surface_pressed: Color32::from_rgb(0x2D, 0x37, 0x3E),
+        border: Color32::from_rgb(0x2E, 0x38, 0x3F),
+        border_strong: Color32::from_rgb(0x6C, 0x7B, 0x86),
+        text: Color32::from_rgb(0xF3, 0xF6, 0xF7),
+        text_secondary: Color32::from_rgb(0xB1, 0xBE, 0xC7),
+        action: Color32::from_rgb(0x45, 0xE3, 0xA0),
+        action_hover: Color32::from_rgb(0x6C, 0xEB, 0xB6),
+        action_pressed: Color32::from_rgb(0x2F, 0xC4, 0x86),
+        on_action: Color32::from_rgb(0x09, 0x24, 0x1B),
+        selection: Color32::from_rgb(0x15, 0x3F, 0x33),
+        focus: Color32::from_rgb(0x63, 0xED, 0xB3),
+        info: Color32::from_rgb(0x68, 0xC4, 0xFF),
+        destructive: Color32::from_rgb(0xFF, 0x81, 0x87),
+        destructive_hover: Color32::from_rgb(0xFF, 0x9C, 0xA1),
+        destructive_pressed: Color32::from_rgb(0xE8, 0x6A, 0x71),
+        on_destructive: Color32::from_rgb(0x2B, 0x08, 0x0B),
+        warning: Color32::from_rgb(0xF5, 0xB8, 0x3D),
+        track_mic: Color32::from_rgb(0x45, 0xE3, 0xA0),
+        track_system: Color32::from_rgb(0x68, 0xC4, 0xFF),
+    };
+
+    /// Palette for a resolved theme.
+    pub const fn for_theme(theme: ResolvedTheme) -> &'static Palette {
+        match theme {
+            ResolvedTheme::Light => &Palette::LIGHT,
+            ResolvedTheme::Dark => &Palette::DARK,
+        }
+    }
 }
 
-pub fn h2(text: impl Into<String>) -> RichText {
-    RichText::new(text)
-        .size(FONT_H2)
-        .color(TEXT_STARLIGHT)
-        .strong()
+/// Palette matching the visuals currently applied to `ui` (set by `apply_theme`).
+pub fn palette(ui: &Ui) -> &'static Palette {
+    palette_for_visuals(ui.visuals())
 }
 
-pub fn h3(text: impl Into<String>) -> RichText {
-    RichText::new(text).size(FONT_H3).color(TEXT_STARLIGHT)
+/// Palette matching `visuals.dark_mode`.
+pub fn palette_for_visuals(visuals: &Visuals) -> &'static Palette {
+    if visuals.dark_mode {
+        &Palette::DARK
+    } else {
+        &Palette::LIGHT
+    }
 }
 
+// ── Type scale (points) ─────────────────────────────────────────────────────
+/// Screen titles (24–28 pt band).
+pub const FONT_TITLE: f32 = 26.0;
+/// Section and card titles.
+pub const FONT_SECTION: f32 = 18.0;
+/// Body text, buttons, inputs.
+pub const FONT_BODY: f32 = 15.0;
+/// Metadata, captions, hints. Never go below this (absolute floor is 12).
+pub const FONT_META: f32 = 13.0;
+/// Phosphor icon size inside buttons and rows.
+pub const ICON_SIZE: f32 = 18.0;
+/// Large icons for empty states.
+pub const ICON_SIZE_LARGE: f32 = 40.0;
+
+// ── Spacing scale (points) ──────────────────────────────────────────────────
+pub const SPACE_4: f32 = 4.0;
+pub const SPACE_8: f32 = 8.0;
+pub const SPACE_12: f32 = 12.0;
+pub const SPACE_16: f32 = 16.0;
+pub const SPACE_24: f32 = 24.0;
+pub const SPACE_32: f32 = 32.0;
+
+// ── Shape ───────────────────────────────────────────────────────────────────
+/// Corner radius of cards, buttons, inputs and rows.
+pub const RADIUS: f32 = 8.0;
+/// Pill radius for badges and chips (half of their height).
+pub const RADIUS_PILL: f32 = 12.0;
+/// Width of borders.
+pub const BORDER_WIDTH: f32 = 1.0;
+/// Width of the keyboard focus ring.
+pub const FOCUS_WIDTH: f32 = 2.0;
+/// Minimum side of any clickable target.
+pub const MIN_TARGET: f32 = 36.0;
+/// Height of a library row.
+pub const ROW_HEIGHT: f32 = 64.0;
+
+// ── Layout ──────────────────────────────────────────────────────────────────
+pub const SIDEBAR_DEFAULT_WIDTH: f32 = 300.0;
+pub const SIDEBAR_MIN_WIDTH: f32 = 240.0;
+pub const SIDEBAR_MAX_WIDTH: f32 = 380.0;
+/// Below this window width the library collapses into a toggleable panel.
+pub const NARROW_WINDOW_WIDTH: f32 = 960.0;
+/// Maximum width of the central reading column.
+pub const CONTENT_MAX_WIDTH: f32 = 880.0;
+/// Maximum width of single form fields (combo boxes, text inputs).
+pub const FIELD_MAX_WIDTH: f32 = 420.0;
+/// Height of the spectrum canvas in the recorder.
+pub const SPECTRUM_HEIGHT: f32 = 80.0;
+/// Width of the category menu and its input.
+pub const MENU_WIDTH: f32 = 220.0;
+/// Height of multi-line prompt editors.
+pub const PROMPT_EDITOR_HEIGHT: f32 = 96.0;
+/// Width of the playback volume slider.
+pub const VOLUME_SLIDER_WIDTH: f32 = 96.0;
+/// Width of the logo image in the sidebar header.
+pub const LOGO_SIZE: f32 = 40.0;
+
+/// Decorative 1 pt border.
+pub fn border_stroke(ui: &Ui) -> Stroke {
+    Stroke::new(BORDER_WIDTH, palette(ui).border)
+}
+
+/// Screen title.
+pub fn title(text: impl Into<String>) -> RichText {
+    RichText::new(text).size(FONT_TITLE).strong()
+}
+
+/// Section / card title.
+pub fn section(text: impl Into<String>) -> RichText {
+    RichText::new(text).size(FONT_SECTION).strong()
+}
+
+/// Body text in the default text colour.
 pub fn body(text: impl Into<String>) -> RichText {
-    RichText::new(text).size(FONT_BODY).color(TEXT_STARLIGHT)
+    RichText::new(text).size(FONT_BODY)
 }
 
-pub fn caption(text: impl Into<String>) -> RichText {
-    RichText::new(text).size(FONT_CAPTION).color(TEXT_MOON)
+/// Secondary body-size text.
+pub fn body_secondary(ui: &Ui, text: impl Into<String>) -> RichText {
+    RichText::new(text)
+        .size(FONT_BODY)
+        .color(palette(ui).text_secondary)
 }
 
-pub fn muted(text: impl Into<String>) -> RichText {
-    RichText::new(text).size(FONT_CAPTION).color(TEXT_DUST)
+/// Metadata / caption text in the secondary colour.
+pub fn meta(ui: &Ui, text: impl Into<String>) -> RichText {
+    RichText::new(text)
+        .size(FONT_META)
+        .color(palette(ui).text_secondary)
 }
 
-pub fn mono_font() -> FontId {
+/// A Phosphor icon at the standard icon size.
+pub fn icon(glyph: &str) -> RichText {
+    RichText::new(glyph).size(ICON_SIZE)
+}
+
+/// Font for multi-line text editors.
+pub fn editor_font() -> FontId {
     FontId::proportional(FONT_BODY)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// WCAG 2.x relative luminance of an sRGB colour.
+    fn relative_luminance(c: Color32) -> f64 {
+        let channel = |v: u8| {
+            let s = f64::from(v) / 255.0;
+            if s <= 0.039_28 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
+    }
+
+    /// WCAG contrast ratio between two colours (1.0–21.0).
+    fn contrast_ratio(a: Color32, b: Color32) -> f64 {
+        let (la, lb) = (relative_luminance(a), relative_luminance(b));
+        let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    const TEXT_MIN: f64 = 4.5;
+    const NON_TEXT_MIN: f64 = 3.0;
+
+    fn both() -> [(&'static str, &'static Palette); 2] {
+        [("light", &Palette::LIGHT), ("dark", &Palette::DARK)]
+    }
+
+    fn assert_min(name: &str, pair: &str, fg: Color32, bg: Color32, min: f64) {
+        let ratio = contrast_ratio(fg, bg);
+        assert!(
+            ratio >= min,
+            "{name}: {pair} contrast {ratio:.2}:1 is below {min}:1"
+        );
+    }
+
+    #[test]
+    fn contrast_ratio_matches_known_values() {
+        let black_white = contrast_ratio(Color32::BLACK, Color32::WHITE);
+        assert!((black_white - 21.0).abs() < 0.01);
+        assert!((contrast_ratio(Color32::WHITE, Color32::WHITE) - 1.0).abs() < 1e-9);
+        // Order does not matter.
+        let a = Color32::from_rgb(0x00, 0x66, 0x43);
+        assert!(
+            (contrast_ratio(a, Color32::WHITE) - contrast_ratio(Color32::WHITE, a)).abs() < 1e-9
+        );
+    }
+
+    #[test]
+    fn text_is_readable_on_background_and_surfaces() {
+        for (name, p) in both() {
+            for (bg_name, bg) in [
+                ("bg", p.bg),
+                ("surface", p.surface),
+                ("surface_hover", p.surface_hover),
+                ("selection", p.selection),
+            ] {
+                assert_min(name, &format!("text/{bg_name}"), p.text, bg, TEXT_MIN);
+            }
+            for (bg_name, bg) in [
+                ("bg", p.bg),
+                ("surface", p.surface),
+                ("hover", p.surface_hover),
+            ] {
+                assert_min(
+                    name,
+                    &format!("text_secondary/{bg_name}"),
+                    p.text_secondary,
+                    bg,
+                    TEXT_MIN,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn text_on_filled_buttons_is_readable_in_every_state() {
+        for (name, p) in both() {
+            for fill in [p.action, p.action_hover, p.action_pressed] {
+                assert_min(name, "on_action/action*", p.on_action, fill, TEXT_MIN);
+            }
+            for fill in [p.destructive, p.destructive_hover, p.destructive_pressed] {
+                assert_min(
+                    name,
+                    "on_destructive/destructive*",
+                    p.on_destructive,
+                    fill,
+                    TEXT_MIN,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn accent_text_is_readable_on_surfaces() {
+        for (name, p) in both() {
+            for (label, fg) in [
+                ("destructive", p.destructive),
+                ("action", p.action),
+                ("info", p.info),
+                ("warning", p.warning),
+            ] {
+                assert_min(name, &format!("{label}/surface"), fg, p.surface, TEXT_MIN);
+                assert_min(name, &format!("{label}/bg"), fg, p.bg, TEXT_MIN);
+            }
+        }
+    }
+
+    #[test]
+    fn focus_ring_and_control_borders_are_visible() {
+        for (name, p) in both() {
+            assert_min(name, "focus/bg", p.focus, p.bg, NON_TEXT_MIN);
+            assert_min(name, "focus/surface", p.focus, p.surface, NON_TEXT_MIN);
+            assert_min(
+                name,
+                "border_strong/bg",
+                p.border_strong,
+                p.bg,
+                NON_TEXT_MIN,
+            );
+            assert_min(
+                name,
+                "border_strong/surface",
+                p.border_strong,
+                p.surface,
+                NON_TEXT_MIN,
+            );
+        }
+    }
+
+    #[test]
+    fn audio_tracks_are_visible_on_surfaces() {
+        for (name, p) in both() {
+            assert_min(
+                name,
+                "track_mic/surface",
+                p.track_mic,
+                p.surface,
+                NON_TEXT_MIN,
+            );
+            assert_min(
+                name,
+                "track_system/surface",
+                p.track_system,
+                p.surface,
+                NON_TEXT_MIN,
+            );
+        }
+    }
+
+    #[test]
+    fn spec_tokens_are_exact() {
+        let l = &Palette::LIGHT;
+        let d = &Palette::DARK;
+        assert_eq!(l.bg, Color32::from_rgb(0xF3, 0xF6, 0xF8));
+        assert_eq!(d.bg, Color32::from_rgb(0x10, 0x14, 0x17));
+        assert_eq!(l.action, Color32::from_rgb(0x00, 0x66, 0x43));
+        assert_eq!(d.action, Color32::from_rgb(0x45, 0xE3, 0xA0));
+        assert_eq!(l.destructive, Color32::from_rgb(0xB5, 0x22, 0x33));
+        assert_eq!(d.destructive, Color32::from_rgb(0xFF, 0x81, 0x87));
+        assert_eq!(d.focus, Color32::from_rgb(0x63, 0xED, 0xB3));
+    }
+
+    #[test]
+    fn type_scale_never_goes_below_twelve_points() {
+        for size in [FONT_TITLE, FONT_SECTION, FONT_BODY, FONT_META, ICON_SIZE] {
+            assert!(size >= 12.0);
+        }
+        assert!((24.0..=28.0).contains(&FONT_TITLE));
+    }
 }

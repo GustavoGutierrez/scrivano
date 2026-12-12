@@ -1,33 +1,17 @@
-//! Spectrum rendering helpers.
+//! Level bars for the live recording view.
+//!
+//! Not an FFT: the recent waveform window is split into equal time slices and each bar
+//! shows the RMS level of its slice. With no audio (or while paused) the bars stay flat —
+//! no fake animation.
 
-use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
+use eframe::egui::{self, Pos2, Rect, Stroke, Vec2};
 
-use super::theme::*;
+use super::theme::{Palette, BORDER_WIDTH};
 
-const SPECTRUM_GRADIENT: [(f32, Color32); 5] = [
-    (0.0, Color32::from_rgb(0, 255, 255)),
-    (0.25, Color32::from_rgb(59, 130, 246)),
-    (0.5, Color32::from_rgb(139, 92, 246)),
-    (0.75, Color32::from_rgb(236, 72, 153)),
-    (1.0, Color32::from_rgb(244, 63, 94)),
-];
-
-fn spectrum_color(t: f32) -> Color32 {
-    let t = t.clamp(0.0, 1.0);
-    for i in 0..SPECTRUM_GRADIENT.len() - 1 {
-        let (t0, c0) = SPECTRUM_GRADIENT[i];
-        let (t1, c1) = SPECTRUM_GRADIENT[i + 1];
-        if t >= t0 && t <= t1 {
-            let p = (t - t0) / (t1 - t0);
-            return Color32::from_rgb(
-                (c0.r() as f32 * (1.0 - p) + c1.r() as f32 * p) as u8,
-                (c0.g() as f32 * (1.0 - p) + c1.g() as f32 * p) as u8,
-                (c0.b() as f32 * (1.0 - p) + c1.b() as f32 * p) as u8,
-            );
-        }
-    }
-    SPECTRUM_GRADIENT[SPECTRUM_GRADIENT.len() - 1].1
-}
+/// Number of bars drawn across the canvas.
+pub const SPECTRUM_BARS: usize = 48;
+const MAX_BAR_HEIGHT: f32 = 35.0;
+const BAR_ROUNDING: f32 = 2.0;
 
 pub fn paint_spectrum_bars(
     samples: &[f32],
@@ -35,10 +19,10 @@ pub fn paint_spectrum_bars(
     peak_values: &mut [f32],
     rect: Rect,
     painter: &egui::Painter,
-    time: f64,
+    palette: &Palette,
 ) {
-    let num_bars = 48;
-    let max_bar_height = 35.0;
+    let num_bars = SPECTRUM_BARS;
+    let max_bar_height = MAX_BAR_HEIGHT;
     let center_y = rect.center().y;
     let bar_width = (rect.width() - 20.0) / num_bars as f32;
     let gap = bar_width * 0.25;
@@ -49,7 +33,7 @@ pub fn paint_spectrum_bars(
             Pos2::new(rect.min.x + 5.0, center_y),
             Pos2::new(rect.right() - 5.0, center_y),
         ],
-        Stroke::new(0.5, BG_ECLIPSE),
+        Stroke::new(BORDER_WIDTH, palette.border),
     );
 
     let mut target_values = vec![0.0f32; num_bars];
@@ -70,12 +54,6 @@ pub fn paint_spectrum_bars(
                 0.0
             };
             *target_value = (rms * 12.0).min(1.0).powf(0.6);
-        }
-    } else {
-        let t = time as f32 * 3.0;
-        for (i, target_value) in target_values.iter_mut().enumerate() {
-            let x = i as f32 / num_bars as f32;
-            *target_value = ((t + x * 10.0).sin() * 0.15 + 0.15).max(0.05);
         }
     }
 
@@ -98,13 +76,8 @@ pub fn paint_spectrum_bars(
         let peak_h = peak_values[i] * max_bar_height;
         let x = rect.min.x + 10.0 + i as f32 * bar_width;
 
-        let color = spectrum_color(i as f32 / num_bars as f32);
-        let brightness = 0.5 + smoothed * 0.5;
-        let bar_color = Color32::from_rgb(
-            (color.r() as f32 * brightness) as u8,
-            (color.g() as f32 * brightness) as u8,
-            (color.b() as f32 * brightness) as u8,
-        );
+        let color = palette.track_mic;
+        let bar_color = color.gamma_multiply(0.55 + smoothed * 0.45);
 
         if bar_h > 1.0 {
             painter.rect_filled(
@@ -112,7 +85,7 @@ pub fn paint_spectrum_bars(
                     Pos2::new(x, center_y - bar_h),
                     Pos2::new(x + actual_bar_width, center_y - 1.0),
                 ),
-                ROUNDING_SMALL,
+                BAR_ROUNDING,
                 bar_color,
             );
             painter.rect_filled(
@@ -120,7 +93,7 @@ pub fn paint_spectrum_bars(
                     Pos2::new(x, center_y + 1.0),
                     Pos2::new(x + actual_bar_width, center_y + bar_h),
                 ),
-                ROUNDING_SMALL,
+                BAR_ROUNDING,
                 bar_color,
             );
 
@@ -130,14 +103,14 @@ pub fn paint_spectrum_bars(
                     Pos2::new(x, peak_y),
                     Pos2::new(x + actual_bar_width, peak_y + 3.0),
                 );
-                painter.rect_filled(peak_rect, 1.5, color);
+                painter.rect_filled(peak_rect, BAR_ROUNDING, color);
             }
         } else {
             let dot_rect = Rect::from_center_size(
                 Pos2::new(x + actual_bar_width / 2.0, center_y),
                 Vec2::new(actual_bar_width, 2.0),
             );
-            painter.rect_filled(dot_rect, 1.0, color);
+            painter.rect_filled(dot_rect, BAR_ROUNDING, color.gamma_multiply(0.5));
         }
     }
 }

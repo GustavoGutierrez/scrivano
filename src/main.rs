@@ -1,6 +1,6 @@
 use scrivano::audio_devices::AppSettings;
 use scrivano::transcription::init_whisper;
-use scrivano::ui::App;
+use scrivano::ui::{App, LOGO_PNG};
 
 #[cfg(feature = "tray-icon")]
 use tray_icon::{Icon, TrayIconBuilder};
@@ -48,9 +48,27 @@ fn main() -> eframe::Result<()> {
     #[cfg(not(feature = "tray-icon"))]
     eprintln!("[main] Tray icon deshabilitado (compila sin feature 'tray-icon')");
 
+    let mut viewport = eframe::egui::ViewportBuilder::default()
+        .with_title("Scrivano")
+        .with_app_id("scrivano")
+        .with_inner_size([1280.0, 820.0])
+        .with_min_inner_size([640.0, 480.0]);
+    match eframe::icon_data::from_png_bytes(LOGO_PNG) {
+        Ok(icon) => viewport = viewport.with_icon(icon),
+        Err(e) => eprintln!("[main] No se pudo cargar el icono de la ventana: {}", e),
+    }
+    let options = eframe::NativeOptions {
+        viewport,
+        // Let eframe report the OS theme where winit knows it; the app also asks the
+        // desktop (gsettings) and applies its own palette (see ui::shell::sync_theme).
+        follow_system_theme: true,
+        default_theme: eframe::Theme::Dark,
+        ..Default::default()
+    };
+
     eframe::run_native(
         "Scrivano",
-        eframe::NativeOptions::default(),
-        Box::new(move |_cc| Box::new(App::new(ctx, settings))),
+        options,
+        Box::new(move |cc| Box::new(App::new(cc, ctx, settings))),
     )
 }

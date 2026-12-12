@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::appearance::ThemeMode;
+
 static PACTL_FAILURE_LOGGED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -318,7 +320,12 @@ pub fn scan_models() -> Vec<(String, String)> {
     models
 }
 
+/// Persisted application settings (`~/.config/Scrivano/settings.toml`).
+///
+/// `#[serde(default)]` lets files written by older versions (missing newer keys) load
+/// with defaults for the missing keys instead of being discarded.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppSettings {
     pub input_device_id: Option<String>,
     pub output_device_id: Option<String>,
@@ -359,6 +366,8 @@ pub struct AppSettings {
     pub custom_prompt_tasks: String,
     /// Custom prompt for decisions summary
     pub custom_prompt_decisions: String,
+    /// Visual theme: follow the desktop, light or dark.
+    pub theme_mode: ThemeMode,
 }
 
 impl Default for AppSettings {
@@ -396,6 +405,7 @@ impl Default for AppSettings {
             custom_prompt_executive: String::new(),
             custom_prompt_tasks: String::new(),
             custom_prompt_decisions: String::new(),
+            theme_mode: ThemeMode::default(),
         }
     }
 }
@@ -500,5 +510,27 @@ mod tests {
             parse_default_from_info(info, "Default Source").as_deref(),
             Some("alsa_input.usb-Mic-00.analog-stereo")
         );
+    }
+
+    #[test]
+    fn settings_from_older_versions_load_with_default_theme() {
+        // A file written before `theme_mode` existed, with only some keys present.
+        let old = "recordings_folder = \"/tmp/rec\"\nollama_enabled = true\n";
+        let settings: AppSettings = toml::from_str(old).expect("old settings must load");
+        assert_eq!(settings.recordings_folder, "/tmp/rec");
+        assert!(settings.ollama_enabled);
+        assert_eq!(settings.theme_mode, ThemeMode::System);
+    }
+
+    #[test]
+    fn theme_mode_round_trips_through_settings_toml() {
+        let settings = AppSettings {
+            theme_mode: ThemeMode::Light,
+            ..AppSettings::default()
+        };
+        let text = toml::to_string_pretty(&settings).expect("serialize");
+        assert!(text.contains("theme_mode = \"light\""));
+        let back: AppSettings = toml::from_str(&text).expect("deserialize");
+        assert_eq!(back.theme_mode, ThemeMode::Light);
     }
 }
