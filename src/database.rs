@@ -243,7 +243,54 @@ impl Database {
         let db = Database { conn };
         db.init()?;
         crate::notebook::schema::migrate(&db.conn, Some(db_path.as_path()))?;
+        if let Some(env) = crate::snap_paths::SnapEnv::from_env() {
+            // Never block opening the library: a failed rebase is retried next time and
+            // reads still fall back to the rebased file (see `resolve_entry_path`).
+            match db.rebase_snap_paths(&env) {
+                Ok(0) => {}
+                Ok(n) => eprintln!("[db] {n} rutas actualizadas a la revisión actual del snap"),
+                Err(e) => eprintln!("[db] No se pudieron actualizar las rutas del snap: {e}"),
+            }
+        }
         Ok(db)
+    }
+
+    /// Rewrites every stored absolute path that points into an older revision folder of
+    /// the snap (`~/snap/<name>/<rev>/…`) to the current `$SNAP_USER_DATA` (see
+    /// [`crate::snap_paths`]), in one transaction. A path is rewritten when its rebased
+    /// file exists or the stored one does not (so a still-present old file is never
+    /// abandoned). Idempotent. Returns the number of values changed.
+    ///
+    /// # Errors
+    /// Any SQLite error; the transaction is then rolled back.
+    pub fn rebase_snap_paths(&self, env: &crate::snap_paths::SnapEnv) -> Result<usize> {
+        let base = env.snap_dir().to_string_lossy().into_owned();
+        let pattern = format!("{}/%", escape_like(&base));
+        let tx = self.conn.unchecked_transaction()?;
+        let mut changed = 0;
+        for (table, column) in STORED_PATH_COLUMNS {
+            let rows: Vec<(i64, String)> = {
+                let mut stmt = tx.prepare(&format!(
+                    "SELECT rowid, {column} FROM {table} WHERE {column} LIKE ?1 ESCAPE '\\'"
+                ))?;
+                let rows = stmt.query_map(params![pattern], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect::<Result<_>>()?
+            };
+            for (rowid, old) in rows {
+                let Some(new) = crate::snap_paths::rebased_str(&old, env) else {
+                    continue;
+                };
+                if Path::new(&new).exists() || !Path::new(&old).exists() {
+                    tx.execute(
+                        &format!("UPDATE {table} SET {column} = ?1 WHERE rowid = ?2"),
+                        params![new, rowid],
+                    )?;
+                    changed += 1;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
     }
 
     /// The underlying connection, for the notebook modules (jobs, artifacts, search).
@@ -1151,7 +1198,7 @@ impl Database {
                 id: row.get(0)?,
                 session_id: row.get(1)?,
                 chunk_index: row.get(2)?,
-                chunk_path: row.get(3)?,
+                chunk_path: resolve_stored(row.get(3)?),
                 status: row.get(4)?,
             })
         })?;
@@ -1206,7 +1253,7 @@ impl Database {
                 session_id: row.get(0)?,
                 track: row.get(1)?,
                 part_index: row.get(2)?,
-                path: row.get(3)?,
+                path: resolve_stored(row.get(3)?),
                 start_sample: row.get(4)?,
                 length: row.get(5)?,
                 sample_rate: row.get(6)?,
@@ -1301,7 +1348,7 @@ impl Database {
         match self.conn.query_row(
             "SELECT session_id, session_dir FROM recording_sessions WHERE recording_id = ?1",
             params![recording_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, resolve_stored(row.get(1)?))),
         ) {
             Ok(found) => Ok(Some(found)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
@@ -1341,7 +1388,7 @@ impl Database {
             Ok(RecordingSessionRow {
                 id: row.get(0)?,
                 session_id: row.get(1)?,
-                session_dir: row.get(2)?,
+                session_dir: resolve_stored(row.get(2)?),
                 status: row.get(3)?,
             })
         })?;
@@ -1354,11 +1401,49 @@ impl Database {
     }
 }
 
+/// Columns that store absolute paths (rebased by [`Database::rebase_snap_paths`]).
+pub const STORED_PATH_COLUMNS: [(&str, &str); 5] = [
+    ("recordings", "filepath"),
+    ("recording_sessions", "session_dir"),
+    ("recording_chunks", "chunk_path"),
+    ("track_parts", "path"),
+    ("user_settings", "whisper_model_path"),
+];
+
+/// Escapes `%`, `_` and backslashes for a `LIKE … ESCAPE` pattern (backslash escape).
+fn escape_like(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Read-time fallback for a stored path whose snap revision folder is gone: the
+/// rebased path when only that one exists (see [`crate::snap_paths`]).
+fn resolve_entry_path(stored: &str, env: Option<&crate::snap_paths::SnapEnv>) -> String {
+    match env {
+        Some(env) => crate::snap_paths::resolve_stored_path_in(stored, env),
+        None => stored.to_string(),
+    }
+}
+
+/// [`resolve_entry_path`] with the running snap environment (none outside a snap).
+fn resolve_stored(stored: String) -> String {
+    match crate::snap_paths::SnapEnv::from_env() {
+        Some(env) => resolve_entry_path(&stored, Some(&env)),
+        None => stored,
+    }
+}
+
 fn recording_from_row(row: &Row<'_>) -> Result<RecordingEntry> {
     Ok(RecordingEntry {
         id: row.get(0)?,
         filename: row.get(1)?,
-        filepath: row.get(2)?,
+        filepath: resolve_stored(row.get(2)?),
         created_at: row.get(3)?,
         duration_secs: row.get(4)?,
         ollama_used: row.get::<_, i64>(5)? != 0,
@@ -2104,5 +2189,187 @@ mod tests {
         let dest = dir.path().join("no-existe").join("copia.db");
         assert!(db.backup_to(&dest).is_err());
         assert!(!dest.exists());
+    }
+}
+
+#[cfg(test)]
+mod snap_path_tests {
+    use super::*;
+    use crate::snap_paths::SnapEnv;
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        env: SnapEnv,
+        db: Database,
+    }
+
+    /// A fake home with the old revision `14` (gone) and the current `x4`.
+    fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join("home");
+        let env = SnapEnv {
+            real_home: home.clone(),
+            name: "scrivano".into(),
+            user_data: home.join("snap/scrivano/x4"),
+        };
+        std::fs::create_dir_all(env.user_data.join(".config")).expect("mkdir");
+        let db = Database::open(&env.user_data.join(".config/r.db")).expect("open");
+        Fixture { _dir: dir, env, db }
+    }
+
+    fn touch(path: &Path) {
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, b"x").expect("write");
+    }
+
+    fn column(db: &Database, sql: &str) -> Vec<String> {
+        let mut stmt = db.conn.prepare(sql).expect("prepare");
+        let rows = stmt.query_map([], |r| r.get(0)).expect("query");
+        rows.collect::<Result<Vec<String>>>().expect("rows")
+    }
+
+    #[test]
+    fn stored_paths_of_an_old_revision_are_rebased_once() {
+        let f = fixture();
+        let old = f.env.snap_dir().join("14/Scrivano/recordings");
+        let new = f.env.user_data.join("Scrivano/recordings");
+        let old_s = old.to_string_lossy().into_owned();
+        touch(&new.join("grabacion_1.txt"));
+        touch(&new.join("sessions/s1/mic_0000.wav"));
+        let id =
+            f.db.insert_recording(NewRecording {
+                filename: "grabacion_1.txt",
+                filepath: &format!("{old_s}/grabacion_1.txt"),
+                created_at: "2026-01-01 10:00:00",
+                duration_secs: 1.0,
+                ollama_used: false,
+                ollama_model: None,
+                title: None,
+                tags: None,
+            })
+            .expect("insert");
+        // The old file is missing and so is the rebased one: still rewritten.
+        f.db.insert_recording(NewRecording {
+            filename: "grabacion_2.txt",
+            filepath: &format!("{old_s}/grabacion_2.txt"),
+            created_at: "2026-01-01 10:00:00",
+            duration_secs: 1.0,
+            ollama_used: false,
+            ollama_model: None,
+            title: None,
+            tags: None,
+        })
+        .expect("insert");
+        // Outside the snap folder: untouched.
+        f.db.insert_recording(NewRecording {
+            filename: "fuera.txt",
+            filepath: "/media/disco/fuera.txt",
+            created_at: "2026-01-01 10:00:00",
+            duration_secs: 1.0,
+            ollama_used: false,
+            ollama_model: None,
+            title: None,
+            tags: None,
+        })
+        .expect("insert");
+        f.db.insert_recording_session("s1", &format!("{old_s}/sessions/s1"))
+            .expect("session");
+        f.db.insert_recording_chunk("s1", 0, &format!("{old_s}/sessions/s1/c0.wav"), "done")
+            .expect("chunk");
+        f.db.upsert_track_part(&TrackPartRow {
+            session_id: "s1".into(),
+            track: "mic".into(),
+            part_index: 0,
+            path: format!("{old_s}/sessions/s1/mic_0000.wav"),
+            start_sample: 0,
+            length: 10,
+            sample_rate: 16_000,
+            status: "complete".into(),
+            hash: None,
+            recording_id: Some(id),
+        })
+        .expect("part");
+        let model_old = f.env.snap_dir().join("x3/models/m.bin");
+        f.db.conn
+            .execute(
+                "INSERT OR REPLACE INTO user_settings (id, whisper_model_path) VALUES (1, ?1)",
+                params![model_old.to_string_lossy()],
+            )
+            .expect("settings");
+
+        let changed = f.db.rebase_snap_paths(&f.env).expect("rebase");
+        assert_eq!(changed, 6);
+        let new_s = new.to_string_lossy();
+        assert_eq!(
+            column(&f.db, "SELECT filepath FROM recordings ORDER BY id"),
+            vec![
+                format!("{new_s}/grabacion_1.txt"),
+                format!("{new_s}/grabacion_2.txt"),
+                "/media/disco/fuera.txt".to_string(),
+            ]
+        );
+        assert_eq!(
+            column(&f.db, "SELECT session_dir FROM recording_sessions"),
+            vec![format!("{new_s}/sessions/s1")]
+        );
+        assert_eq!(
+            column(&f.db, "SELECT chunk_path FROM recording_chunks"),
+            vec![format!("{new_s}/sessions/s1/c0.wav")]
+        );
+        assert_eq!(
+            column(&f.db, "SELECT path FROM track_parts"),
+            vec![format!("{new_s}/sessions/s1/mic_0000.wav")]
+        );
+        assert_eq!(
+            column(&f.db, "SELECT whisper_model_path FROM user_settings"),
+            vec![f
+                .env
+                .user_data
+                .join("models/m.bin")
+                .to_string_lossy()
+                .into_owned()]
+        );
+        assert_eq!(
+            f.db.rebase_snap_paths(&f.env).expect("again"),
+            0,
+            "idempotent"
+        );
+    }
+
+    #[test]
+    fn a_path_whose_old_file_still_exists_is_kept_unless_the_copy_exists() {
+        let f = fixture();
+        let old = f.env.snap_dir().join("x3/Scrivano/a.txt");
+        touch(&old);
+        let insert = |path: &Path| {
+            f.db.insert_recording(NewRecording {
+                filename: "a.txt",
+                filepath: &path.to_string_lossy(),
+                created_at: "2026-01-01 10:00:00",
+                duration_secs: 1.0,
+                ollama_used: false,
+                ollama_model: None,
+                title: None,
+                tags: None,
+            })
+            .expect("insert")
+        };
+        insert(&old);
+        assert_eq!(f.db.rebase_snap_paths(&f.env).expect("rebase"), 0);
+        touch(&f.env.user_data.join("Scrivano/a.txt"));
+        assert_eq!(f.db.rebase_snap_paths(&f.env).expect("rebase"), 1);
+    }
+
+    #[test]
+    fn reading_a_recording_falls_back_to_the_rebased_file() {
+        let f = fixture();
+        let current = f.env.user_data.join("Scrivano/a.txt");
+        touch(&current);
+        let old = f.env.snap_dir().join("14/Scrivano/a.txt");
+        assert_eq!(
+            resolve_entry_path(&old.to_string_lossy(), Some(&f.env)),
+            current.to_string_lossy()
+        );
+        assert_eq!(resolve_entry_path("/r/a.txt", None), "/r/a.txt");
     }
 }

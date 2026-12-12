@@ -302,30 +302,55 @@ pub fn merge_draft(
 }
 
 /// Checks a new recordings folder before using it: absolute, a folder (created when
-/// missing) and writable. Returns the cleaned path.
+/// missing) and writable. Returns the cleaned path. Inside a snap, a folder of an older
+/// revision becomes the current one, and failures in places the snap rules forbid say
+/// so (see [`crate::snap_paths::classify_snap_location`]).
 ///
 /// # Errors
 /// A plain-Spanish reason.
 pub fn check_recordings_folder(text: &str) -> Result<PathBuf, String> {
+    check_recordings_folder_in(text, crate::snap_paths::SnapEnv::from_env().as_ref())
+}
+
+/// [`check_recordings_folder`] with an explicit snap environment (`None` outside a
+/// snap).
+///
+/// # Errors
+/// A plain-Spanish reason.
+pub fn check_recordings_folder_in(
+    text: &str,
+    snap: Option<&crate::snap_paths::SnapEnv>,
+) -> Result<PathBuf, String> {
+    use crate::snap_paths::{classify_snap_location, SnapLocation, SNAP_BLOCKED_MESSAGE};
     let text = text.trim();
     if text.is_empty() {
         return Err("Escribe la carpeta donde guardar las grabaciones.".into());
     }
-    let path = PathBuf::from(text);
+    let mut path = PathBuf::from(text);
     if !path.is_absolute() {
         return Err("Escribe la ruta completa de la carpeta (empieza por «/»).".into());
     }
+    if let Some(env) = snap {
+        path = crate::snap_paths::rebase_snap_revision_path(&path, env);
+    }
+    // What the snap rules forbid explains the failure better than "permissions".
+    let reason = |generic: &str| match snap {
+        Some(env) if classify_snap_location(&path, env) == SnapLocation::Blocked => {
+            SNAP_BLOCKED_MESSAGE.to_string()
+        }
+        _ => generic.to_string(),
+    };
     if path.exists() && !path.is_dir() {
         return Err("Esa ruta es un archivo, no una carpeta.".into());
     }
     std::fs::create_dir_all(&path)
-        .map_err(|_| "No se pudo crear la carpeta. Comprueba los permisos.".to_string())?;
+        .map_err(|_| reason("No se pudo crear la carpeta. Comprueba los permisos."))?;
     let probe = path.join(format!(".scrivano-prueba-{}", std::process::id()));
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&probe)
-        .map_err(|_| "No se puede escribir en esa carpeta. Elige otra.".to_string())?;
+        .map_err(|_| reason("No se puede escribir en esa carpeta. Elige otra."))?;
     let _ = std::fs::remove_file(&probe);
     Ok(path)
 }
@@ -523,5 +548,55 @@ mod tests {
         let file = dir.path().join("archivo");
         std::fs::write(&file, b"x").expect("write");
         assert!(check_recordings_folder(&file.to_string_lossy()).is_err());
+    }
+
+    #[test]
+    fn inside_a_snap_blocked_folders_explain_the_snap_rules() {
+        use crate::snap_paths::{SnapEnv, SNAP_BLOCKED_MESSAGE};
+        let dir = tempfile::tempdir().expect("temp dir");
+        let home = dir.path().join("home");
+        let env = SnapEnv {
+            real_home: home.clone(),
+            name: "scrivano".into(),
+            user_data: home.join("snap/scrivano/x4"),
+        };
+        // A hidden folder of the home that cannot be created (its parent is a file).
+        let blocker = home.join(".oculta");
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::write(&blocker, b"x").expect("file");
+        let hidden = blocker.join("rec");
+        assert_eq!(
+            check_recordings_folder_in(&hidden.to_string_lossy(), Some(&env)),
+            Err(SNAP_BLOCKED_MESSAGE.to_string())
+        );
+        // Outside a snap the same failure keeps the generic reason.
+        let plain = check_recordings_folder_in(&hidden.to_string_lossy(), None);
+        assert!(plain.is_err());
+        assert_ne!(plain, Err(SNAP_BLOCKED_MESSAGE.to_string()));
+        // A visible home folder that fails is not blamed on the snap rules.
+        let visible_blocker = home.join("archivo");
+        std::fs::write(&visible_blocker, b"x").expect("file");
+        let visible = visible_blocker.join("rec");
+        assert_ne!(
+            check_recordings_folder_in(&visible.to_string_lossy(), Some(&env)),
+            Err(SNAP_BLOCKED_MESSAGE.to_string())
+        );
+    }
+
+    #[test]
+    fn inside_a_snap_an_old_revision_folder_becomes_the_current_one() {
+        use crate::snap_paths::SnapEnv;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let home = dir.path().join("home");
+        let env = SnapEnv {
+            real_home: home.clone(),
+            name: "scrivano".into(),
+            user_data: home.join("snap/scrivano/x4"),
+        };
+        let old = home.join("snap/scrivano/14/Scrivano/recordings");
+        assert_eq!(
+            check_recordings_folder_in(&old.to_string_lossy(), Some(&env)),
+            Ok(env.user_data.join("Scrivano/recordings"))
+        );
     }
 }

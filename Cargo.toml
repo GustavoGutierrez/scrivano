@@ -34,6 +34,10 @@ raw-window-handle = "0.6"
 tray-icon = { version = "0.28", optional = true, default-features = false, features = ["ksni"] }
 # Checking that a tray host really shows the icon (StatusNotifierWatcher over D-Bus).
 zbus = { version = "5", optional = true, default-features = false, features = ["async-io", "blocking-api"] }
+# Native folder chooser through the XDG Desktop Portal (works inside strict snaps via
+# the `desktop` plug; no GTK). Driven by a blocking async-io executor on a worker thread.
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "file_chooser"] }
+async-io = "2"
 
 [dev-dependencies]
 tempfile = "3"

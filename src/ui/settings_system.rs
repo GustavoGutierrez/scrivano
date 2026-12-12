@@ -10,12 +10,14 @@ use egui_phosphor::regular as icons;
 
 use crate::appearance::ThemeMode;
 use crate::audio_devices::AppSettings;
+use crate::folder_picker::{self, PickOutcome, PickRequest};
 use crate::settings_store;
 use crate::shortcuts::{Chord, Keymap, Shortcut};
 use crate::trash_retention::{self, RETENTION_CHOICES};
 use crate::tray_model::TrayIconMode;
 
 use super::components::{self, ActionButton, ButtonKind, IconTextStyle, NoticeKind};
+use super::settings::PickTarget;
 use super::theme::*;
 use super::App;
 
@@ -194,9 +196,11 @@ impl App {
     }
 
     /// Recordings folder: shown, opened, and changed only after a check and a
-    /// confirmation. Existing recordings are never moved or deleted.
+    /// confirmation. "Elegir carpeta…" opens the desktop's folder chooser; "Escribir
+    /// ruta" is the fallback text field. Existing recordings are never moved or deleted.
     fn folder_card(&mut self, ui: &mut egui::Ui, s: &mut AppSettings) {
         let recording = self.is_recording();
+        let picking = self.sx.picker.is_some();
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             components::card_title_help(
@@ -207,7 +211,24 @@ impl App {
             );
             ui.label(body(&s.recordings_folder));
             ui.add_space(SPACE_8);
+            let confirming = self.sx.folder_confirm.is_some();
             ui.horizontal_wrapped(|ui| {
+                if !confirming
+                    && ui
+                        .add(
+                            ActionButton::new(ButtonKind::Primary, "Elegir carpeta…")
+                                .icon(icons::FOLDER_SIMPLE_PLUS)
+                                .enabled(!recording && !picking)
+                                .tooltip(change_tooltip(recording)),
+                        )
+                        .clicked()
+                {
+                    self.open_folder_picker(
+                        ui.ctx(),
+                        PickTarget::RecordingsFolder,
+                        &s.recordings_folder,
+                    );
+                }
                 if components::secondary_button(ui, Some(icons::FOLDER_OPEN), "Abrir carpeta")
                     .clicked()
                 {
@@ -215,16 +236,16 @@ impl App {
                         &self.settings.recordings_folder,
                     ));
                 }
-                if self.sx.folder_confirm.is_none()
+                if !confirming
                     && ui
                         .add(
-                            ActionButton::new(ButtonKind::Ghost, "Cambiar carpeta")
+                            ActionButton::new(ButtonKind::Ghost, "Escribir ruta")
                                 .icon(icons::PENCIL_SIMPLE)
                                 .enabled(!recording)
                                 .tooltip(if recording {
                                     "No disponible mientras grabas"
                                 } else {
-                                    "Elige otra carpeta para las grabaciones nuevas"
+                                    "Escribe la ruta de la carpeta a mano"
                                 }),
                         )
                         .clicked()
@@ -233,12 +254,25 @@ impl App {
                     self.sx.folder_error = None;
                 }
             });
+            self.picker_status(ui, PickTarget::RecordingsFolder);
             let Some(mut text) = self.sx.folder_confirm.take() else {
                 return;
             };
             ui.add_space(SPACE_12);
             components::field_label(ui, "Carpeta nueva");
             components::text_input(ui, &mut text, f32::INFINITY);
+            ui.add_space(SPACE_8);
+            if ui
+                .add(
+                    ActionButton::new(ButtonKind::Secondary, "Elegir carpeta…")
+                        .icon(icons::FOLDER_SIMPLE_PLUS)
+                        .enabled(!recording && !picking)
+                        .tooltip(change_tooltip(recording)),
+                )
+                .clicked()
+            {
+                self.open_folder_picker(ui.ctx(), PickTarget::RecordingsFolder, &text);
+            }
             ui.add_space(SPACE_8);
             components::callout(
                 ui,
@@ -247,6 +281,14 @@ impl App {
                  biblioteca. Solo las nuevas se guardarán en la carpeta nueva. Scrivano no \
                  mueve ni borra nada.",
             );
+            if crate::snap_paths::is_document_portal_path(std::path::Path::new(text.trim())) {
+                ui.add_space(SPACE_8);
+                components::callout(
+                    ui,
+                    NoticeKind::Info,
+                    crate::folder_picker::DOCUMENT_PORTAL_NOTE,
+                );
+            }
             if let Some(error) = &self.sx.folder_error {
                 ui.add_space(SPACE_8);
                 components::callout(ui, NoticeKind::Error, error);
@@ -260,6 +302,7 @@ impl App {
                         Ok(path) => {
                             s.recordings_folder = path.to_string_lossy().into_owned();
                             self.sx.folder_error = None;
+                            self.sx.picker_unavailable = None;
                             keep = false;
                         }
                         Err(reason) => self.sx.folder_error = Some(reason),
@@ -267,6 +310,7 @@ impl App {
                 }
                 if components::ghost_button(ui, None, "Cancelar").clicked() {
                     self.sx.folder_error = None;
+                    self.sx.picker_unavailable = None;
                     keep = false;
                 }
             });
@@ -274,6 +318,82 @@ impl App {
                 self.sx.folder_confirm = Some(text);
             }
         });
+    }
+
+    /// Opens the desktop's folder chooser for `target` (answer polled each frame).
+    fn open_folder_picker(&mut self, ctx: &egui::Context, target: PickTarget, start: &str) {
+        let title = match target {
+            PickTarget::RecordingsFolder => "Carpeta de grabaciones",
+            PickTarget::BackupFolder => "Carpeta para la copia de seguridad",
+        };
+        let request = PickRequest {
+            title: title.to_string(),
+            start: Some(PathBuf::from(start.trim())).filter(|p| p.is_absolute()),
+            parent_x11: self.x11_window,
+        };
+        let repaint = ctx.clone();
+        let rx = folder_picker::spawn(request, move || repaint.request_repaint());
+        self.sx.picker = Some((target, rx));
+        self.sx.picker_unavailable = None;
+    }
+
+    /// Applies the folder chooser's answer, if any. Returns `true` while it is open.
+    pub(super) fn poll_folder_picker(&mut self) -> bool {
+        let Some((target, rx)) = &self.sx.picker else {
+            return false;
+        };
+        let target = *target;
+        let outcome = match rx.try_recv() {
+            Ok(outcome) => outcome,
+            Err(mpsc::TryRecvError::Empty) => return true,
+            Err(mpsc::TryRecvError::Disconnected) => PickOutcome::Unavailable,
+        };
+        self.sx.picker = None;
+        match (outcome, target) {
+            (PickOutcome::Chosen(path), PickTarget::RecordingsFolder) => {
+                let text = path.to_string_lossy().into_owned();
+                // Check at once (only an existing folder: nothing is created before the
+                // confirmation) so a forbidden place is explained before confirming.
+                self.sx.folder_error = if path.is_dir() {
+                    settings_store::check_recordings_folder(&text).err()
+                } else {
+                    None
+                };
+                self.sx.folder_confirm = Some(text);
+            }
+            (PickOutcome::Chosen(path), PickTarget::BackupFolder) => {
+                self.sx.backup_dir = path.to_string_lossy().into_owned();
+                self.sx.backup_result = None;
+            }
+            (PickOutcome::Cancelled, _) => {}
+            (PickOutcome::Unavailable, target) => {
+                self.sx.picker_unavailable = Some(target);
+                if target == PickTarget::RecordingsFolder && self.sx.folder_confirm.is_none() {
+                    // Fall back to the text field.
+                    self.sx.folder_confirm = Some(self.settings.recordings_folder.clone());
+                    self.sx.folder_error = None;
+                }
+            }
+        }
+        false
+    }
+
+    /// "Waiting for the chooser" line or the "chooser unavailable" notice for `target`.
+    fn picker_status(&self, ui: &mut egui::Ui, target: PickTarget) {
+        if matches!(&self.sx.picker, Some((t, _)) if *t == target) {
+            ui.add_space(SPACE_8);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(meta(ui, "Elige la carpeta en la ventana del escritorio…"));
+            });
+        } else if self.sx.picker_unavailable == Some(target) {
+            ui.add_space(SPACE_8);
+            components::callout(
+                ui,
+                NoticeKind::Warning,
+                folder_picker::PICKER_UNAVAILABLE_MESSAGE,
+            );
+        }
     }
 
     /// "Vaciar la papelera automáticamente" (off by default; turning it on asks first).
@@ -356,7 +476,8 @@ impl App {
             components::field_label(ui, "Carpeta de destino");
             components::text_input(ui, &mut self.sx.backup_dir, f32::INFINITY);
             ui.add_space(SPACE_8);
-            ui.horizontal(|ui| {
+            let picking = self.sx.picker.is_some();
+            ui.horizontal_wrapped(|ui| {
                 if ui
                     .add(
                         ActionButton::new(ButtonKind::Secondary, "Crear copia")
@@ -368,10 +489,23 @@ impl App {
                 {
                     self.start_backup();
                 }
+                if ui
+                    .add(
+                        ActionButton::new(ButtonKind::Ghost, "Elegir carpeta…")
+                            .icon(icons::FOLDER_SIMPLE_PLUS)
+                            .enabled(!picking)
+                            .tooltip("Elige la carpeta de destino en el escritorio"),
+                    )
+                    .clicked()
+                {
+                    let start = self.sx.backup_dir.clone();
+                    self.open_folder_picker(ui.ctx(), PickTarget::BackupFolder, &start);
+                }
                 if running {
                     ui.spinner();
                 }
             });
+            self.picker_status(ui, PickTarget::BackupFolder);
             match &self.sx.backup_result {
                 Some(Ok((path, count))) => {
                     ui.add_space(SPACE_8);
@@ -434,6 +568,15 @@ impl App {
         });
         self.sx.backup = Some(rx);
         self.sx.backup_result = None;
+    }
+}
+
+/// Tooltip of the "choose another folder" buttons.
+fn change_tooltip(recording: bool) -> &'static str {
+    if recording {
+        "No disponible mientras grabas"
+    } else {
+        "Elige otra carpeta para las grabaciones nuevas"
     }
 }
 

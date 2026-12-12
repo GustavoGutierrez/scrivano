@@ -23,6 +23,7 @@ use egui_phosphor::regular as icons;
 use crate::appearance::ThemeMode;
 use crate::audio_devices::AppSettings;
 use crate::capture::{CaptureMode, TrackKind};
+use crate::folder_picker::PickOutcome;
 use crate::model_catalog::{self, ModelFile, SpeedReport};
 use crate::notebook::llm::ConnectionCheck;
 use crate::notebook::model::ArtifactKind;
@@ -72,6 +73,13 @@ impl Draft {
 /// Result of a background check started from the settings screen.
 pub(super) type Pending<T> = Option<Receiver<T>>;
 
+/// Field filled by the native folder chooser (see `crate::folder_picker`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PickTarget {
+    RecordingsFolder,
+    BackupFolder,
+}
+
 /// Settings screen state.
 pub(super) struct SettingsUi {
     pub(super) draft: Option<Draft>,
@@ -102,6 +110,10 @@ pub(super) struct SettingsUi {
     pub(super) backup_dir: String,
     pub(super) backup: Pending<Result<(PathBuf, usize), String>>,
     pub(super) backup_result: Option<Result<(PathBuf, usize), String>>,
+    /// Native folder chooser waiting for an answer, and which field it fills.
+    pub(super) picker: Option<(PickTarget, Receiver<PickOutcome>)>,
+    /// The chooser could not open for this field (the text field stays).
+    pub(super) picker_unavailable: Option<PickTarget>,
     /// Last automatic emptying of the trash.
     pub(super) purge_checked: Option<Instant>,
     /// Interface scale last applied to the egui context.
@@ -127,12 +139,17 @@ impl Default for SettingsUi {
             folder_error: None,
             folder_confirm: None,
             retention_confirm: None,
-            backup_dir: dirs::document_dir()
+            // Inside a snap `$HOME` is the per-revision data folder: offer the real home.
+            backup_dir: crate::snap_paths::SnapEnv::from_env()
+                .map(|env| env.real_home)
+                .or_else(dirs::document_dir)
                 .or_else(dirs::home_dir)
                 .map(|d| d.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             backup: None,
             backup_result: None,
+            picker: None,
+            picker_unavailable: None,
             purge_checked: None,
             applied_scale: None,
         }
@@ -275,6 +292,7 @@ impl App {
         self.sx.folder_confirm = None;
         self.sx.retention_confirm = None;
         self.sx.folder_error = None;
+        self.sx.picker_unavailable = None;
         self.sx.issues.clear();
         self.sx.notification = Some(("Cambios descartados".to_string(), false));
         self.ensure_settings_draft();
@@ -621,6 +639,7 @@ impl App {
             }
         }
         busy |= poll(&mut self.sx.backup, &mut self.sx.backup_result);
+        busy |= self.poll_folder_picker();
         if busy {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }

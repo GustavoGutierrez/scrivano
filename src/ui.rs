@@ -336,6 +336,8 @@ pub struct App {
     loaded_model: Option<String>,
     /// In-app keyboard shortcuts (defaults plus the ones changed in Ajustes → Sistema).
     keymap: crate::shortcuts::Keymap,
+    /// Our X11 window id, so native dialogs (folder chooser) open on top of it.
+    x11_window: Option<u32>,
 }
 
 impl App {
@@ -537,6 +539,12 @@ impl App {
             sx: settings::SettingsUi::default(),
             loaded_model,
             keymap,
+            x11_window: {
+                use raw_window_handle::HasWindowHandle;
+                cc.window_handle()
+                    .ok()
+                    .and_then(|h| crate::window_bridge::x11_window_id(h.as_raw()))
+            },
         };
         app.start_worker(&cc.egui_ctx);
         app

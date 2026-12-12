@@ -633,7 +633,14 @@ impl Default for AppSettings {
 
 impl AppSettings {
     pub fn load() -> Self {
-        let mut settings = Self::load_from(&Self::config_path());
+        let env = crate::snap_paths::SnapEnv::from_env();
+        let (mut settings, rebased) = Self::load_rebased(&Self::config_path(), env.as_ref());
+        if rebased {
+            // Keep the file in step so other readers see the current revision too.
+            if let Err(e) = settings.save() {
+                eprintln!("[settings] No se pudieron guardar las rutas actualizadas: {e:#}");
+            }
+        }
 
         // If the saved model path no longer exists (e.g. after reinstall or
         // moving the binary), find a valid model from the current search paths.
@@ -649,6 +656,33 @@ impl AppSettings {
         }
 
         settings
+    }
+
+    /// [`AppSettings::load_from`], then moves stored paths that point into an older snap
+    /// revision folder to the current one (see [`crate::snap_paths`]): the recordings
+    /// folder always (older revisions are read-only), the Whisper model when its copy in
+    /// the current revision exists or the old file is gone (same rule as the database). Returns whether anything changed.
+    pub fn load_rebased(
+        path: &std::path::Path,
+        env: Option<&crate::snap_paths::SnapEnv>,
+    ) -> (Self, bool) {
+        let mut settings = Self::load_from(path);
+        let Some(env) = env else {
+            return (settings, false);
+        };
+        let mut changed = false;
+        if let Some(folder) = crate::snap_paths::rebased_str(&settings.recordings_folder, env) {
+            settings.recordings_folder = folder;
+            changed = true;
+        }
+        if let Some(model) = crate::snap_paths::rebased_str(&settings.whisper_model, env) {
+            let old = std::path::Path::new(&settings.whisper_model);
+            if std::path::Path::new(&model).exists() || !old.exists() {
+                settings.whisper_model = model;
+                changed = true;
+            }
+        }
+        (settings, changed)
     }
 
     /// Reads `path` (defaults when missing or unreadable). Invalid values are replaced
@@ -1045,5 +1079,52 @@ mod tests {
             Some("Ctrl+Alt+M")
         );
         assert!(back.auto_artifacts.is_empty());
+    }
+
+    #[test]
+    fn loading_rebases_paths_of_an_old_snap_revision() {
+        use crate::snap_paths::SnapEnv;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join("home");
+        let env = SnapEnv {
+            real_home: home.clone(),
+            name: "scrivano".into(),
+            user_data: home.join("snap/scrivano/x4"),
+        };
+        let model = env.user_data.join("models/m.bin");
+        std::fs::create_dir_all(model.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&model, b"x").expect("model");
+        // The old revision still has its copy (snapd keeps a few): the current wins.
+        let old_model = home.join("snap/scrivano/x3/models/m.bin");
+        std::fs::create_dir_all(old_model.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&old_model, b"x").expect("old model");
+        let path = dir.path().join("settings.toml");
+        let old = home.join("snap/scrivano/14");
+        std::fs::write(
+            &path,
+            format!(
+                "recordings_folder = \"{}/Scrivano/recordings\"\n\
+                 whisper_model = \"{}/models/m.bin\"\n",
+                old.display(),
+                home.join("snap/scrivano/x3").display()
+            ),
+        )
+        .expect("write");
+
+        let (settings, changed) = AppSettings::load_rebased(&path, Some(&env));
+        assert!(changed);
+        assert_eq!(
+            settings.recordings_folder,
+            env.user_data.join("Scrivano/recordings").to_string_lossy()
+        );
+        assert_eq!(settings.whisper_model, model.to_string_lossy());
+
+        // Outside a snap nothing changes.
+        let (plain, changed) = AppSettings::load_rebased(&path, None);
+        assert!(!changed);
+        assert_eq!(
+            plain.recordings_folder,
+            format!("{}/Scrivano/recordings", old.display())
+        );
     }
 }
