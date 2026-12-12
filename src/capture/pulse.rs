@@ -561,6 +561,9 @@ fn run_stream(
                     if corked {
                         conn.stream.uncork(None);
                         corked = false;
+                        // The stall timer restarts with the stream: a pause longer than
+                        // STALL_RECONNECT must not count as "no data" right on resume.
+                        last_data = Instant::now();
                     }
                     // Start or resume: a new segment, anchored again on its first fragment.
                     timeline.reset();
