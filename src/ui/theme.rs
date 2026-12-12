@@ -50,6 +50,8 @@ pub struct Palette {
     pub track_mic: Color32,
     /// System-audio track (waveforms, meters).
     pub track_system: Color32,
+    /// Background behind search matches in text. `text` stays readable on it.
+    pub highlight: Color32,
 }
 
 impl Palette {
@@ -76,6 +78,7 @@ impl Palette {
         warning: Color32::from_rgb(0x8A, 0x5A, 0x00),
         track_mic: Color32::from_rgb(0x00, 0x87, 0x58),
         track_system: Color32::from_rgb(0x11, 0x68, 0x9B),
+        highlight: Color32::from_rgb(0xFB, 0xE6, 0xA2),
     };
 
     pub const DARK: Palette = Palette {
@@ -101,6 +104,7 @@ impl Palette {
         warning: Color32::from_rgb(0xF5, 0xB8, 0x3D),
         track_mic: Color32::from_rgb(0x45, 0xE3, 0xA0),
         track_system: Color32::from_rgb(0x68, 0xC4, 0xFF),
+        highlight: Color32::from_rgb(0x5C, 0x46, 0x00),
     };
 
     /// Palette for a resolved theme.
@@ -182,6 +186,20 @@ pub const PROMPT_EDITOR_HEIGHT: f32 = 96.0;
 pub const VOLUME_SLIDER_WIDTH: f32 = 96.0;
 /// Width of the logo image in the sidebar header.
 pub const LOGO_SIZE: f32 = 40.0;
+/// Below this width of the central column the detail header and the player stack
+/// their parts on two lines.
+pub const COMPACT_WIDTH: f32 = 720.0;
+/// Height of the player waveform.
+pub const WAVEFORM_HEIGHT: f32 = 44.0;
+/// Width of one waveform bar and of the gap after it.
+pub const WAVEFORM_BAR_WIDTH: f32 = 2.0;
+pub const WAVEFORM_BAR_GAP: f32 = 1.0;
+/// Thickness of the selected tab underline.
+pub const TAB_UNDERLINE: f32 = 3.0;
+/// Height of a library group header row (button plus spacing).
+pub const GROUP_HEADER_HEIGHT: f32 = 44.0;
+/// Width of the transcript timestamp column.
+pub const TIMESTAMP_WIDTH: f32 = 84.0;
 
 /// Decorative 1 pt border.
 pub fn border_stroke(ui: &Ui) -> Stroke {
@@ -286,6 +304,7 @@ mod tests {
                 ("surface", p.surface),
                 ("surface_hover", p.surface_hover),
                 ("selection", p.selection),
+                ("highlight", p.highlight),
             ] {
                 assert_min(name, &format!("text/{bg_name}"), p.text, bg, TEXT_MIN);
             }

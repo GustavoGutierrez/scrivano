@@ -4,7 +4,10 @@
 //! - `shell`: panels, theme sync, shortcuts, recording strip, delete dialog
 //! - `library`: left sidebar (search, groups, rows) and settings navigation
 //! - `recording`: recorder view (central)
-//! - `detail`: selected recording (central)
+//! - `detail`: selected recording (central): header and tabs
+//! - `transcript`: transcript tab (search, timestamps, reversible edits)
+//! - `player`: single bottom player (waveform, seek, speed, volume)
+//! - `trash`: trash screen and permanent-delete confirmation
 //! - `settings` / `about`: settings sections (central)
 //! - `actions` / `lifecycle`: non-rendering behaviour
 
@@ -23,8 +26,8 @@ use whisper_rs::WhisperContext;
 use crate::appearance::{detect_desktop_theme, ResolvedTheme};
 use crate::audio_chunker::AudioChunker;
 use crate::audio_devices::{get_input_devices, get_output_devices, scan_models, AppSettings};
-use crate::database::{Database, RecordingEntry, Summary};
-use crate::library_index::DateGroup;
+use crate::database::{Database, RecordingEntry, Summary, TranscriptSegment};
+use crate::library_index::{DateGroup, LibraryRow, Selection};
 use crate::ollama;
 use crate::recording_filter::{sanitize_filter, RecordingFilter};
 use crate::recording_session::{ManifestEntry, RecordingSession};
@@ -41,6 +44,8 @@ mod detail;
 mod library;
 #[path = "ui/lifecycle.rs"]
 mod lifecycle;
+#[path = "ui/player.rs"]
+mod player;
 #[path = "ui/recording.rs"]
 mod recording;
 #[path = "ui/settings.rs"]
@@ -51,12 +56,19 @@ mod shell;
 mod spectrum;
 #[path = "ui/theme.rs"]
 mod theme;
+#[path = "ui/transcript.rs"]
+mod transcript;
+#[path = "ui/trash.rs"]
+mod trash;
 
 /// Font family name under which the Phosphor *Fill* variant is registered.
 const PHOSPHOR_FILL_FAMILY: &str = "phosphor-fill";
 
 /// Logo shown in the sidebar header and used as the window icon.
 pub const LOGO_PNG: &[u8] = include_bytes!("../assets/favicons/favicon-192x192.png");
+
+/// High-resolution logo (rendered from `assets/Scrivano.svg`) for the sidebar header.
+const SIDEBAR_LOGO_PNG: &[u8] = include_bytes!("../assets/favicons/favicon-512x512.png");
 
 // ── App struct ────────────────────────────────────────────────────────────────
 
@@ -75,6 +87,65 @@ enum SettingsSection {
     Summaries,
     Prompts,
     System,
+}
+
+/// Tab of the recording detail view. All tabs show the same recording.
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
+enum DetailTab {
+    Summary,
+    Transcript,
+    Tasks,
+    Decisions,
+}
+
+/// Summary shown in the "Resumen" tab when both exist.
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
+enum SummaryVariant {
+    Executive,
+    Complete,
+}
+
+/// Message shown at the top of the central panel (errors in plain Spanish, undo).
+#[derive(Debug, Clone)]
+struct Notice {
+    kind: components::NoticeKind,
+    text: String,
+    /// Recordings that "Deshacer" brings back from the trash.
+    undo_trash: Vec<i64>,
+}
+
+/// Segment being edited in the transcript tab.
+#[derive(Debug, Clone)]
+struct SegmentEdit {
+    segment_id: i64,
+    buffer: String,
+    focus_pending: bool,
+}
+
+/// Waveform peaks of one recording, computed in a background thread.
+#[derive(Debug, Clone)]
+enum PeaksState {
+    Loading,
+    Ready(crate::waveform::WavPeaks),
+    Failed,
+}
+
+/// Library rows built for one combination of inputs (rebuilt only when one changes).
+struct LibraryRowsCache {
+    key: (
+        u64,
+        String,
+        RecordingFilter,
+        Vec<DateGroup>,
+        chrono::NaiveDate,
+    ),
+    /// Ids of the rows shown as items, top to bottom (order of Shift+click ranges).
+    visible_ids: Vec<i64>,
+    /// Index in `App::recordings` of every filtered entry; `LibraryRow::Item(i)` refers
+    /// to `item_indices[i]`. Valid while the generation in `key` is current.
+    item_indices: Vec<usize>,
+    rows: Vec<LibraryRow>,
+    offsets: Vec<f32>,
 }
 
 type PendingHighlight = (f64, Option<String>);
@@ -106,11 +177,36 @@ pub struct App {
     library_query: String,
     focus_search_pending: bool,
     collapsed_groups: HashSet<DateGroup>,
+    /// Multi-selection of the library (Ctrl/Shift + click).
+    library_selection: Selection,
+    library_rows_cache: Option<LibraryRowsCache>,
+    /// Bumped on every reload so cached rows are rebuilt.
+    recordings_generation: u64,
+    /// Central panel shows the trash.
+    show_trash: bool,
+    trash_entries: Vec<RecordingEntry>,
+    /// Recordings waiting for the permanent-delete confirmation.
+    pending_purge: Option<Vec<i64>>,
+    notice: Option<Notice>,
+    /// `egui` time when the current notice first showed (for auto-hide).
+    notice_shown_at: Option<f64>,
+    // ── Detail view ───────────────────────────────────────────────────────────
+    detail_tab: DetailTab,
+    summary_variant: SummaryVariant,
+    transcript_query: String,
+    /// Transcript segments of the selected recording, cached by recording id.
+    segments_cache: Option<(i64, Vec<TranscriptSegment>)>,
+    segment_edit: Option<SegmentEdit>,
+    /// Last segment highlighted while playing (to scroll only when it changes).
+    last_active_segment: Option<(i64, usize)>,
     // ── Theme ─────────────────────────────────────────────────────────────────
     applied_theme: Option<AppliedTheme>,
     desktop_theme: Option<ResolvedTheme>,
     window_focused: bool,
-    logo: Option<egui::TextureHandle>,
+    /// Sidebar logo texture and the `pixels_per_point` it was rasterized for.
+    logo: Option<(egui::TextureHandle, f32)>,
+    /// Decoded 512 px logo, kept to re-rasterize when the display scale changes.
+    logo_source: Option<image::RgbaImage>,
     // ── Devices and models ───────────────────────────────────────────────────
     input_devices: Vec<(String, String)>,
     output_devices: Vec<(String, String)>,
@@ -144,8 +240,6 @@ pub struct App {
     recordings: Vec<RecordingEntry>,
     recordings_dirty: Arc<AtomicBool>,
     current_summary_recording_id: Option<i64>,
-    /// Recording waiting for delete confirmation.
-    pending_delete: Option<i64>,
     /// Transcript text of the selected recording, cached by recording id.
     detail_transcript: Option<(i64, String)>,
     // ── Recording organization (rename / favorites / categories) ────────────
@@ -162,6 +256,14 @@ pub struct App {
     // ── Notifications ─────────────────────────────────────────────────────
     config_save_notification: Option<(String, bool)>, // (message, is_error)
     playback_volume: f32,
+    playback_muted: bool,
+    playback_speed: f32,
+    /// Waveform position being dragged (0..=1), applied when the drag ends.
+    waveform_drag: Option<f32>,
+    /// Chosen moment of the selected recording when there is no playback
+    /// ("Copiar tiempo" in builds without the player).
+    player_cursor: (i64, f64),
+    waveform_peaks: Arc<Mutex<HashMap<i64, PeaksState>>>,
     // ── Summaries ──────────────────────────────────────────────────────────
     summaries_cache: HashMap<i64, Vec<Summary>>,
     generating_summaries: Arc<Mutex<HashMap<i64, Vec<String>>>>, // recording_id -> templates
@@ -269,7 +371,7 @@ impl App {
         settings: AppSettings,
     ) -> Self {
         install_fonts(&cc.egui_ctx);
-        let logo = load_logo(&cc.egui_ctx);
+        let logo_source = decode_sidebar_logo();
 
         let input_devices: Vec<(String, String)> = get_input_devices()
             .into_iter()
@@ -335,6 +437,10 @@ impl App {
             .as_ref()
             .and_then(|d| d.list_categories().ok())
             .unwrap_or_default();
+        let trash_entries = db
+            .as_ref()
+            .and_then(|d| d.list_trash().ok())
+            .unwrap_or_default();
         // Nothing recorded yet: start on the recorder so the first action is obvious.
         let show_recorder = recordings.is_empty();
 
@@ -355,10 +461,25 @@ impl App {
             library_query: String::new(),
             focus_search_pending: false,
             collapsed_groups: HashSet::new(),
+            library_selection: Selection::default(),
+            library_rows_cache: None,
+            recordings_generation: 0,
+            show_trash: false,
+            trash_entries,
+            pending_purge: None,
+            notice: None,
+            notice_shown_at: None,
+            detail_tab: DetailTab::Summary,
+            summary_variant: SummaryVariant::Executive,
+            transcript_query: String::new(),
+            segments_cache: None,
+            segment_edit: None,
+            last_active_segment: None,
             applied_theme: None,
             desktop_theme: detect_desktop_theme(),
             window_focused: true,
-            logo,
+            logo: None,
+            logo_source,
             input_devices,
             output_devices,
             selected_input_index,
@@ -384,7 +505,6 @@ impl App {
             recordings,
             recordings_dirty: Arc::new(AtomicBool::new(false)),
             current_summary_recording_id: None,
-            pending_delete: None,
             detail_transcript: None,
             recording_categories,
             recording_filter: RecordingFilter::All,
@@ -396,6 +516,11 @@ impl App {
             audio_player: crate::playback::AudioPlayer::new(),
             current_playing_id: None,
             playback_volume: 0.8,
+            playback_muted: false,
+            playback_speed: 1.0,
+            waveform_drag: None,
+            player_cursor: (0, 0.0),
+            waveform_peaks: Arc::new(Mutex::new(HashMap::new())),
             config_save_notification: None,
             summaries_cache: HashMap::new(),
             generating_summaries: Arc::new(Mutex::new(HashMap::new())),
@@ -412,13 +537,35 @@ impl App {
 
     fn reload_recordings(&mut self) {
         let previous_max_id = self.recordings.iter().map(|r| r.id).max();
+        let mut failed = false;
         if let Some(db) = &self.db {
-            self.recordings = db.list_recordings().unwrap_or_default();
+            match db.list_recordings() {
+                Ok(recordings) => self.recordings = recordings,
+                Err(e) => {
+                    eprintln!("[db] Error cargando grabaciones: {}", e);
+                    failed = true;
+                }
+            }
+            match db.list_trash() {
+                Ok(trash) => self.trash_entries = trash,
+                Err(e) => {
+                    eprintln!("[db] Error cargando la papelera: {}", e);
+                    failed = true;
+                }
+            }
             match db.list_categories() {
                 Ok(categories) => self.recording_categories = categories,
                 Err(e) => eprintln!("[db] Error cargando categorías: {}", e),
             }
         }
+        if failed {
+            self.show_error("No se pudo leer la biblioteca. Cierra y vuelve a abrir Scrivano.");
+        }
+        self.recordings_generation = self.recordings_generation.wrapping_add(1);
+        let existing: HashSet<i64> = self.recordings.iter().map(|r| r.id).collect();
+        self.library_selection
+            .ids
+            .retain(|id| existing.contains(id));
         self.recording_filter = sanitize_filter(
             std::mem::take(&mut self.recording_filter),
             &self.recording_categories,
@@ -442,11 +589,42 @@ impl App {
     fn select_recording(&mut self, id: Option<i64>) {
         if self.selected_recording_id != id {
             self.cancel_rename();
+            self.segment_edit = None;
+            self.transcript_query.clear();
+            self.waveform_drag = None;
+            // One player: switching recordings stops the previous one.
+            if self.current_playing_id.is_some() && self.current_playing_id != id {
+                self.stop_playback();
+            }
         }
         self.selected_recording_id = id;
+        self.library_selection = Selection {
+            ids: id.into_iter().collect(),
+            anchor: id,
+        };
         self.show_recorder = false;
+        self.show_trash = false;
         self.shell_view = ShellView::Library;
         self.library_open_narrow = false;
+    }
+
+    /// Shows an error at the top of the central panel (already in plain Spanish).
+    fn show_error(&mut self, text: &str) {
+        self.notice_shown_at = None;
+        self.notice = Some(Notice {
+            kind: components::NoticeKind::Error,
+            text: text.to_string(),
+            undo_trash: Vec::new(),
+        });
+    }
+
+    fn show_info(&mut self, text: &str) {
+        self.notice_shown_at = None;
+        self.notice = Some(Notice {
+            kind: components::NoticeKind::Info,
+            text: text.to_string(),
+            undo_trash: Vec::new(),
+        });
     }
 
     fn refresh_audio_devices(&mut self) {
@@ -545,12 +723,52 @@ fn font_definitions() -> egui::FontDefinitions {
     fonts
 }
 
-/// Decodes the embedded logo into a texture. Returns `None` (no logo) if decoding fails.
-fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
-    let image = image::load_from_memory(LOGO_PNG).ok()?.to_rgba8();
-    let size = [image.width() as usize, image.height() as usize];
-    let color = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
-    Some(ctx.load_texture("scrivano-logo", color, egui::TextureOptions::LINEAR))
+/// Physical pixel size of the sidebar logo for a logical size and a display scale.
+fn logo_pixel_size(logo_pt: f32, ppp: f32) -> u32 {
+    let px = (logo_pt * ppp).round();
+    if px.is_finite() && px >= 1.0 {
+        px as u32
+    } else {
+        1
+    }
+}
+
+/// Decodes the high-resolution sidebar logo. Returns `None` (no logo) if decoding fails.
+fn decode_sidebar_logo() -> Option<image::RgbaImage> {
+    match image::load_from_memory(SIDEBAR_LOGO_PNG) {
+        Ok(image) => Some(image.to_rgba8()),
+        Err(e) => {
+            eprintln!("[ui] No se pudo cargar el logo: {}", e);
+            None
+        }
+    }
+}
+
+/// Uploads `source` resized (Lanczos3) to exactly `px` × `px` physical pixels, so the
+/// GPU never minifies it (no mipmaps in egui → aliasing).
+fn rasterize_logo(ctx: &egui::Context, source: &image::RgbaImage, px: u32) -> egui::TextureHandle {
+    let resized = image::imageops::resize(source, px, px, image::imageops::FilterType::Lanczos3);
+    let size = [resized.width() as usize, resized.height() as usize];
+    let color = egui::ColorImage::from_rgba_unmultiplied(size, resized.as_raw());
+    ctx.load_texture("scrivano-logo", color, egui::TextureOptions::LINEAR)
+}
+
+impl App {
+    /// Sidebar logo texture for the current display scale; rebuilt when it changes
+    /// (moving the window to another monitor, scale settings).
+    fn sidebar_logo(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
+        let source = self.logo_source.as_ref()?;
+        let ppp = ctx.pixels_per_point();
+        let stale = self
+            .logo
+            .as_ref()
+            .is_none_or(|(_, built_for)| (*built_for - ppp).abs() > f32::EPSILON);
+        if stale {
+            let px = logo_pixel_size(theme::LOGO_SIZE, ppp);
+            self.logo = Some((rasterize_logo(ctx, source, px), ppp));
+        }
+        self.logo.as_ref().map(|(texture, _)| texture.clone())
+    }
 }
 
 // ── UI helpers ────────────────────────────────────────────────────────────────
@@ -640,8 +858,8 @@ fn char_prefix(text: &str, max_chars: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::{
-        char_prefix, choose_capture_source, font_definitions, truncate_with_ellipsis, ChunkUiState,
-        PHOSPHOR_FILL_FAMILY,
+        char_prefix, choose_capture_source, font_definitions, logo_pixel_size,
+        truncate_with_ellipsis, ChunkUiState, PHOSPHOR_FILL_FAMILY,
     };
 
     #[test]
@@ -661,6 +879,16 @@ mod tests {
                 assert!(galley.size().x > 0.0);
             });
         });
+    }
+
+    #[test]
+    fn logo_pixel_size_matches_the_display_scale() {
+        assert_eq!(logo_pixel_size(40.0, 1.0), 40);
+        assert_eq!(logo_pixel_size(40.0, 1.25), 50);
+        assert_eq!(logo_pixel_size(40.0, 2.0), 80);
+        assert_eq!(logo_pixel_size(40.0, 1.1), 44);
+        assert_eq!(logo_pixel_size(0.0, 1.0), 1, "never zero");
+        assert_eq!(logo_pixel_size(40.0, f32::NAN), 1);
     }
 
     #[test]

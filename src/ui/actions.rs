@@ -7,52 +7,49 @@ use super::{format_srt_timestamp, format_time_simple, format_vtt_timestamp, App}
 use crate::database::{Database, RecordingEntry};
 
 impl App {
-    /// Plays, pauses or resumes `entry`. Only compiled with the `audio-playback` feature.
+    /// Plays, pauses or resumes `entry`. Errors are shown to the user.
     #[cfg(feature = "audio-playback")]
     pub(super) fn toggle_playback(&mut self, entry: &RecordingEntry) {
-        #[cfg(feature = "audio-playback")]
-        {
-            // Find the .wav file for this recording
-            let wav_path = entry.filepath.replace(".txt", ".wav");
+        let Some(player) = self.audio_player.as_mut() else {
+            self.show_error("No se encontró una salida de sonido para reproducir el audio.");
+            return;
+        };
+        if self.current_playing_id == Some(entry.id) {
+            if player.is_playing() {
+                player.pause();
+                return;
+            }
+            if player.is_paused() {
+                player.resume();
+                return;
+            }
+        }
+        self.start_playback(entry, None);
+    }
 
-            if let Some(ref mut player) = self.audio_player {
-                if self.current_playing_id == Some(entry.id) {
-                    if player.is_playing() {
-                        player.pause();
-                    } else if player.is_paused() {
-                        player.resume();
-                    } else {
-                        // Start playing from beginning - use .wav file
-                        if std::path::Path::new(&wav_path).exists() {
-                            match player.play(&wav_path) {
-                                Ok(_) => {
-                                    self.current_playing_id = Some(entry.id);
-                                }
-                                Err(e) => {
-                                    eprintln!("[playback] Error starting playback: {e}");
-                                }
-                            }
-                        } else {
-                            eprintln!("[playback] WAV file not found: {}", wav_path);
-                        }
-                    }
-                } else {
-                    // Play new file - use .wav file
-                    if std::path::Path::new(&wav_path).exists() {
-                        match player.play(&wav_path) {
-                            Ok(_) => {
-                                self.current_playing_id = Some(entry.id);
-                            }
-                            Err(e) => {
-                                eprintln!("[playback] Error starting playback: {e}");
-                            }
-                        }
-                    } else {
-                        eprintln!("[playback] WAV file not found: {}", wav_path);
-                    }
-                }
-            } else {
-                eprintln!("[playback] Audio player backend is not available");
+    /// Starts `entry` from the beginning, or from `from_secs`.
+    #[cfg(feature = "audio-playback")]
+    pub(super) fn start_playback(&mut self, entry: &RecordingEntry, from_secs: Option<f64>) {
+        let wav_path = wav_path_of(entry);
+        if !std::path::Path::new(&wav_path).exists() {
+            eprintln!("[playback] WAV file not found: {}", wav_path);
+            self.show_error("No se encontró el archivo de audio de esta grabación.");
+            return;
+        }
+        let Some(player) = self.audio_player.as_mut() else {
+            self.show_error("No se encontró una salida de sonido para reproducir el audio.");
+            return;
+        };
+        player.set_speed(self.playback_speed);
+        if let Err(e) = player.play(&wav_path) {
+            eprintln!("[playback] Error starting playback: {e:#}");
+            self.show_error("No se pudo reproducir el audio. Comprueba que el archivo existe.");
+            return;
+        }
+        self.current_playing_id = Some(entry.id);
+        if let Some(secs) = from_secs.filter(|s| *s > 0.0) {
+            if let Err(e) = player.seek(secs) {
+                eprintln!("[playback] Error seeking to {secs:.1}s: {e:#}");
             }
         }
     }
@@ -67,85 +64,34 @@ impl App {
         }
     }
 
-    pub(super) fn delete_recording(&mut self, recording_id: i64) {
-        eprintln!(
-            "[delete] Iniciando eliminación de grabación {}",
-            recording_id
-        );
-
-        // Find the recording to get file paths
-        let recording = self
-            .recordings
-            .iter()
-            .find(|r| r.id == recording_id)
-            .cloned();
-
-        if let Some(rec) = recording {
-            // Delete associated files
-            let base_path = rec.filepath.replace(".txt", "");
-
-            // Files to delete
-            let files_to_delete = vec![
-                format!("{}.txt", base_path),
-                format!("{}.wav", base_path),
-                format!("{}.mp3", base_path),
-                format!("{}.flac", base_path),
-            ];
-
-            for file_path in files_to_delete {
-                if std::path::Path::new(&file_path).exists() {
-                    match std::fs::remove_file(&file_path) {
-                        Ok(_) => eprintln!("[delete] Archivo eliminado: {}", file_path),
-                        Err(e) => eprintln!("[delete] Error eliminando {}: {}", file_path, e),
-                    }
+    /// Writes the transcript of `entry` in `format` next to the recording and opens it.
+    pub(super) fn export_recording_transcript(&mut self, entry: &RecordingEntry, format: &str) {
+        match self.write_transcript_export(entry, format) {
+            Ok(path) => {
+                if let Err(e) = std::process::Command::new("xdg-open").arg(&path).spawn() {
+                    eprintln!("[export] No se pudo abrir {}: {}", path, e);
                 }
+                let name = std::path::Path::new(&path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or(path);
+                self.show_info(&format!("Se guardó «{}» junto a la grabación.", name));
             }
-
-            // Delete from database
-            if let Some(db) = &self.db {
-                match db.delete_recording(recording_id) {
-                    Ok(_) => {
-                        eprintln!(
-                            "[delete] Grabación {} eliminada de la base de datos",
-                            recording_id
-                        );
-                    }
-                    Err(e) => {
-                        eprintln!("[delete] Error eliminando de DB: {}", e);
-                    }
-                }
+            Err(e) => {
+                eprintln!("[export] Error exportando {}: {}", entry.id, e);
+                self.show_error(
+                    "No se pudo guardar la exportación. Comprueba que la carpeta de \
+                     grabaciones existe y tiene espacio.",
+                );
             }
-
-            // Clear from cache
-            self.summaries_cache.remove(&recording_id);
-
-            // Reload recordings list
-            self.reload_recordings();
-
-            // If currently playing this recording, stop playback
-            if self.current_playing_id == Some(recording_id) {
-                self.stop_playback();
-            }
-
-            // If this was selected, clear the detail view
-            if self.selected_recording_id == Some(recording_id) {
-                self.selected_recording_id = None;
-                self.detail_transcript = None;
-            }
-
-            // Leave rename mode if the renamed recording no longer exists
-            if self.editing_recording_id == Some(recording_id) {
-                self.cancel_rename();
-            }
-
-            eprintln!(
-                "[delete] Eliminación completada para grabación {}",
-                recording_id
-            );
         }
     }
 
-    pub(super) fn export_recording_transcript(&self, entry: &RecordingEntry, format: &str) {
+    fn write_transcript_export(
+        &self,
+        entry: &RecordingEntry,
+        format: &str,
+    ) -> std::io::Result<String> {
         let folder = std::path::Path::new(&entry.filepath)
             .parent()
             .map(|p| p.to_string_lossy().to_string())
@@ -158,18 +104,14 @@ impl App {
 
         let transcript_text = std::fs::read_to_string(&entry.filepath).unwrap_or_default();
 
-        // Load segments and highlights from database for SRT/VTT/JSON
-        let db_path = dirs::config_dir()
-            .unwrap_or_else(|| std::path::PathBuf::from("."))
-            .join("Scrivano")
-            .join("recordings.db");
-
-        let (segments, highlights) = if let Ok(db) = Database::open(&db_path) {
-            let segs = db.get_segments_by_recording(entry.id).unwrap_or_default();
-            let highs = db.get_highlights_by_recording(entry.id).unwrap_or_default();
-            (segs, highs)
-        } else {
-            (Vec::new(), Vec::new())
+        // Segments (with the user's edits) and highlights for MD/JSON/SRT/VTT. TXT and MD
+        // keep the saved file, which may hold the text improved by the local AI.
+        let (segments, highlights) = match &self.db {
+            Some(db) => (
+                db.get_segments_by_recording(entry.id).unwrap_or_default(),
+                db.get_highlights_by_recording(entry.id).unwrap_or_default(),
+            ),
+            None => (Vec::new(), Vec::new()),
         };
 
         let (final_text, ext) = match format {
@@ -220,7 +162,7 @@ impl App {
                         serde_json::json!({
                             "start_sec": s.start_sec,
                             "end_sec": s.end_sec,
-                            "text": s.text,
+                            "text": s.display_text(),
                         })
                     }).collect::<Vec<_>>(),
                 });
@@ -241,7 +183,7 @@ impl App {
                             i + 1,
                             start,
                             end,
-                            segment.text
+                            segment.display_text()
                         ));
                     }
                 } else {
@@ -263,7 +205,7 @@ impl App {
                             i + 1,
                             start,
                             end,
-                            segment.text
+                            segment.display_text()
                         ));
                     }
                 } else {
@@ -279,11 +221,8 @@ impl App {
         };
 
         let output_path = format!("{}/export_{}_{}.{}", folder, entry.id, timestamp, ext);
-        if std::fs::write(&output_path, &final_text).is_ok() {
-            let _ = std::process::Command::new("xdg-open")
-                .arg(&output_path)
-                .spawn();
-        }
+        std::fs::write(&output_path, &final_text)?;
+        Ok(output_path)
     }
 
     pub(super) fn export_recording_audio(&self, entry: &RecordingEntry, format: &str) {
@@ -297,6 +236,23 @@ impl App {
         }
     }
 
+    /// Creates again every summary the recording already has (or the executive one).
+    pub(super) fn regenerate_summaries(&mut self, recording_id: i64) {
+        let mut templates: Vec<String> = self
+            .load_summaries(recording_id)
+            .iter()
+            .map(|s| s.template.clone())
+            .collect();
+        templates.sort();
+        templates.dedup();
+        if templates.is_empty() {
+            templates.push("executive".to_string());
+        }
+        for template in templates {
+            self.generate_summary_for_recording(recording_id, &template);
+        }
+    }
+
     pub(super) fn generate_summary_for_recording(&mut self, recording_id: i64, template: &str) {
         eprintln!("[summary] ===== INICIANDO GENERACIÓN =====");
         eprintln!(
@@ -306,6 +262,18 @@ impl App {
 
         if !self.ollama_available {
             eprintln!("[summary] ERROR: Ollama no está disponible");
+            self.show_error("Para crear resúmenes hace falta la IA local (Ollama) en marcha.");
+            return;
+        }
+        let already_running = self
+            .generating_summaries
+            .lock()
+            .map(|g| {
+                g.get(&recording_id)
+                    .is_some_and(|t| t.iter().any(|t| t == template))
+            })
+            .unwrap_or(false);
+        if already_running {
             return;
         }
 
@@ -323,6 +291,7 @@ impl App {
             eprintln!("[summary] Transcript length: {} chars", transcript.len());
             if transcript.is_empty() {
                 eprintln!("[summary] ERROR: Transcripción vacía");
+                self.show_error("Esta grabación no tiene texto, así que no se puede resumir.");
                 return;
             }
 
@@ -346,11 +315,12 @@ impl App {
             };
 
             // Mark this summary as generating
-            {
-                let mut gen = self.generating_summaries.lock().unwrap();
-                gen.entry(recording_id)
+            match self.generating_summaries.lock() {
+                Ok(mut gen) => gen
+                    .entry(recording_id)
                     .or_default()
-                    .push(template.to_string());
+                    .push(template.to_string()),
+                Err(e) => eprintln!("[summary] Estado de generación bloqueado: {}", e),
             }
 
             // Clear cache to force reload when generation completes
@@ -470,8 +440,7 @@ impl App {
                 }
 
                 // Remove from generating list and mark complete
-                {
-                    let mut gen = generating_clone.lock().unwrap();
+                if let Ok(mut gen) = generating_clone.lock() {
                     if let Some(templates) = gen.get_mut(&recording_id_copy) {
                         templates.retain(|t| t != &template_string);
                         if templates.is_empty() {
@@ -490,4 +459,9 @@ impl App {
             );
         }
     }
+}
+
+/// Audio file of a recording (the transcript path with a `.wav` extension).
+pub(super) fn wav_path_of(entry: &RecordingEntry) -> String {
+    entry.filepath.replace(".txt", ".wav")
 }

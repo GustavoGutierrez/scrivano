@@ -233,27 +233,12 @@ impl<'a> ActionButton<'a> {
     }
 
     fn layout(&self, ui: &Ui, color: Color32) -> std::sync::Arc<egui::Galley> {
-        let mut job = LayoutJob::default();
-        let text_format = |size: f32| TextFormat {
-            font_id: FontId::proportional(size),
-            color,
-            valign: Align::Center,
-            ..Default::default()
+        let style = IconTextStyle {
+            icon_color: self.icon_color.unwrap_or(color),
+            icon_family: self.icon_family.clone(),
+            ..IconTextStyle::body(color)
         };
-        if let Some(icon) = self.icon {
-            let mut format = text_format(ICON_SIZE);
-            if let Some(family) = &self.icon_family {
-                format.font_id.family = family.clone();
-            }
-            if let Some(icon_color) = self.icon_color {
-                format.color = icon_color;
-            }
-            job.append(icon, 0.0, format);
-        }
-        if !self.label.is_empty() {
-            let gap = if self.icon.is_some() { SPACE_8 } else { 0.0 };
-            job.append(self.label, gap, text_format(FONT_BODY));
-        }
+        let job = icon_text_job(self.icon.unwrap_or(""), self.label, &style);
         ui.fonts(|f| f.layout_job(job))
     }
 }
@@ -383,6 +368,95 @@ pub fn danger_menu_item(ui: &mut Ui, icon: &str, label: &str) -> Response {
     )
 }
 
+/// Sizes and colours of an icon + text pair laid out by [`icon_text_job`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct IconTextStyle {
+    pub icon_size: f32,
+    pub text_size: f32,
+    pub text_color: Color32,
+    pub icon_color: Color32,
+    /// Font family of the icon (e.g. the Phosphor fill family); proportional by default.
+    pub icon_family: Option<egui::FontFamily>,
+}
+
+impl IconTextStyle {
+    /// Standard icon with body-size text, both in `color`.
+    pub fn body(color: Color32) -> Self {
+        Self {
+            icon_size: ICON_SIZE,
+            text_size: FONT_BODY,
+            text_color: color,
+            icon_color: color,
+            icon_family: None,
+        }
+    }
+
+    /// Body-size icon with metadata-size text (captions, inline status).
+    pub fn meta(color: Color32) -> Self {
+        Self {
+            icon_size: FONT_BODY,
+            text_size: FONT_META,
+            ..Self::body(color)
+        }
+    }
+
+    /// Standard icon with section-heading text (card titles).
+    pub fn section(text_color: Color32, icon_color: Color32) -> Self {
+        Self {
+            text_size: FONT_SECTION,
+            text_color,
+            icon_color,
+            ..Self::body(text_color)
+        }
+    }
+
+    pub fn icon_color(mut self, color: Color32) -> Self {
+        self.icon_color = color;
+        self
+    }
+}
+
+/// Icon, `SPACE_8` gap and text as ONE layout job with both sections vertically
+/// centred on the same row (`valign: Center`). Every icon + text pair in the app goes
+/// through here (buttons, menus, chips, metadata rows) so they all share one alignment.
+pub fn icon_text_job(icon: &str, text: &str, style: &IconTextStyle) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    let format = |size: f32, color: Color32| TextFormat {
+        font_id: FontId::proportional(size),
+        color,
+        valign: Align::Center,
+        ..Default::default()
+    };
+    if !icon.is_empty() {
+        let mut icon_format = format(style.icon_size, style.icon_color);
+        if let Some(family) = &style.icon_family {
+            icon_format.font_id.family = family.clone();
+        }
+        job.append(icon, 0.0, icon_format);
+    }
+    if !text.is_empty() {
+        let gap = if icon.is_empty() { 0.0 } else { SPACE_8 };
+        job.append(text, gap, format(style.text_size, style.text_color));
+    }
+    job
+}
+
+/// Non-interactive icon + text label, vertically aligned (see [`icon_text_job`]).
+/// Never place an icon and its text as two separate labels.
+pub fn icon_text(ui: &mut Ui, icon: &str, text: &str, style: IconTextStyle) -> Response {
+    ui.add(egui::Label::new(icon_text_job(icon, text, &style)))
+}
+
+/// "·" separator for rows of [`icon_text`] items. It shares their row metrics (a space
+/// at icon size sets the row height), so it stays centred on the text.
+pub fn icon_text_separator(ui: &mut Ui, style: &IconTextStyle) -> Response {
+    let mut job = icon_text_job(" ", "·", style);
+    if let Some(text) = job.sections.last_mut() {
+        text.leading_space = 0.0;
+    }
+    ui.add(egui::Label::new(job))
+}
+
 fn with_icon<'a>(button: ActionButton<'a>, icon: Option<&'a str>) -> ActionButton<'a> {
     match icon {
         Some(icon) => button.icon(icon),
@@ -438,12 +512,19 @@ pub fn menu_button<R>(
     tooltip: &str,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> Response {
-    let text = if label.is_empty() {
-        RichText::new(icon).size(ICON_SIZE)
+    // Placeholder colour: the menu button paints it with its hover/pressed state colour.
+    let color = Color32::PLACEHOLDER;
+    let text: WidgetText = if label.is_empty() {
+        RichText::new(icon).size(ICON_SIZE).into()
     } else {
-        RichText::new(format!("{}  {}", icon, label)).size(FONT_BODY)
+        icon_text_job(icon, label, &IconTextStyle::body(color)).into()
     };
+    // egui 0.27 returns `None` from `menu_button` while the menu stays open (only
+    // `Some` on the closing frame), so "open" is detected by the contents running.
+    let mut open_now = false;
     let inner = ui.menu_button(text, |ui| {
+        open_now = true;
+        close_menu_on_escape(ui);
         ui.set_min_width(MENU_WIDTH);
         add_contents(ui)
     });
@@ -452,11 +533,50 @@ pub fn menu_button<R>(
         .response
         .widget_info(|| WidgetInfo::labeled(WidgetType::Button, accessible.clone()));
     let response = clickable(inner.response);
-    if inner.inner.is_none() {
-        response.on_hover_text(tooltip)
-    } else {
+    // Hide the tooltip while the menu is open, including the frames around opening
+    // and closing (it would cover the first menu items).
+    let was_open_id = response.id.with("menu_was_open");
+    let was_open = ui.data(|d| d.get_temp::<bool>(was_open_id).unwrap_or(false));
+    ui.data_mut(|d| d.insert_temp(was_open_id, open_now));
+    if open_now || was_open || response.clicked() {
         response
+    } else {
+        response.on_hover_text(tooltip)
     }
+}
+
+/// Closes the menu `ui` belongs to when Escape is pressed (egui 0.27 menus ignore it).
+/// Call at the top of every menu / context-menu body.
+pub fn close_menu_on_escape(ui: &mut Ui) {
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ui.close_menu();
+    }
+}
+
+/// Borderless icon-only menu button (e.g. "⋯" in list rows). Returns the response and
+/// whether the menu is open this frame, so callers can keep the button visible while
+/// its menu is shown.
+pub fn ghost_menu_button(
+    ui: &mut Ui,
+    icon: &str,
+    tooltip: &str,
+    add_contents: impl FnOnce(&mut Ui),
+) -> (Response, bool) {
+    let mut open = false;
+    let response = ui
+        .scope(|ui| {
+            let widgets = &mut ui.visuals_mut().widgets;
+            widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+            widgets.inactive.bg_stroke = Stroke::NONE;
+            menu_button(ui, icon, "", tooltip, |ui| {
+                open = true;
+                // Menu contents use the normal (bordered) styles again.
+                ui.style_mut().visuals = ui.ctx().style().visuals.clone();
+                add_contents(ui);
+            })
+        })
+        .inner;
+    (response, open)
 }
 
 /// Combo box sized to `width`, with pointer cursor on the closed box.
@@ -526,6 +646,175 @@ pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
     clickable(response)
 }
 
+/// Row of tabs with an underline under the selected one (detail view). Returns `true`
+/// when the value changed. Each tab has hover, pressed and focus states.
+pub fn tab_bar<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    value: &mut T,
+    options: &[(T, &str, &str)],
+) -> bool {
+    let p = palette(ui);
+    let mut changed = false;
+    let response = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = SPACE_4;
+        for (option, glyph, label) in options {
+            let selected = *value == *option;
+            if tab(ui, glyph, label, selected).clicked() && !selected {
+                *value = *option;
+                changed = true;
+            }
+        }
+    });
+    let rect = response.response.rect;
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom(),
+        Stroke::new(BORDER_WIDTH, p.border),
+    );
+    changed
+}
+
+/// One tab of [`tab_bar`].
+fn tab(ui: &mut Ui, glyph: &str, label: &str, selected: bool) -> Response {
+    let p = palette(ui);
+    let text_color = if selected { p.text } else { p.text_secondary };
+    let mut job = LayoutJob::default();
+    let format = |size: f32| TextFormat {
+        font_id: FontId::proportional(size),
+        color: text_color,
+        valign: Align::Center,
+        ..Default::default()
+    };
+    job.append(glyph, 0.0, format(ICON_SIZE));
+    job.append(label, SPACE_8, format(FONT_BODY));
+    let galley = ui.fonts(|f| f.layout_job(job));
+    let size = Vec2::new(
+        galley.size().x + SPACE_16 * 2.0,
+        (galley.size().y + SPACE_12 * 2.0).max(MIN_TARGET),
+    );
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, selected, label));
+    if ui.is_rect_visible(rect) {
+        let state = interact_state(ui, &response);
+        let colors = button_colors(p, ButtonKind::Ghost, state);
+        ui.painter().rect_filled(rect, RADIUS, colors.fill);
+        ui.painter()
+            .galley(rect.center() - galley.size() / 2.0, galley, text_color);
+        if selected {
+            let bar = Rect::from_min_max(
+                egui::pos2(rect.left(), rect.bottom() - TAB_UNDERLINE),
+                rect.right_bottom(),
+            );
+            ui.painter().rect_filled(bar, TAB_UNDERLINE / 2.0, p.action);
+        }
+        paint_focus_ring(ui, &response, rect);
+    }
+    clickable(response)
+}
+
+/// Framed single-line search field with a magnifier icon. `trailing` adds content at
+/// the right edge (e.g. a shortcut hint or a clear button); the field takes the rest.
+pub fn search_field(
+    ui: &mut Ui,
+    id: egui::Id,
+    text: &mut String,
+    hint: &str,
+    trailing: impl FnOnce(&mut Ui, &mut String),
+) -> Response {
+    let p = palette(ui);
+    let focused = ui.memory(|m| m.has_focus(id));
+    let stroke = if focused {
+        Stroke::new(FOCUS_WIDTH, p.focus)
+    } else {
+        Stroke::new(BORDER_WIDTH, p.border_strong)
+    };
+    egui::Frame::none()
+        .fill(p.surface)
+        .stroke(stroke)
+        .rounding(RADIUS)
+        .inner_margin(egui::Margin::symmetric(SPACE_8, SPACE_4))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(icon(egui_phosphor::regular::MAGNIFYING_GLASS).color(p.text_secondary));
+                // Right-to-left: the trailing content is placed first so the text field
+                // takes exactly the remaining width (never widens its parent).
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    trailing(ui, text);
+                    ui.add(
+                        egui::TextEdit::singleline(text)
+                            .id(id)
+                            .frame(false)
+                            .hint_text(hint)
+                            .desired_width(ui.available_width()),
+                    )
+                })
+                .inner
+            })
+            .inner
+        })
+        .inner
+}
+
+/// Kind of a [`notice_banner`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeKind {
+    Info,
+    Error,
+}
+
+/// What the user did with a [`notice_banner`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeResponse {
+    None,
+    Dismissed,
+    Action,
+}
+
+/// Dismissable message at the top of a view: an icon plus text (never colour alone),
+/// an optional action button (e.g. "Deshacer") and a close button.
+pub fn notice_banner(
+    ui: &mut Ui,
+    kind: NoticeKind,
+    text: &str,
+    action: Option<(&str, &str)>,
+) -> NoticeResponse {
+    let p = palette(ui);
+    let (glyph, color) = match kind {
+        NoticeKind::Info => (egui_phosphor::regular::INFO, p.info),
+        NoticeKind::Error => (egui_phosphor::regular::WARNING_CIRCLE, p.destructive),
+    };
+    let mut result = NoticeResponse::None;
+    egui::Frame::none()
+        .fill(p.surface)
+        .stroke(Stroke::new(BORDER_WIDTH, color))
+        .rounding(RADIUS)
+        .inner_margin(egui::Margin::symmetric(SPACE_12, SPACE_4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    if ghost_icon_button(ui, egui_phosphor::regular::X, "Cerrar aviso").clicked() {
+                        result = NoticeResponse::Dismissed;
+                    }
+                    if let Some((glyph, label)) = action {
+                        if secondary_button(ui, Some(glyph), label).clicked() {
+                            result = NoticeResponse::Action;
+                        }
+                    }
+                    // Icon and message as one wrapped job, centred on the buttons' row.
+                    ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                        let style =
+                            IconTextStyle::body(ui.visuals().text_color()).icon_color(color);
+                        let mut job = icon_text_job(glyph, text, &style);
+                        job.wrap.max_width = ui.available_width();
+                        ui.add(egui::Label::new(job).wrap(true));
+                    });
+                });
+            });
+        });
+    result
+}
+
 // ── Layout helpers ──────────────────────────────────────────────────────────
 
 /// Card container: surface fill, 1 pt border, 8 pt radius, 16 pt padding.
@@ -550,10 +839,9 @@ pub fn screen_header(ui: &mut Ui, heading: &str, subtitle: Option<&str>) {
 
 /// Card title with a Phosphor icon.
 pub fn card_title(ui: &mut Ui, glyph: &str, heading: &str) {
-    ui.horizontal(|ui| {
-        ui.label(icon(glyph).color(palette(ui).text_secondary));
-        ui.label(section(heading));
-    });
+    let style =
+        IconTextStyle::section(ui.visuals().strong_text_color(), palette(ui).text_secondary);
+    icon_text(ui, glyph, heading, style);
     ui.add_space(SPACE_8);
 }
 
@@ -755,6 +1043,33 @@ pub fn apply_theme(ctx: &egui::Context, theme: ResolvedTheme) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icon_text_job_centres_both_sections_with_a_fixed_gap() {
+        let style = IconTextStyle::meta(Color32::RED).icon_color(Color32::BLUE);
+        let job = icon_text_job("I", "texto", &style);
+        assert_eq!(job.text, "Itexto");
+        assert_eq!(job.sections.len(), 2);
+        let (icon, text) = (&job.sections[0], &job.sections[1]);
+        assert_eq!(icon.format.valign, Align::Center);
+        assert_eq!(text.format.valign, Align::Center);
+        assert_eq!(icon.format.font_id.size, FONT_BODY);
+        assert_eq!(text.format.font_id.size, FONT_META);
+        assert_eq!(icon.format.color, Color32::BLUE);
+        assert_eq!(text.format.color, Color32::RED);
+        assert_eq!(icon.leading_space, 0.0);
+        assert_eq!(text.leading_space, SPACE_8);
+    }
+
+    #[test]
+    fn icon_text_job_without_icon_has_no_gap() {
+        let job = icon_text_job("", "solo texto", &IconTextStyle::body(Color32::RED));
+        assert_eq!(job.sections.len(), 1);
+        assert_eq!(job.sections[0].leading_space, 0.0);
+        let job = icon_text_job("I", "", &IconTextStyle::body(Color32::RED));
+        assert_eq!(job.sections.len(), 1);
+        assert_eq!(job.sections[0].format.font_id.size, ICON_SIZE);
+    }
 
     const KINDS: [ButtonKind; 7] = [
         ButtonKind::Primary,

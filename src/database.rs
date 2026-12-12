@@ -1,5 +1,5 @@
-use rusqlite::{params, Connection, Result};
-use std::path::PathBuf;
+use rusqlite::{params, params_from_iter, Connection, Result, Row};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub struct RecordingEntry {
@@ -21,6 +21,9 @@ pub struct RecordingEntry {
     pub has_summaries: bool,
     pub is_favorite: bool,
     pub category: Option<String>,
+    /// Local time (`%Y-%m-%d %H:%M:%S`) when the recording was sent to the trash.
+    /// `None` for recordings in the library.
+    pub deleted_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -55,8 +58,23 @@ pub struct TranscriptSegment {
     pub recording_id: i64,
     pub start_sec: f64,
     pub end_sec: f64,
+    /// Text produced by Whisper. Never overwritten.
     pub text: String,
     pub speaker_label: Option<String>,
+    /// User correction of `text`, if any. Restoring the original clears it.
+    pub edited_text: Option<String>,
+}
+
+impl TranscriptSegment {
+    /// Text shown to the user: the edit when present, otherwise the original.
+    pub fn display_text(&self) -> &str {
+        self.edited_text.as_deref().unwrap_or(&self.text)
+    }
+
+    /// `true` when the user changed the original text.
+    pub fn is_edited(&self) -> bool {
+        self.edited_text.is_some()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -145,6 +163,8 @@ pub struct RecordingChunkRow {
 impl Database {
     pub fn open(db_path: &PathBuf) -> Result<Self> {
         let conn = Connection::open(db_path)?;
+        // SQLite disables foreign keys by default and the setting is per connection.
+        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
         let db = Database { conn };
         db.init()?;
         Ok(db)
@@ -233,6 +253,10 @@ impl Database {
         let _ = self
             .conn
             .execute("ALTER TABLE recordings ADD COLUMN category TEXT", []);
+        // Soft delete: recordings with a value here live in the trash.
+        let _ = self
+            .conn
+            .execute("ALTER TABLE recordings ADD COLUMN deleted_at TEXT", []);
 
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS transcript_segments (
@@ -249,6 +273,11 @@ impl Database {
         // Migration: add speaker_label if not exists
         let _ = self.conn.execute(
             "ALTER TABLE transcript_segments ADD COLUMN speaker_label TEXT",
+            [],
+        );
+        // Reversible user edits: the original `text` is never overwritten.
+        let _ = self.conn.execute(
+            "ALTER TABLE transcript_segments ADD COLUMN edited_text TEXT",
             [],
         );
 
@@ -405,7 +434,7 @@ impl Database {
     pub fn list_categories(&self) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare(
             "SELECT DISTINCT category FROM recordings
-             WHERE category IS NOT NULL AND TRIM(category) <> ''",
+             WHERE category IS NOT NULL AND TRIM(category) <> '' AND deleted_at IS NULL",
         )?;
         let mut categories = stmt
             .query_map([], |row| row.get::<_, String>(0))?
@@ -414,46 +443,88 @@ impl Database {
         Ok(categories)
     }
 
+    /// Recordings in the library (not in the trash), newest first.
     pub fn list_recordings(&self) -> Result<Vec<RecordingEntry>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, filename, filepath, created_at, duration_secs, ollama_used, ollama_model, title, tags,
-                    meeting_id, source_app, sample_rate, channels, language, has_transcript, has_summaries,
-                    is_favorite, category
-             FROM recordings ORDER BY id DESC",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok(RecordingEntry {
-                id: row.get(0)?,
-                filename: row.get(1)?,
-                filepath: row.get(2)?,
-                created_at: row.get(3)?,
-                duration_secs: row.get(4)?,
-                ollama_used: row.get::<_, i64>(5)? != 0,
-                ollama_model: row.get(6)?,
-                title: row.get(7)?,
-                tags: row.get(8)?,
-                meeting_id: row.get(9)?,
-                source_app: row.get(10)?,
-                sample_rate: row.get(11)?,
-                channels: row.get(12)?,
-                language: row.get(13)?,
-                has_transcript: row.get::<_, i64>(14)? != 0,
-                has_summaries: row.get::<_, i64>(15)? != 0,
-                is_favorite: row.get::<_, i64>(16)? != 0,
-                category: row.get(17)?,
-            })
-        })?;
-        let mut entries = Vec::new();
-        for row in rows {
-            entries.push(row?);
-        }
-        Ok(entries)
+        self.query_recordings("WHERE deleted_at IS NULL ORDER BY id DESC")
     }
 
+    /// Recordings in the trash, most recently trashed first.
+    pub fn list_trash(&self) -> Result<Vec<RecordingEntry>> {
+        self.query_recordings("WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC")
+    }
+
+    fn query_recordings(&self, tail: &str) -> Result<Vec<RecordingEntry>> {
+        let sql = format!(
+            "SELECT id, filename, filepath, created_at, duration_secs, ollama_used, ollama_model,
+                    title, tags, meeting_id, source_app, sample_rate, channels, language,
+                    has_transcript, has_summaries, is_favorite, category, deleted_at
+             FROM recordings {tail}"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([], recording_from_row)?;
+        rows.collect()
+    }
+
+    /// Sends recordings to the trash (soft delete). Files and child rows are kept.
+    pub fn move_to_trash(&self, ids: &[i64]) -> Result<()> {
+        self.set_deleted_at(ids, true)
+    }
+
+    /// Brings recordings back from the trash.
+    pub fn restore_from_trash(&self, ids: &[i64]) -> Result<()> {
+        self.set_deleted_at(ids, false)
+    }
+
+    fn set_deleted_at(&self, ids: &[i64], trashed: bool) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let value = if trashed {
+            "datetime('now', 'localtime')"
+        } else {
+            "NULL"
+        };
+        let placeholders = vec!["?"; ids.len()].join(", ");
+        let sql =
+            format!("UPDATE recordings SET deleted_at = {value} WHERE id IN ({placeholders})");
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(&sql, params_from_iter(ids.iter()))?;
+        tx.commit()
+    }
+
+    /// Deletes a recording and all its rows (segments, highlights, summaries) in one
+    /// transaction. Returns the files that belonged to it so the caller can remove them
+    /// after the user confirms; the database never touches the disk. Unknown ids return
+    /// an empty list.
+    pub fn delete_permanently(&self, id: i64) -> Result<Vec<PathBuf>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let filepath: Option<String> = match tx.query_row(
+            "SELECT filepath FROM recordings WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        ) {
+            Ok(path) => Some(path),
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(e) => return Err(e),
+        };
+        let Some(filepath) = filepath else {
+            return Ok(Vec::new());
+        };
+        // Explicit deletes: legacy tables were created without ON DELETE CASCADE.
+        for table in ["transcript_segments", "highlights", "summaries"] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE recording_id = ?1"),
+                params![id],
+            )?;
+        }
+        tx.execute("DELETE FROM recordings WHERE id = ?1", params![id])?;
+        tx.commit()?;
+        Ok(recording_files(&filepath))
+    }
+
+    /// Permanently deletes a recording's rows (see [`Database::delete_permanently`]).
     pub fn delete_recording(&self, id: i64) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM recordings WHERE id = ?1", params![id])?;
-        Ok(())
+        self.delete_permanently(id).map(|_| ())
     }
 
     // Transcript segments methods
@@ -474,8 +545,8 @@ impl Database {
 
     pub fn get_segments_by_recording(&self, recording_id: i64) -> Result<Vec<TranscriptSegment>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, recording_id, start_sec, end_sec, text, speaker_label
-             FROM transcript_segments WHERE recording_id = ?1 ORDER BY start_sec",
+            "SELECT id, recording_id, start_sec, end_sec, text, speaker_label, edited_text
+             FROM transcript_segments WHERE recording_id = ?1 ORDER BY start_sec, id",
         )?;
         let rows = stmt.query_map(params![recording_id], |row| {
             Ok(TranscriptSegment {
@@ -485,6 +556,7 @@ impl Database {
                 end_sec: row.get(3)?,
                 text: row.get(4)?,
                 speaker_label: row.get(5)?,
+                edited_text: row.get(6)?,
             })
         })?;
         let mut segments = Vec::new();
@@ -492,6 +564,24 @@ impl Database {
             segments.push(row?);
         }
         Ok(segments)
+    }
+
+    /// Stores a user edit of a segment without touching the original text. A blank edit,
+    /// or one equal to the original, clears the edit.
+    pub fn update_segment_text(&self, segment_id: i64, edited: Option<&str>) -> Result<()> {
+        let edited = normalize_optional_text(edited).map(str::to_string);
+        self.conn.execute(
+            "UPDATE transcript_segments
+             SET edited_text = CASE WHEN ?1 IS NULL OR ?1 = TRIM(text) THEN NULL ELSE ?1 END
+             WHERE id = ?2",
+            params![edited, segment_id],
+        )?;
+        Ok(())
+    }
+
+    /// Discards the user edit of a segment, showing the original text again.
+    pub fn restore_segment_text(&self, segment_id: i64) -> Result<()> {
+        self.update_segment_text(segment_id, None)
     }
 
     // Highlights methods
@@ -744,6 +834,50 @@ impl Database {
     }
 }
 
+fn recording_from_row(row: &Row<'_>) -> Result<RecordingEntry> {
+    Ok(RecordingEntry {
+        id: row.get(0)?,
+        filename: row.get(1)?,
+        filepath: row.get(2)?,
+        created_at: row.get(3)?,
+        duration_secs: row.get(4)?,
+        ollama_used: row.get::<_, i64>(5)? != 0,
+        ollama_model: row.get(6)?,
+        title: row.get(7)?,
+        tags: row.get(8)?,
+        meeting_id: row.get(9)?,
+        source_app: row.get(10)?,
+        sample_rate: row.get(11)?,
+        channels: row.get(12)?,
+        language: row.get(13)?,
+        has_transcript: row.get::<_, i64>(14)? != 0,
+        has_summaries: row.get::<_, i64>(15)? != 0,
+        is_favorite: row.get::<_, i64>(16)? != 0,
+        category: row.get(17)?,
+        deleted_at: row.get(18)?,
+    })
+}
+
+/// Most recent summary of `template` (highest id), e.g. after "Recalcular resúmenes".
+pub fn latest_summary<'a>(summaries: &'a [Summary], template: &str) -> Option<&'a Summary> {
+    summaries
+        .iter()
+        .filter(|s| s.template == template)
+        .max_by_key(|s| s.id)
+}
+
+/// Files owned by a recording, derived from its stored transcript path: the audio
+/// (`.wav`) and the transcript (`.txt`). Legacy rows that store another path keep it.
+pub fn recording_files(filepath: &str) -> Vec<PathBuf> {
+    match filepath.strip_suffix(".txt") {
+        Some(base) => vec![
+            PathBuf::from(format!("{base}.wav")),
+            PathBuf::from(filepath),
+        ],
+        None => vec![Path::new(filepath).to_path_buf()],
+    }
+}
+
 /// Trims the value and maps blank strings to `None`.
 fn normalize_optional_text(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|v| !v.is_empty())
@@ -961,5 +1095,246 @@ mod tests {
         db.update_recording_title(id, Some(""))
             .expect("blank rename must work");
         assert_eq!(find_entry(&db, id).title, None);
+    }
+    // ── Wave 1b: segment edits and trash ────────────────────────────────────
+
+    fn insert_with_children(db: &Database, filepath: &str) -> i64 {
+        let id = db
+            .insert_recording(NewRecording {
+                filename: "grabacion_1.txt",
+                filepath,
+                created_at: "2026-01-01 10:00:00",
+                duration_secs: 30.0,
+                ollama_used: false,
+                ollama_model: None,
+                title: Some("Con hijos"),
+                tags: None,
+            })
+            .expect("insert recording must work");
+        db.insert_segment(id, 0.0, 2.0, "hola").expect("segment");
+        db.insert_highlight(id, 1.0, None).expect("highlight");
+        db.insert_summary(id, "executive", "resumen", None, false, None)
+            .expect("summary");
+        id
+    }
+
+    fn count_rows(db: &Database, table: &str, recording_id: i64) -> i64 {
+        db.conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE recording_id = ?1"),
+                params![recording_id],
+                |row| row.get(0),
+            )
+            .expect("count must work")
+    }
+
+    #[test]
+    fn migration_adds_edited_text_and_deleted_at_idempotently() {
+        let dir = tempfile::tempdir().expect("tempdir must be created");
+        let db_path = dir.path().join("legacy.db");
+        {
+            let conn = Connection::open(&db_path).expect("raw open must work");
+            conn.execute_batch(
+                "CREATE TABLE recordings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    filename TEXT NOT NULL,
+                    filepath TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    duration_secs REAL NOT NULL DEFAULT 0.0,
+                    ollama_used INTEGER NOT NULL DEFAULT 0,
+                    ollama_model TEXT
+                );
+                CREATE TABLE transcript_segments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    recording_id INTEGER NOT NULL,
+                    start_sec REAL NOT NULL,
+                    end_sec REAL NOT NULL,
+                    text TEXT NOT NULL
+                );
+                INSERT INTO recordings (filename, filepath, created_at)
+                VALUES ('old.txt', '/tmp/old.txt', '2025-01-01 00:00:00');
+                INSERT INTO transcript_segments (recording_id, start_sec, end_sec, text)
+                VALUES (1, 0.0, 1.0, 'texto viejo');",
+            )
+            .expect("legacy schema must be created");
+        }
+
+        let db = Database::open(&db_path).expect("migrating open must work");
+        let entries = db.list_recordings().expect("list must work");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].deleted_at, None);
+        let segments = db.get_segments_by_recording(1).expect("segments");
+        assert_eq!(segments[0].edited_text, None);
+        assert_eq!(segments[0].display_text(), "texto viejo");
+        drop(db);
+
+        let _again = Database::open(&db_path).expect("second open must be idempotent");
+        let cols = recordings_columns(&db_path);
+        assert_eq!(cols.iter().filter(|c| *c == "deleted_at").count(), 1);
+    }
+
+    #[test]
+    fn foreign_keys_are_enabled_per_connection() {
+        let (_dir, db) = open_temp_db();
+        let enabled: i64 = db
+            .conn
+            .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+            .expect("pragma must run");
+        assert_eq!(enabled, 1);
+    }
+
+    #[test]
+    fn segment_edit_keeps_original_and_can_be_restored() {
+        let (_dir, db) = open_temp_db();
+        let id = insert_sample(&db, "seg.txt");
+        let seg = db.insert_segment(id, 1.0, 3.0, "texto original").unwrap();
+
+        db.update_segment_text(seg, Some("texto corregido"))
+            .expect("edit must work");
+        let segments = db.get_segments_by_recording(id).unwrap();
+        assert_eq!(segments[0].text, "texto original");
+        assert_eq!(segments[0].edited_text.as_deref(), Some("texto corregido"));
+        assert_eq!(segments[0].display_text(), "texto corregido");
+
+        db.restore_segment_text(seg).expect("restore must work");
+        let segments = db.get_segments_by_recording(id).unwrap();
+        assert_eq!(segments[0].edited_text, None);
+        assert_eq!(segments[0].display_text(), "texto original");
+    }
+
+    #[test]
+    fn segment_edit_equal_to_original_or_blank_clears_the_edit() {
+        let (_dir, db) = open_temp_db();
+        let id = insert_sample(&db, "seg2.txt");
+        let seg = db.insert_segment(id, 0.0, 1.0, "igual").unwrap();
+
+        db.update_segment_text(seg, Some("  igual  ")).unwrap();
+        assert_eq!(
+            db.get_segments_by_recording(id).unwrap()[0].edited_text,
+            None
+        );
+
+        db.update_segment_text(seg, Some("otro")).unwrap();
+        db.update_segment_text(seg, Some("   ")).unwrap();
+        assert_eq!(
+            db.get_segments_by_recording(id).unwrap()[0].edited_text,
+            None
+        );
+    }
+
+    #[test]
+    fn trash_hides_recordings_and_restore_brings_them_back() {
+        let (_dir, db) = open_temp_db();
+        let a = insert_sample(&db, "a.txt");
+        let b = insert_sample(&db, "b.txt");
+        let c = insert_sample(&db, "c.txt");
+
+        db.move_to_trash(&[a, c]).expect("trash must work");
+        let visible: Vec<i64> = db.list_recordings().unwrap().iter().map(|e| e.id).collect();
+        assert_eq!(visible, vec![b]);
+        let trashed = db.list_trash().expect("list trash must work");
+        let mut trashed_ids: Vec<i64> = trashed.iter().map(|e| e.id).collect();
+        trashed_ids.sort();
+        assert_eq!(trashed_ids, vec![a, c]);
+        assert!(trashed.iter().all(|e| e.deleted_at.is_some()));
+
+        db.restore_from_trash(&[a]).expect("restore must work");
+        let mut visible: Vec<i64> = db.list_recordings().unwrap().iter().map(|e| e.id).collect();
+        visible.sort();
+        assert_eq!(visible, vec![a, b]);
+        assert_eq!(find_entry(&db, a).deleted_at, None);
+        assert_eq!(db.list_trash().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn trash_operations_accept_empty_id_lists() {
+        let (_dir, db) = open_temp_db();
+        insert_sample(&db, "x.txt");
+        db.move_to_trash(&[]).expect("empty trash call must work");
+        db.restore_from_trash(&[])
+            .expect("empty restore call must work");
+        assert_eq!(db.list_recordings().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn trashed_categories_are_not_listed() {
+        let (_dir, db) = open_temp_db();
+        let a = insert_sample(&db, "a.txt");
+        db.set_recording_category(a, Some("Clase")).unwrap();
+        db.move_to_trash(&[a]).unwrap();
+        assert!(db.list_categories().unwrap().is_empty());
+    }
+
+    #[test]
+    fn delete_permanently_removes_child_rows_and_returns_files() {
+        let (_dir, db) = open_temp_db();
+        let id = insert_with_children(&db, "/data/grabacion_1.txt");
+        let keep = insert_with_children(&db, "/data/grabacion_2.txt");
+        db.move_to_trash(&[id]).unwrap();
+
+        let files = db.delete_permanently(id).expect("purge must work");
+        assert_eq!(
+            files,
+            vec![
+                PathBuf::from("/data/grabacion_1.wav"),
+                PathBuf::from("/data/grabacion_1.txt"),
+            ]
+        );
+        for table in ["transcript_segments", "highlights", "summaries"] {
+            assert_eq!(count_rows(&db, table, id), 0, "{table} rows must be gone");
+            assert_eq!(
+                count_rows(&db, table, keep),
+                1,
+                "{table} of others must stay"
+            );
+        }
+        assert!(db.list_trash().unwrap().is_empty());
+        assert_eq!(db.list_recordings().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn delete_permanently_of_unknown_id_returns_no_files() {
+        let (_dir, db) = open_temp_db();
+        assert!(db
+            .delete_permanently(9999)
+            .expect("must not fail")
+            .is_empty());
+    }
+
+    #[test]
+    fn recording_files_derive_wav_and_txt_from_the_stored_path() {
+        assert_eq!(
+            recording_files("/r/grabacion_5.txt"),
+            vec![
+                PathBuf::from("/r/grabacion_5.wav"),
+                PathBuf::from("/r/grabacion_5.txt")
+            ]
+        );
+        assert_eq!(
+            recording_files("/r/legacy.wav"),
+            vec![PathBuf::from("/r/legacy.wav")]
+        );
+    }
+
+    #[test]
+    fn latest_summary_picks_the_newest_of_each_template() {
+        let (_dir, db) = open_temp_db();
+        let id = insert_sample(&db, "s.txt");
+        db.insert_summary(id, "executive", "v1", None, false, None)
+            .unwrap();
+        db.insert_summary(id, "tasks", "t1", None, false, None)
+            .unwrap();
+        db.insert_summary(id, "executive", "v2", None, false, None)
+            .unwrap();
+        let all = db.get_summaries_by_recording(id).unwrap();
+        assert_eq!(
+            latest_summary(&all, "executive").map(|s| s.content.as_str()),
+            Some("v2")
+        );
+        assert_eq!(
+            latest_summary(&all, "tasks").map(|s| s.content.as_str()),
+            Some("t1")
+        );
+        assert!(latest_summary(&all, "complete").is_none());
     }
 }

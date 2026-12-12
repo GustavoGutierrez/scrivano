@@ -61,6 +61,56 @@ pub fn clamp_elapsed(elapsed: f64, total: f64) -> f64 {
     }
 }
 
+/// Playback speeds offered by the player.
+pub const PLAYBACK_SPEEDS: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
+
+/// Seconds skipped by the ±10 s buttons and the arrow keys.
+pub const SKIP_SECS: f64 = 10.0;
+
+/// Spanish label of a speed: `0,75×`, `1×`, `1,5×`.
+pub fn speed_label(speed: f32) -> String {
+    let text = format!("{:.2}", speed);
+    let trimmed = text.trim_end_matches('0').trim_end_matches('.');
+    format!("{}×", trimmed.replace('.', ","))
+}
+
+/// Target of a relative jump, clamped to `[0, total]` (no upper bound if `total` ≤ 0).
+pub fn skip_target(position: f64, delta: f64, total: f64) -> f64 {
+    let target = (position + delta).max(0.0);
+    if total > 0.0 {
+        target.min(total)
+    } else {
+        target
+    }
+}
+
+/// Media position from rodio's reported position.
+///
+/// rodio 0.19 tracks the position *after* its speed stage and rescales every counted
+/// sample by the current speed, so `Sink::get_pos` is neither media time nor stable
+/// across speed changes. With `seek_raw` (the value last passed to `try_seek`) and
+/// `seek_speed` (the speed at that moment) the media time is exact for any later speed.
+pub fn media_position(seek_raw: f64, seek_speed: f32, raw: f64, speed: f32) -> f64 {
+    let seek_speed = valid_speed(seek_speed);
+    let speed = valid_speed(speed);
+    seek_raw * seek_speed + (raw - seek_raw) * speed
+}
+
+/// Value to pass to rodio's `try_seek` to land on `media_secs` at `speed` (its speed
+/// stage multiplies the requested position by the speed factor).
+pub fn raw_seek_target(media_secs: f64, speed: f32) -> f64 {
+    media_secs.max(0.0) / valid_speed(speed)
+}
+
+/// Speed used in position maths: invalid values (≤ 0, NaN) count as 1×.
+fn valid_speed(speed: f32) -> f64 {
+    if speed.is_finite() && speed > 0.0 {
+        f64::from(speed)
+    } else {
+        1.0
+    }
+}
+
 #[cfg(feature = "audio-playback")]
 mod rodio_backend {
     use anyhow::{Context, Result};
@@ -68,9 +118,13 @@ mod rodio_backend {
     use std::fs::File;
     use std::io::BufReader;
     use std::process::{Child, Command};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
-    use super::PlaybackClock;
+    use super::{media_position, raw_seek_target, PlaybackClock};
+
+    /// After a seek rodio reports the new position within ~5 ms (its control period);
+    /// until then the target is shown so the playhead never jumps back.
+    const SEEK_HOLD: Duration = Duration::from_millis(80);
 
     fn find_pulse_player() -> Option<String> {
         ["paplay", "pacat"].iter().find_map(|bin| {
@@ -94,6 +148,11 @@ mod rodio_backend {
         pub current_file: Option<String>,
         clock: PlaybackClock,
         duration_secs: f64,
+        speed: f32,
+        /// Raw value last passed to `Sink::try_seek` and the speed at that moment.
+        seek_raw: f64,
+        seek_speed: f32,
+        seek_hold: Option<(f64, Instant)>,
     }
 
     impl AudioPlayer {
@@ -110,6 +169,10 @@ mod rodio_backend {
                             current_file: None,
                             clock: PlaybackClock::default(),
                             duration_secs: 0.0,
+                            speed: 1.0,
+                            seek_raw: 0.0,
+                            seek_speed: 1.0,
+                            seek_hold: None,
                         });
                     }
                     return None;
@@ -128,6 +191,10 @@ mod rodio_backend {
                             current_file: None,
                             clock: PlaybackClock::default(),
                             duration_secs: 0.0,
+                            speed: 1.0,
+                            seek_raw: 0.0,
+                            seek_speed: 1.0,
+                            seek_hold: None,
                         });
                     }
                     return None;
@@ -143,6 +210,10 @@ mod rodio_backend {
                 current_file: None,
                 clock: PlaybackClock::default(),
                 duration_secs: 0.0,
+                speed: 1.0,
+                seek_raw: 0.0,
+                seek_speed: 1.0,
+                seek_hold: None,
             })
         }
 
@@ -154,6 +225,7 @@ mod rodio_backend {
                     let file = File::open(path).context("Failed to open audio file")?;
                     let reader = BufReader::new(file);
                     let source = Decoder::new(reader).context("Failed to decode audio file")?;
+                    sink.set_speed(self.speed);
                     sink.append(source);
                 }
                 PlaybackBackend::PulseCli { program } => {
@@ -169,6 +241,9 @@ mod rodio_backend {
             self.current_file = Some(path.to_string());
             self.clock.start(Instant::now());
             self.duration_secs = 0.0;
+            self.seek_raw = 0.0;
+            self.seek_speed = self.speed;
+            self.seek_hold = None;
 
             eprintln!("[playback] Playing file: {path}");
 
@@ -252,12 +327,71 @@ mod rodio_backend {
             }
         }
 
+        /// Current position in the recording (seconds of audio, whatever the speed).
+        /// rodio's own position is the source of truth; the wall clock is only used by
+        /// the external `paplay` backend.
         pub fn get_elapsed_secs(&self) -> f64 {
             if self.is_stopped() {
                 return 0.0;
             }
+            match &self.backend {
+                PlaybackBackend::Rodio { sink, .. } => {
+                    if let Some((target, at)) = self.seek_hold {
+                        if at.elapsed() < SEEK_HOLD {
+                            return target;
+                        }
+                    }
+                    let raw = sink.get_pos().as_secs_f64();
+                    media_position(self.seek_raw, self.seek_speed, raw, self.speed).max(0.0)
+                }
+                PlaybackBackend::PulseCli { .. } => {
+                    self.clock.elapsed_at(Instant::now()).as_secs_f64()
+                }
+            }
+        }
 
-            self.clock.elapsed_at(Instant::now()).as_secs_f64()
+        /// Seeking, speed and volume need the in-process rodio backend; `paplay` can
+        /// only play from the start.
+        pub fn supports_controls(&self) -> bool {
+            matches!(self.backend, PlaybackBackend::Rodio { .. })
+        }
+
+        /// Jumps to `secs`. If playback already ended, the file is reopened first.
+        pub fn seek(&mut self, secs: f64) -> Result<()> {
+            if !self.supports_controls() {
+                anyhow::bail!("Seeking is not supported by the external player");
+            }
+            if self.is_stopped() {
+                let path = self
+                    .current_file
+                    .clone()
+                    .context("Nothing loaded to seek in")?;
+                self.play(&path)?;
+            }
+            let raw = raw_seek_target(secs, self.speed);
+            if let PlaybackBackend::Rodio { sink, .. } = &self.backend {
+                sink.try_seek(Duration::from_secs_f64(raw))
+                    .map_err(|e| anyhow::anyhow!("Seek failed: {e}"))?;
+            }
+            self.seek_raw = raw;
+            self.seek_speed = self.speed;
+            self.seek_hold = Some((secs.max(0.0), Instant::now()));
+            Ok(())
+        }
+
+        /// Playback speed (1.0 = normal). Kept for the next file too.
+        pub fn set_speed(&mut self, speed: f32) {
+            if !(speed.is_finite() && speed > 0.0) {
+                return;
+            }
+            self.speed = speed;
+            if let PlaybackBackend::Rodio { sink, .. } = &self.backend {
+                sink.set_speed(speed);
+            }
+        }
+
+        pub fn speed(&self) -> f32 {
+            self.speed
         }
 
         pub fn get_duration_secs(&self) -> f64 {
@@ -310,6 +444,16 @@ impl AudioPlayer {
     }
     pub fn get_duration_secs(&self) -> f64 {
         0.0
+    }
+    pub fn supports_controls(&self) -> bool {
+        false
+    }
+    pub fn seek(&mut self, _secs: f64) -> Result<(), String> {
+        Err("Audio playback not available (compile with audio-playback feature)".to_string())
+    }
+    pub fn set_speed(&mut self, _speed: f32) {}
+    pub fn speed(&self) -> f32 {
+        1.0
     }
 }
 
@@ -397,6 +541,51 @@ mod clock_tests {
         clock.start(t0);
         clock.reset();
         assert_eq!(secs(&clock, t0 + Duration::from_secs(9)), 0.0);
+    }
+
+    #[test]
+    fn speed_labels_use_a_decimal_comma() {
+        let labels: Vec<String> = super::PLAYBACK_SPEEDS
+            .iter()
+            .map(|s| super::speed_label(*s))
+            .collect();
+        assert_eq!(labels, vec!["0,75×", "1×", "1,25×", "1,5×", "2×"]);
+    }
+
+    #[test]
+    fn skip_target_clamps_to_the_recording() {
+        assert_eq!(super::skip_target(5.0, -10.0, 60.0), 0.0);
+        assert_eq!(super::skip_target(30.0, 10.0, 60.0), 40.0);
+        assert_eq!(super::skip_target(55.0, 10.0, 60.0), 60.0);
+        assert_eq!(super::skip_target(55.0, 10.0, 0.0), 65.0);
+    }
+
+    #[test]
+    fn media_position_matches_rodio_at_normal_speed() {
+        assert_eq!(super::media_position(0.0, 1.0, 12.5, 1.0), 12.5);
+        assert_eq!(super::media_position(30.0, 1.0, 32.0, 1.0), 32.0);
+    }
+
+    #[test]
+    fn media_position_survives_speed_changes() {
+        // 20 s of media played at 1x, then speed set to 2x: rodio rescales the counted
+        // samples and reports 10 s; the media position must still be 20 s.
+        assert_eq!(super::media_position(0.0, 1.0, 10.0, 2.0), 20.0);
+        // Seek to media 60 s while at 2x: rodio receives 30 s and then counts from there.
+        let raw = super::raw_seek_target(60.0, 2.0);
+        assert_eq!(raw, 30.0);
+        assert_eq!(super::media_position(raw, 2.0, raw, 2.0), 60.0);
+        // 4 s of media later (2 s of wall time at 2x), rodio reports 30 + 4/2.
+        assert_eq!(super::media_position(raw, 2.0, 32.0, 2.0), 64.0);
+        // Then slowing to 0.75x rescales the 4 counted seconds: 30 + 4/0.75.
+        let reported = 30.0 + 4.0 / 0.75;
+        assert!((super::media_position(raw, 2.0, reported, 0.75) - 64.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn raw_seek_target_handles_invalid_speeds() {
+        assert_eq!(super::raw_seek_target(10.0, 0.0), 10.0);
+        assert_eq!(super::raw_seek_target(-5.0, 1.0), 0.0);
     }
 
     #[test]

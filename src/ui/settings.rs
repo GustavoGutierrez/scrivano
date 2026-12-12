@@ -6,7 +6,7 @@ use egui_phosphor::regular as icons;
 use crate::appearance::ThemeMode;
 use crate::ollama;
 
-use super::components;
+use super::components::{self, IconTextStyle};
 use super::theme::*;
 use super::{truncate_ui_text, App, SettingsSection};
 
@@ -46,8 +46,7 @@ impl App {
                 } else {
                     (icons::CHECK_CIRCLE, p.action)
                 };
-                ui.label(icon(glyph).color(color));
-                ui.label(body(msg.clone()).color(color));
+                components::icon_text(ui, glyph, msg, IconTextStyle::body(color));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if components::primary_button(ui, Some(icons::CHECK), "Guardar cambios").clicked() {
@@ -125,13 +124,13 @@ impl App {
                 &mut self.selected_output_index,
             );
             ui.add_space(SPACE_12);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(icon(icons::INFO).color(palette(ui).info));
-                ui.label(meta(
-                    ui,
-                    "Se graba el micrófono elegido. Si no hay micrófono, se graba lo que suena en esta salida.",
-                ));
-            });
+            let style = IconTextStyle::meta(palette(ui).text_secondary).icon_color(palette(ui).info);
+            components::icon_text(
+                ui,
+                icons::INFO,
+                "Se graba el micrófono elegido. Si no hay micrófono, se graba lo que suena en esta salida.",
+                style,
+            );
         });
     }
 
@@ -178,8 +177,10 @@ impl App {
             if self.model_changed {
                 ui.add_space(SPACE_8);
                 ui.horizontal(|ui| {
-                    ui.label(icon(icons::WARNING).color(palette(ui).warning));
-                    ui.label(body("El modelo nuevo se usará al reiniciar Scrivano."));
+                    let style = IconTextStyle::body(ui.visuals().text_color())
+                        .icon_color(palette(ui).warning);
+                    let text = "El modelo nuevo se usará al reiniciar Scrivano.";
+                    components::icon_text(ui, icons::WARNING, text, style);
                 });
             }
         });

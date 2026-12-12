@@ -3,7 +3,7 @@
 use eframe::egui;
 use egui_phosphor::regular as icons;
 
-use super::components;
+use super::components::{self, IconTextStyle};
 use super::theme::*;
 
 /// Version, short description, main features, technology and author.
@@ -48,12 +48,13 @@ pub(super) fn render_about_card(ui: &mut egui::Ui) {
                 "Busca, organiza y exporta tus grabaciones con su audio, texto y resúmenes.",
             ),
         ] {
+            let style = IconTextStyle::body(ui.visuals().strong_text_color())
+                .icon_color(palette(ui).text_secondary);
+            components::icon_text(ui, glyph, heading, style);
             ui.horizontal(|ui| {
-                ui.label(icon(glyph).color(palette(ui).text_secondary));
-                ui.vertical(|ui| {
-                    ui.label(body(heading).strong());
-                    ui.label(meta(ui, description));
-                });
+                // Description aligned under the heading text, past the icon.
+                ui.add_space(ICON_SIZE + SPACE_8);
+                ui.label(meta(ui, description));
             });
             ui.add_space(SPACE_4);
         }

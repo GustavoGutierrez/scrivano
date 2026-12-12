@@ -3,6 +3,9 @@
 //!
 //! Kept free of UI code; "today" is always injected so the grouping is testable.
 
+use std::collections::{BTreeSet, HashSet};
+use std::ops::Range;
+
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime};
 
 use crate::database::RecordingEntry;
@@ -29,7 +32,7 @@ pub fn fold_for_search(text: &str) -> String {
         .collect()
 }
 
-fn fold_char(c: char) -> char {
+pub(crate) fn fold_char(c: char) -> char {
     match c {
         'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => 'a',
         'é' | 'è' | 'ê' | 'ë' => 'e',
@@ -148,6 +151,136 @@ pub fn group_entries(
     buckets
 }
 
+// ── Multi-selection ─────────────────────────────────────────────────────────
+
+/// Selected recordings of the library plus the anchor used by Shift+click ranges.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Selection {
+    pub ids: BTreeSet<i64>,
+    pub anchor: Option<i64>,
+}
+
+/// Modifier keys held during a click on a row.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ClickModifiers {
+    pub ctrl: bool,
+    pub shift: bool,
+}
+
+/// New selection after clicking `clicked`. `ordered` lists the visible ids in display
+/// order. Plain click selects only that row; Ctrl toggles it; Shift selects the range
+/// from the anchor (Ctrl+Shift adds the range to the selection).
+pub fn apply_click(
+    selection: &Selection,
+    ordered: &[i64],
+    clicked: i64,
+    modifiers: ClickModifiers,
+) -> Selection {
+    let anchor_index = selection
+        .anchor
+        .and_then(|anchor| ordered.iter().position(|id| *id == anchor));
+    match (modifiers.shift, anchor_index) {
+        (true, Some(anchor_index)) => {
+            let Some(clicked_index) = ordered.iter().position(|id| *id == clicked) else {
+                return selection.clone();
+            };
+            let (from, to) = if anchor_index <= clicked_index {
+                (anchor_index, clicked_index)
+            } else {
+                (clicked_index, anchor_index)
+            };
+            let mut ids = if modifiers.ctrl {
+                selection.ids.clone()
+            } else {
+                BTreeSet::new()
+            };
+            ids.extend(ordered[from..=to].iter().copied());
+            Selection {
+                ids,
+                anchor: selection.anchor,
+            }
+        }
+        _ if modifiers.ctrl => {
+            let mut ids = selection.ids.clone();
+            if !ids.remove(&clicked) {
+                ids.insert(clicked);
+            }
+            Selection {
+                ids,
+                anchor: Some(clicked),
+            }
+        }
+        _ => Selection {
+            ids: BTreeSet::from([clicked]),
+            anchor: Some(clicked),
+        },
+    }
+}
+
+// ── Virtualised row model ───────────────────────────────────────────────────
+
+/// One line of the library list: a date-group header or a recording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryRow {
+    Header {
+        group: DateGroup,
+        count: usize,
+        collapsed: bool,
+    },
+    /// Index into the entries slice given to [`build_rows`].
+    Item(usize),
+}
+
+/// Flattens the grouped entries into rows (headers plus the items of open groups).
+pub fn build_rows(
+    entries: &[&RecordingEntry],
+    today: NaiveDate,
+    collapsed: &HashSet<DateGroup>,
+) -> Vec<LibraryRow> {
+    let mut rows = Vec::with_capacity(entries.len() + DateGroup::ALL.len());
+    for (group, indices) in group_entries(entries, today) {
+        let is_collapsed = collapsed.contains(&group);
+        rows.push(LibraryRow::Header {
+            group,
+            count: indices.len(),
+            collapsed: is_collapsed,
+        });
+        if !is_collapsed {
+            rows.extend(indices.into_iter().map(LibraryRow::Item));
+        }
+    }
+    rows
+}
+
+/// Top offset of every row plus the total height as the last element
+/// (`rows.len() + 1` values), given the header and item heights.
+pub fn row_offsets(rows: &[LibraryRow], header_height: f32, item_height: f32) -> Vec<f32> {
+    let mut offsets = Vec::with_capacity(rows.len() + 1);
+    let mut y = 0.0;
+    offsets.push(y);
+    for row in rows {
+        y += match row {
+            LibraryRow::Header { .. } => header_height,
+            LibraryRow::Item(_) => item_height,
+        };
+        offsets.push(y);
+    }
+    offsets
+}
+
+/// Rows that intersect the vertical span `top..bottom`, given [`row_offsets`].
+pub fn visible_rows(offsets: &[f32], top: f32, bottom: f32) -> Range<usize> {
+    let count = offsets.len().saturating_sub(1);
+    // First row whose bottom edge is below `top`, last row whose top edge is above `bottom`.
+    let first = offsets[1.min(offsets.len())..]
+        .partition_point(|bottom_edge| *bottom_edge <= top)
+        .min(count);
+    let end = offsets[..count]
+        .partition_point(|top_edge| *top_edge < bottom)
+        .max(first);
+    first..end
+}
+
 const WEEKDAYS_ES: [&str; 7] = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"];
 
 /// Short time label for a library row: `15:30`, `Ayer, 15:30`, `mié 15:30` or `03/10/2026`.
@@ -199,6 +332,7 @@ mod tests {
             has_summaries: false,
             is_favorite: false,
             category: None,
+            deleted_at: None,
         }
     }
 
@@ -322,6 +456,152 @@ mod tests {
         assert_eq!(row_time_label("2026-12-08 09:05:00", today), "mar 09:05");
         assert_eq!(row_time_label("2026-10-03 09:05:00", today), "03/10/2026");
         assert_eq!(row_time_label("???", today), "???");
+    }
+
+    fn ids(values: &[i64]) -> BTreeSet<i64> {
+        values.iter().copied().collect()
+    }
+
+    const PLAIN: ClickModifiers = ClickModifiers {
+        ctrl: false,
+        shift: false,
+    };
+    const CTRL: ClickModifiers = ClickModifiers {
+        ctrl: true,
+        shift: false,
+    };
+    const SHIFT: ClickModifiers = ClickModifiers {
+        ctrl: false,
+        shift: true,
+    };
+
+    #[test]
+    fn plain_click_selects_only_the_row() {
+        let start = Selection {
+            ids: ids(&[1, 2]),
+            anchor: Some(1),
+        };
+        let next = apply_click(&start, &[5, 4, 3, 2, 1], 3, PLAIN);
+        assert_eq!(next.ids, ids(&[3]));
+        assert_eq!(next.anchor, Some(3));
+    }
+
+    #[test]
+    fn ctrl_click_toggles_and_moves_the_anchor() {
+        let order = [5, 4, 3, 2, 1];
+        let one = apply_click(&Selection::default(), &order, 4, CTRL);
+        let two = apply_click(&one, &order, 2, CTRL);
+        assert_eq!(two.ids, ids(&[2, 4]));
+        assert_eq!(two.anchor, Some(2));
+        let back = apply_click(&two, &order, 4, CTRL);
+        assert_eq!(back.ids, ids(&[2]));
+    }
+
+    #[test]
+    fn shift_click_selects_the_range_in_display_order() {
+        let order = [50, 40, 30, 20, 10];
+        let start = apply_click(&Selection::default(), &order, 40, PLAIN);
+        let range = apply_click(&start, &order, 10, SHIFT);
+        assert_eq!(range.ids, ids(&[40, 30, 20, 10]));
+        assert_eq!(range.anchor, Some(40), "Shift keeps the anchor");
+        // Shift again replaces the range from the same anchor (upwards too).
+        let up = apply_click(&range, &order, 50, SHIFT);
+        assert_eq!(up.ids, ids(&[50, 40]));
+    }
+
+    #[test]
+    fn ctrl_shift_adds_the_range_and_missing_anchor_acts_as_plain() {
+        let order = [1, 2, 3, 4, 5, 6];
+        let mut sel = apply_click(&Selection::default(), &order, 1, PLAIN);
+        sel = apply_click(&sel, &order, 4, CTRL);
+        let both = ClickModifiers {
+            ctrl: true,
+            shift: true,
+        };
+        sel = apply_click(&sel, &order, 6, both);
+        assert_eq!(sel.ids, ids(&[1, 4, 5, 6]));
+
+        let orphan = Selection {
+            ids: ids(&[99]),
+            anchor: Some(99),
+        };
+        let fixed = apply_click(&orphan, &order, 3, SHIFT);
+        assert_eq!(fixed.ids, ids(&[3]));
+        assert_eq!(fixed.anchor, Some(3));
+    }
+
+    #[test]
+    fn rows_flatten_groups_and_skip_collapsed_items() {
+        let today = date(2026, 12, 10);
+        let items = [
+            entry(1, "2026-12-10 15:30:00"),
+            entry(2, "2026-12-09 09:00:00"),
+            entry(3, "2026-12-10 08:00:00"),
+        ];
+        let refs: Vec<&RecordingEntry> = items.iter().collect();
+        let collapsed: HashSet<DateGroup> = [DateGroup::Yesterday].into_iter().collect();
+        assert_eq!(
+            build_rows(&refs, today, &collapsed),
+            vec![
+                LibraryRow::Header {
+                    group: DateGroup::Today,
+                    count: 2,
+                    collapsed: false
+                },
+                LibraryRow::Item(0),
+                LibraryRow::Item(2),
+                LibraryRow::Header {
+                    group: DateGroup::Yesterday,
+                    count: 1,
+                    collapsed: true
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn offsets_and_visible_range_follow_row_heights() {
+        let rows = [
+            LibraryRow::Header {
+                group: DateGroup::Today,
+                count: 2,
+                collapsed: false,
+            },
+            LibraryRow::Item(0),
+            LibraryRow::Item(1),
+        ];
+        let offsets = row_offsets(&rows, 40.0, 64.0);
+        assert_eq!(offsets, vec![0.0, 40.0, 104.0, 168.0]);
+        assert_eq!(visible_rows(&offsets, 0.0, 30.0), 0..1);
+        assert_eq!(visible_rows(&offsets, 50.0, 110.0), 1..3);
+        assert_eq!(visible_rows(&offsets, 500.0, 600.0), 3..3);
+        assert_eq!(visible_rows(&[0.0], 0.0, 100.0), 0..0);
+    }
+
+    #[test]
+    fn row_model_for_ten_thousand_entries_is_fast() {
+        let today = date(2026, 12, 10);
+        let items: Vec<RecordingEntry> = (0..10_000)
+            .map(|i| {
+                let day = 1 + (i % 28) as u32;
+                entry(i, &format!("2026-11-{day:02} 10:{:02}:00", i % 60))
+            })
+            .collect();
+        let refs: Vec<&RecordingEntry> = items.iter().collect();
+        let started = std::time::Instant::now();
+        let rows = build_rows(&refs, today, &HashSet::new());
+        let offsets = row_offsets(&rows, 40.0, 64.0);
+        let visible = visible_rows(&offsets, 320_000.0, 321_000.0);
+        let elapsed = started.elapsed();
+        assert_eq!(rows.len(), 10_000 + 1);
+        assert!(
+            visible.len() <= 17,
+            "only on-screen rows are drawn: {visible:?}"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(250),
+            "row model took {elapsed:?}"
+        );
     }
 
     #[test]

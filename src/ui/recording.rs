@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use eframe::egui::{self, Sense};
 use egui_phosphor::regular as icons;
 
-use super::components::{self, ActionButton, ButtonKind};
+use super::components::{self, ActionButton, ButtonKind, IconTextStyle};
 use super::spectrum;
 use super::theme::*;
 use super::{truncate_ui_text, App};
@@ -57,8 +57,9 @@ impl App {
             .map(|(name, _)| truncate_ui_text(name, 60))
             .unwrap_or_else(|| "dispositivo predeterminado".to_string());
         ui.horizontal(|ui| {
-            ui.label(icon(icons::MICROPHONE).color(palette(ui).track_mic));
-            ui.label(body("Se grabará desde:"));
+            let style =
+                IconTextStyle::body(ui.visuals().text_color()).icon_color(palette(ui).track_mic);
+            components::icon_text(ui, icons::MICROPHONE, "Se grabará desde:", style);
             ui.label(body(source).strong());
         });
         ui.label(meta(
@@ -89,8 +90,9 @@ impl App {
         ui.add_space(SPACE_12);
 
         ui.horizontal(|ui| {
-            ui.label(icon(icons::MICROPHONE).color(palette(ui).track_mic));
-            ui.label(body("Audio"));
+            let style =
+                IconTextStyle::body(ui.visuals().text_color()).icon_color(palette(ui).track_mic);
+            components::icon_text(ui, icons::MICROPHONE, "Audio", style);
         });
         if let Ok(samples) = self.waveform_buffer.lock() {
             let (rect, _) = ui.allocate_exact_size(

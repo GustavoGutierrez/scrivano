@@ -33,6 +33,7 @@ ui.label(RichText::new("…").color(p.text_secondary));
 | `action` / `_hover` / `_pressed` | Primary action, accent text, links | #006643 / #005538 / #00442D | #45E3A0 / #6CEBB6 / #2FC486 |
 | `on_action` | Text on `action` | #FFFFFF | #09241B |
 | `selection` | Selected row or nav item | #DDF3E8 | #153F33 |
+| `highlight` | Search matches behind text (transcript) | #FBE6A2 | #5C4600 |
 | `focus` | Keyboard focus ring | #006643 | #63EDB3 |
 | `info` | System and informational states | #11689B | #68C4FF |
 | `destructive` / `_hover` / `_pressed` | Delete and discard | #B52233 / #9C1B2B / #821523 | #FF8187 / #FF9CA1 / #E86A71 |
@@ -100,6 +101,12 @@ unit-tested. Change it there, never per call site.
 | Custom button (width, stretch, disabled, fill icon) | `ActionButton::new(kind, label).icon().tooltip().min_width().stretch().full_width().enabled().icon_family().icon_color()` |
 | Side navigation | `nav_item(ui, icon, label, selected)` |
 | Popup menu | `menu_button(ui, icon, label, tooltip, \|ui\| …)` + `menu_item` |
+| Borderless "⋯" row menu | `ghost_menu_button(ui, icon, tooltip, \|ui\| …)` → `(Response, open)` |
+| Escape closes a menu / context menu | `close_menu_on_escape(ui)` at the top of the menu body (built into `menu_button`) |
+| Icon + text (labels, metadata, status lines) | `icon_text(ui, icon, text, IconTextStyle::body/meta/section(..))`; separators `icon_text_separator` |
+| Tabs | `tab_bar(ui, &mut value, &[(v, icon, "Label")])` |
+| Search box with clear button | `search_field(ui, id, &mut query, hint, trailing)` |
+| Inline notice (info / error, optional action) | `notice_banner(ui, NoticeKind, text, action)` → `NoticeResponse` |
 | Exclusive choice (2–4 options) | `segmented(ui, &mut value, &[(v, "Label")])` |
 | Text field | `text_input(ui, &mut text, width)` |
 | Dropdown | `combo_box(ui, id, text, width, \|ui\| …)` + `combo_option` |
@@ -108,6 +115,14 @@ unit-tested. Change it there, never per call site.
 | Field label and width | `field_label`, `field_width` |
 | Status, progress, empty state | `status_badge`, `progress_bar`, `empty_state` |
 | Single-line clipped painted text | `paint_text_clipped` |
+
+**Icon + text pairs: use `icon_text` (or a helper built on `icon_text_job`, such as
+`ActionButton`). Never place an icon and its text as two separate labels.** Separate labels
+of different sizes are centred by their boxes, not by their ink, which left Phosphor glyphs
+2–3.5 px below the text's cap-height centre. `icon_text_job` puts both into ONE layout job
+with `valign: Center`, which measured within ±1 px at 13/15/18 pt (light and dark). The
+Phosphor `FontTweak` is therefore left at its default (`y_offset_factor = 0`); a global
+offset would misalign every widget that is already correct.
 
 If a helper is missing, compose existing ones. Only when that is impossible, add a new
 helper to `components.rs`, using theme constants only, and list it here.
@@ -128,11 +143,17 @@ helper to `components.rs`, using theme constants only, and list it here.
   `CentralPanel`.
 - The sidebar collapses below `NARROW_WINDOW_WIDTH`. Content columns use
   `CONTENT_MAX_WIDTH.min(ui.available_width())`.
-- Modules: `shell.rs` (frame, theme sync, dialogs), `library.rs` (sidebar, settings nav),
-  `detail.rs`, `recording.rs`, `settings.rs`, `about.rs`, `spectrum.rs`,
+- Modules: `shell.rs` (frame, theme sync, dialogs, shortcuts, notices), `library.rs`
+  (sidebar, virtualized list, row menus, selection, settings nav), `detail.rs` (header and
+  tabs), `transcript.rs` (transcript tab), `player.rs` (bottom audio player), `trash.rs`
+  (Papelera and purge dialog), `recording.rs`, `settings.rs`, `about.rs`, `spectrum.rs`,
   `actions.rs` / `lifecycle.rs` (side effects), `components.rs`, `theme.rs`.
-- Pure logic (search, grouping, dates, theme resolution) lives outside `src/ui/`
-  (`library_index.rs`, `appearance.rs`) and is unit-tested.
+- Pure logic (search, grouping, selection, virtual rows, dates, theme resolution,
+  transcript timestamps and matches, waveform peaks, keyboard shortcuts) lives outside
+  `src/ui/` (`library_index.rs`, `appearance.rs`, `transcript_view.rs`, `waveform.rs`,
+  `shortcuts.rs`) and is unit-tested.
+- Below `COMPACT_WIDTH` the detail header moves its metadata to a second line and the
+  player switches to its two-row layout; recording controls stay visible.
 - Mutating the database while rendering goes through a deferred action enum, for example
   `RecordingAction`.
 
@@ -149,6 +170,7 @@ helper to `components.rs`, using theme constants only, and list it here.
 □ No colour, font size, spacing or radius literals outside theme.rs
 □ All clickables: pointer, hover, pressed, focus, disabled, accessible label
 □ Helpers from components.rs used; new helpers documented in Rule 5
+□ Icon + text pairs go through icon_text / icon_text_job (no separate icon label)
 □ New colour pairs added to the contrast tests
 □ Checked in BOTH light and dark themes
 □ cargo fmt --check && cargo clippy --all-targets && cargo test

@@ -6,14 +6,17 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
+use eframe::egui::{self, Event, Key};
 use egui_phosphor::regular as icons;
 
-use super::components::{self, ActionButton, ButtonKind};
+use super::components::{self, ActionButton, ButtonKind, NoticeKind, NoticeResponse};
 use super::theme::*;
 use super::{App, ShellView};
 use crate::appearance::{detect_desktop_theme, resolve_theme, ResolvedTheme, ThemeMode};
-use crate::library_index::display_title;
+use crate::shortcuts::{resolve_shortcut, FocusState, Shortcut};
+
+/// Seconds an information notice stays before hiding itself (errors stay).
+const INFO_NOTICE_SECS: f64 = 10.0;
 
 /// Seconds between "Finalizar" and the actual stop (lets the last words be captured).
 const STOP_DELAY_SECS: u64 = 3;
@@ -37,7 +40,7 @@ impl eframe::App for App {
             self.show_sidebar(ctx);
         }
         self.show_central(ctx, narrow);
-        self.show_delete_dialog(ctx);
+        self.show_purge_dialog(ctx);
     }
 }
 
@@ -53,6 +56,14 @@ impl App {
     /// The central panel currently shows the recorder.
     pub(super) fn recorder_visible(&self) -> bool {
         self.shell_view == ShellView::Library && self.show_recorder
+    }
+
+    /// The central panel shows the detail of the selected recording.
+    pub(super) fn detail_visible(&self) -> bool {
+        self.shell_view == ShellView::Library
+            && !self.show_recorder
+            && !self.show_trash
+            && self.selected_recording_id.is_some()
     }
 
     /// Applies egui visuals only when the resolved theme (or the OS theme eframe reports)
@@ -171,12 +182,46 @@ impl App {
         }
     }
 
+    /// Ctrl+K, Space, ← and →. Never while a text field has focus (typing must not
+    /// trigger anything) and Space is left to a focused button.
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        let search = KeyboardShortcut::new(Modifiers::COMMAND, Key::K);
-        if ctx.input_mut(|i| i.consume_shortcut(&search)) {
-            self.shell_view = ShellView::Library;
-            self.library_open_narrow = true;
-            self.focus_search_pending = true;
+        if self.pending_purge.is_some() {
+            return;
+        }
+        let focus = FocusState {
+            text_input: ctx.wants_keyboard_input(),
+            widget: ctx.memory(|m| m.focused().is_some()),
+        };
+        let presses: Vec<(Key, egui::Modifiers)> = ctx.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Key {
+                        key,
+                        pressed: true,
+                        repeat,
+                        modifiers,
+                        ..
+                    } if !*repeat || matches!(key, Key::ArrowLeft | Key::ArrowRight) => {
+                        Some((*key, *modifiers))
+                    }
+                    _ => None,
+                })
+                .collect()
+        });
+        for (key, modifiers) in presses {
+            let Some(shortcut) = resolve_shortcut(key, modifiers, focus) else {
+                continue;
+            };
+            ctx.input_mut(|i| i.consume_key(modifiers, key));
+            match shortcut {
+                Shortcut::FocusSearch => {
+                    self.shell_view = ShellView::Library;
+                    self.library_open_narrow = true;
+                    self.focus_search_pending = true;
+                }
+                other => self.apply_player_shortcut(other),
+            }
         }
     }
 
@@ -191,18 +236,32 @@ impl App {
                     .inner_margin(egui::Margin::symmetric(SPACE_16, SPACE_8)),
             )
             .show(ctx, |ui| {
+                // Compact windows keep Pausar/Marcar/Finalizar and shorten the rest.
+                let compact = ui.available_width() < COMPACT_WIDTH;
                 ui.horizontal(|ui| {
-                    self.recording_status_label(ui);
+                    if !compact {
+                        self.recording_status_label(ui);
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         self.recording_controls(ui);
-                        if components::ghost_button(
-                            ui,
-                            Some(icons::ARROW_SQUARE_OUT),
-                            "Volver a la grabación",
-                        )
-                        .clicked()
-                        {
+                        let back = if compact {
+                            components::ghost_icon_button(
+                                ui,
+                                icons::ARROW_SQUARE_OUT,
+                                "Volver a la grabación",
+                            )
+                        } else {
+                            components::ghost_button(
+                                ui,
+                                Some(icons::ARROW_SQUARE_OUT),
+                                "Volver a la grabación",
+                            )
+                        };
+                        if back.clicked() {
                             self.open_recorder();
+                        }
+                        if compact {
+                            ui.label(section(self.elapsed_label()));
                         }
                     });
                 });
@@ -220,6 +279,7 @@ impl App {
     pub(super) fn open_recorder(&mut self) {
         self.shell_view = ShellView::Library;
         self.show_recorder = true;
+        self.show_trash = false;
         self.library_open_narrow = false;
         self.cancel_rename();
     }
@@ -245,14 +305,12 @@ impl App {
             });
     }
 
-    fn sidebar_header(&self, ui: &mut egui::Ui) {
+    fn sidebar_header(&mut self, ui: &mut egui::Ui) {
+        let logo = self.sidebar_logo(ui.ctx());
         ui.horizontal(|ui| {
-            if let Some(logo) = &self.logo {
-                ui.add(
-                    egui::Image::new(logo)
-                        .fit_to_exact_size(egui::vec2(LOGO_SIZE, LOGO_SIZE))
-                        .rounding(LOGO_SIZE / 2.0),
-                );
+            if let Some(logo) = &logo {
+                // The logo has its own circular shape on a transparent background.
+                ui.add(egui::Image::new(logo).fit_to_exact_size(egui::vec2(LOGO_SIZE, LOGO_SIZE)));
             }
             ui.label(section("Scrivano").size(FONT_TITLE));
         });
@@ -277,9 +335,11 @@ impl App {
                     }
                     ui.add_space(SPACE_8);
                 }
+                self.notice_area(ui);
                 match self.shell_view {
                     ShellView::Settings => self.show_settings_central(ui),
                     ShellView::Library if self.show_recorder => self.show_recorder_view(ui),
+                    ShellView::Library if self.show_trash => self.show_trash_view(ui),
                     ShellView::Library => self.show_detail_or_empty(ui),
                 }
             });
@@ -310,57 +370,43 @@ impl App {
         }
     }
 
-    /// Modal confirmation that names the recording and the files that will be deleted.
-    fn show_delete_dialog(&mut self, ctx: &egui::Context) {
-        let Some(id) = self.pending_delete else {
+    /// Current notice (errors, confirmations with "Deshacer"). Information hides itself
+    /// after a few seconds; errors stay until closed.
+    fn notice_area(&mut self, ui: &mut egui::Ui) {
+        let Some(notice) = self.notice.clone() else {
             return;
         };
-        let Some(entry) = self.recordings.iter().find(|r| r.id == id).cloned() else {
-            self.pending_delete = None;
-            return;
-        };
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.pending_delete = None;
-            return;
+        if notice.kind == NoticeKind::Info {
+            let now = ui.input(|i| i.time);
+            let shown_at = *self.notice_shown_at.get_or_insert(now);
+            if now - shown_at > INFO_NOTICE_SECS {
+                self.notice = None;
+                self.notice_shown_at = None;
+                return;
+            }
+            ui.ctx()
+                .request_repaint_after(Duration::from_secs_f64(INFO_NOTICE_SECS));
         }
-
-        let name = display_title(&entry).to_string();
-        let files = deletable_files(&entry.filepath);
-        let mut confirmed = false;
-        let mut cancelled = false;
-        egui::Window::new("Eliminar grabación")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                ui.set_max_width(FIELD_MAX_WIDTH + SPACE_32);
-                ui.label(body(format!("Se eliminará «{}» de forma permanente:", name)).strong());
-                ui.add_space(SPACE_8);
-                for file in &files {
-                    ui.label(body(format!("•  {}", file)));
-                }
-                ui.label(body("•  Sus resúmenes y datos en la biblioteca"));
-                ui.add_space(SPACE_8);
-                ui.label(meta(ui, "Esta acción no se puede deshacer."));
-                ui.add_space(SPACE_16);
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if components::danger_button(ui, Some(icons::TRASH), "Eliminar grabación")
-                            .clicked()
-                        {
-                            confirmed = true;
-                        }
-                        if components::secondary_button(ui, None, "Cancelar").clicked() {
-                            cancelled = true;
-                        }
-                    });
-                });
-            });
-        if confirmed {
-            self.pending_delete = None;
-            self.delete_recording(id);
-        } else if cancelled {
-            self.pending_delete = None;
+        let action =
+            (!notice.undo_trash.is_empty()).then_some((icons::ARROW_U_UP_LEFT, "Deshacer"));
+        let response = ui
+            .scope(|ui| {
+                ui.set_max_width(CONTENT_MAX_WIDTH.min(ui.available_width()));
+                components::notice_banner(ui, notice.kind, &notice.text, action)
+            })
+            .inner;
+        ui.add_space(SPACE_12);
+        match response {
+            NoticeResponse::None => {}
+            NoticeResponse::Dismissed => {
+                self.notice = None;
+                self.notice_shown_at = None;
+            }
+            NoticeResponse::Action => {
+                self.notice = None;
+                self.notice_shown_at = None;
+                self.restore_from_trash(&notice.undo_trash);
+            }
         }
     }
 
@@ -432,23 +478,4 @@ impl App {
             }
         });
     }
-}
-
-/// Files that a delete removes, as user-facing lines (only the ones that exist).
-fn deletable_files(txt_path: &str) -> Vec<String> {
-    let base = txt_path.strip_suffix(".txt").unwrap_or(txt_path);
-    [
-        ("Audio", format!("{}.wav", base)),
-        ("Transcripción", format!("{}.txt", base)),
-    ]
-    .into_iter()
-    .filter(|(_, path)| std::path::Path::new(path).exists())
-    .map(|(kind, path)| {
-        let name = std::path::Path::new(&path)
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or(path);
-        format!("{}: {}", kind, name)
-    })
-    .collect()
 }

@@ -1,0 +1,390 @@
+//! "Transcripción" tab: segments with relative timestamps, accent-insensitive search
+//! with highlighted matches, click-to-listen, the line that is playing, and reversible
+//! edits stored next to the original text.
+
+use eframe::egui::{self, text::LayoutJob, Align, FontId, Layout, TextFormat};
+use egui_phosphor::regular as icons;
+
+use super::components::{self, ActionButton, ButtonKind};
+use super::player::PlayerMode;
+use super::theme::*;
+use super::{App, SegmentEdit};
+use crate::database::{RecordingEntry, TranscriptSegment};
+use crate::transcript_view::{active_segment, format_offset, match_ranges, segment_matches};
+
+/// Id of the transcript search field.
+const TRANSCRIPT_SEARCH_ID: &str = "transcript_search";
+
+/// User intents collected while drawing the list and applied afterwards.
+enum TranscriptAction {
+    PlayFrom(f64),
+    StartEdit { segment_id: i64, text: String },
+    SaveEdit,
+    CancelEdit,
+    Restore(i64),
+}
+
+impl App {
+    pub(super) fn transcript_tab(&mut self, ui: &mut egui::Ui, entry: &RecordingEntry) {
+        let segments = match self.segments_cache.take() {
+            Some((id, segments)) if id == entry.id => segments,
+            _ => self.load_segments(entry.id),
+        };
+        let mut actions = Vec::new();
+
+        if segments.is_empty() {
+            self.plain_transcript(ui, entry);
+        } else {
+            self.transcript_toolbar(ui, &segments);
+            ui.add_space(SPACE_12);
+            self.segment_list(ui, entry, &segments, &mut actions);
+        }
+
+        self.segments_cache = Some((entry.id, segments));
+        for action in actions {
+            self.apply_transcript_action(entry, action);
+        }
+    }
+
+    /// Older recordings without timestamps: the saved text, read-only.
+    fn plain_transcript(&mut self, ui: &mut egui::Ui, entry: &RecordingEntry) {
+        let text = self.transcript_text(entry);
+        if text.trim().is_empty() {
+            components::empty_state(
+                ui,
+                icons::ARTICLE,
+                "No hay texto",
+                "Esta grabación no tiene transcripción.",
+            );
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label(meta(
+                ui,
+                "Esta grabación no tiene marcas de tiempo, así que se muestra el texto completo.",
+            ));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if components::secondary_button(ui, Some(icons::COPY), "Copiar texto").clicked() {
+                    ui.output_mut(|o| o.copied_text = text.clone());
+                }
+            });
+        });
+        ui.add_space(SPACE_8);
+        let mut view = text.as_str();
+        ui.add(
+            egui::TextEdit::multiline(&mut view)
+                .desired_width(f32::INFINITY)
+                .desired_rows(12)
+                .font(editor_font()),
+        );
+    }
+
+    fn transcript_toolbar(&mut self, ui: &mut egui::Ui, segments: &[TranscriptSegment]) {
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add(
+                        ActionButton::new(ButtonKind::Secondary, "Copiar texto")
+                            .icon(icons::COPY)
+                            .tooltip("Copiar toda la transcripción, con tus correcciones"),
+                    )
+                    .clicked()
+                {
+                    let text = segments
+                        .iter()
+                        .map(|s| s.display_text().trim())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    ui.output_mut(|o| o.copied_text = text);
+                    self.show_info("Se copió la transcripción.");
+                }
+                let width = ui.available_width().min(FIELD_MAX_WIDTH);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width, MIN_TARGET),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        let id = egui::Id::new(TRANSCRIPT_SEARCH_ID);
+                        let field = components::search_field(
+                            ui,
+                            id,
+                            &mut self.transcript_query,
+                            "Buscar en la transcripción…",
+                            |ui, text| {
+                                if !text.is_empty()
+                                    && components::ghost_icon_button(
+                                        ui,
+                                        icons::X,
+                                        "Borrar búsqueda",
+                                    )
+                                    .clicked()
+                                {
+                                    text.clear();
+                                }
+                            },
+                        );
+                        if field.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            self.transcript_query.clear();
+                        }
+                    },
+                );
+            });
+        });
+
+        if !self.transcript_query.trim().is_empty() {
+            let count = segments
+                .iter()
+                .filter(|s| segment_matches(s.display_text(), &self.transcript_query))
+                .count();
+            ui.add_space(SPACE_4);
+            let text = match count {
+                0 => format!("Nada coincide con «{}».", self.transcript_query.trim()),
+                1 => "1 fragmento coincide.".to_string(),
+                n => format!("{} fragmentos coinciden.", n),
+            };
+            ui.label(meta(ui, text));
+        }
+    }
+
+    fn segment_list(
+        &mut self,
+        ui: &mut egui::Ui,
+        entry: &RecordingEntry,
+        segments: &[TranscriptSegment],
+        actions: &mut Vec<TranscriptAction>,
+    ) {
+        let p = palette(ui);
+        let active = if self.is_playback_active(entry) {
+            let starts: Vec<f64> = segments.iter().map(|s| s.start_sec).collect();
+            active_segment(&starts, self.playback_position(entry))
+        } else {
+            None
+        };
+        let scroll_to_active =
+            active.is_some() && self.last_active_segment != active.map(|index| (entry.id, index));
+        self.last_active_segment = active.map(|index| (entry.id, index));
+        let can_listen = self.player_mode() == PlayerMode::Full;
+        let query = self.transcript_query.clone();
+
+        for (index, segment) in segments.iter().enumerate() {
+            if !segment_matches(segment.display_text(), &query) {
+                continue;
+            }
+            let is_active = active == Some(index);
+            let row_id = egui::Id::new(("transcript_row", segment.id));
+            let hovered = ui
+                .data(|d| d.get_temp::<egui::Rect>(row_id))
+                .is_some_and(|rect| ui.rect_contains_pointer(rect));
+            let fill = if is_active {
+                p.selection
+            } else if hovered {
+                p.surface_hover
+            } else {
+                egui::Color32::TRANSPARENT
+            };
+            let row = egui::Frame::none()
+                .fill(fill)
+                .rounding(RADIUS)
+                .inner_margin(egui::Margin::symmetric(SPACE_8, SPACE_4))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_top(|ui| {
+                        let tooltip = if can_listen {
+                            "Escuchar desde aquí"
+                        } else {
+                            "Elegir este momento"
+                        };
+                        let stamp = format_offset(segment.start_sec);
+                        let stamp_response = ui.add(
+                            ActionButton::new(ButtonKind::Ghost, &stamp)
+                                .icon(if is_active {
+                                    icons::SPEAKER_HIGH
+                                } else {
+                                    icons::PLAY
+                                })
+                                .tooltip(tooltip)
+                                .min_width(TIMESTAMP_WIDTH),
+                        );
+                        if stamp_response.clicked() {
+                            actions.push(TranscriptAction::PlayFrom(segment.start_sec));
+                        }
+                        let editing = self
+                            .segment_edit
+                            .as_ref()
+                            .is_some_and(|e| e.segment_id == segment.id);
+                        if editing {
+                            self.segment_editor(ui, actions);
+                        } else {
+                            let show_tools = hovered || stamp_response.has_focus();
+                            segment_text(ui, segment, &query, show_tools, actions, p);
+                        }
+                    });
+                });
+            ui.data_mut(|d| d.insert_temp(row_id, row.response.rect));
+            if is_active && scroll_to_active {
+                row.response.scroll_to_me(Some(Align::Center));
+            }
+        }
+    }
+
+    /// Multi-line editor for the segment being corrected. Escape cancels.
+    fn segment_editor(&mut self, ui: &mut egui::Ui, actions: &mut Vec<TranscriptAction>) {
+        let Some(edit) = self.segment_edit.as_mut() else {
+            return;
+        };
+        ui.vertical(|ui| {
+            let field = ui.add(
+                egui::TextEdit::multiline(&mut edit.buffer)
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(2)
+                    .font(editor_font()),
+            );
+            if edit.focus_pending {
+                field.request_focus();
+                edit.focus_pending = false;
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                actions.push(TranscriptAction::CancelEdit);
+            }
+            ui.horizontal(|ui| {
+                if components::primary_button(ui, Some(icons::CHECK), "Guardar").clicked() {
+                    actions.push(TranscriptAction::SaveEdit);
+                }
+                if components::ghost_button(ui, None, "Cancelar").clicked() {
+                    actions.push(TranscriptAction::CancelEdit);
+                }
+                ui.label(meta(
+                    ui,
+                    "Esc para cancelar. El texto original se conserva.",
+                ));
+            });
+        });
+    }
+
+    fn apply_transcript_action(&mut self, entry: &RecordingEntry, action: TranscriptAction) {
+        match action {
+            TranscriptAction::PlayFrom(secs) => self.play_from(entry, secs),
+            TranscriptAction::StartEdit { segment_id, text } => {
+                self.segment_edit = Some(SegmentEdit {
+                    segment_id,
+                    buffer: text,
+                    focus_pending: true,
+                });
+            }
+            TranscriptAction::CancelEdit => self.segment_edit = None,
+            TranscriptAction::SaveEdit => {
+                if let Some(edit) = self.segment_edit.take() {
+                    self.persist_segment_change(entry.id, |db| {
+                        db.update_segment_text(edit.segment_id, Some(&edit.buffer))
+                    });
+                }
+            }
+            TranscriptAction::Restore(segment_id) => {
+                self.persist_segment_change(entry.id, |db| db.restore_segment_text(segment_id));
+            }
+        }
+    }
+
+    fn persist_segment_change(
+        &mut self,
+        recording_id: i64,
+        op: impl FnOnce(&crate::database::Database) -> rusqlite::Result<()>,
+    ) {
+        let result = match &self.db {
+            Some(db) => op(db),
+            None => Err(rusqlite::Error::InvalidQuery),
+        };
+        if let Err(e) = result {
+            eprintln!("[db] Error guardando la corrección: {}", e);
+            self.show_error("No se pudo guardar la corrección. Inténtalo de nuevo.");
+        }
+        self.segments_cache = Some((recording_id, self.load_segments(recording_id)));
+    }
+
+    /// Segments of a recording from the database (empty on error, which is reported).
+    fn load_segments(&mut self, recording_id: i64) -> Vec<TranscriptSegment> {
+        let Some(db) = &self.db else {
+            return Vec::new();
+        };
+        match db.get_segments_by_recording(recording_id) {
+            Ok(segments) => segments,
+            Err(e) => {
+                eprintln!("[db] Error cargando el texto de {}: {}", recording_id, e);
+                self.show_error("No se pudo cargar la transcripción de esta grabación.");
+                Vec::new()
+            }
+        }
+    }
+}
+
+/// Segment text with highlighted matches, plus edit / restore tools.
+fn segment_text(
+    ui: &mut egui::Ui,
+    segment: &TranscriptSegment,
+    query: &str,
+    show_tools: bool,
+    actions: &mut Vec<TranscriptAction>,
+    p: &Palette,
+) {
+    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+        // Tools take space only when visible, so the text keeps its width otherwise.
+        if (show_tools || segment.is_edited())
+            && ui
+                .add(
+                    ActionButton::new(ButtonKind::Ghost, "")
+                        .icon(icons::PENCIL_SIMPLE)
+                        .tooltip("Corregir este texto"),
+                )
+                .clicked()
+        {
+            actions.push(TranscriptAction::StartEdit {
+                segment_id: segment.id,
+                text: segment.display_text().trim().to_string(),
+            });
+        }
+        if segment.is_edited()
+            && ui
+                .add(
+                    ActionButton::new(ButtonKind::Ghost, "")
+                        .icon(icons::ARROW_U_UP_LEFT)
+                        .tooltip("Restaurar el texto original"),
+                )
+                .clicked()
+        {
+            actions.push(TranscriptAction::Restore(segment.id));
+        }
+        ui.with_layout(Layout::top_down(Align::Min), |ui| {
+            ui.add_space(SPACE_8);
+            let job = highlighted_job(segment.display_text().trim(), query, p);
+            ui.add(egui::Label::new(job).wrap(true));
+            if segment.is_edited() {
+                ui.label(meta(ui, "Corregido por ti"));
+            }
+        });
+    });
+}
+
+/// Text with every match of `query` on the highlight colour.
+fn highlighted_job(text: &str, query: &str, p: &Palette) -> LayoutJob {
+    let plain = TextFormat {
+        font_id: FontId::proportional(FONT_BODY),
+        color: p.text,
+        ..Default::default()
+    };
+    let marked = TextFormat {
+        background: p.highlight,
+        ..plain.clone()
+    };
+    let mut job = LayoutJob::default();
+    let mut cursor = 0;
+    for range in match_ranges(text, query) {
+        if range.start > cursor {
+            job.append(&text[cursor..range.start], 0.0, plain.clone());
+        }
+        job.append(&text[range.clone()], 0.0, marked.clone());
+        cursor = range.end;
+    }
+    if cursor < text.len() {
+        job.append(&text[cursor..], 0.0, plain);
+    }
+    job
+}

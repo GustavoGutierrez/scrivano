@@ -91,6 +91,7 @@ mod tests {
             has_summaries: false,
             is_favorite,
             category: category.map(str::to_string),
+            deleted_at: None,
         }
     }
 
