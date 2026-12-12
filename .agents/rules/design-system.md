@@ -115,6 +115,8 @@ unit-tested. Change it there, never per call site.
 | Live waveform / spectrum bars (mirrored from the centre or from the bottom; silence draws only the baseline) | `viz::draw_bars(ui, values, color, mirrored, accessible)` |
 | Segmented level meter (RMS segments + held peak segment; top segments `warning` / `destructive`, always next to a number) | `viz::segmented_meter(ui, rms_dbfs, peak_dbfs, color, accessible)` + `viz::format_dbfs` |
 | Exclusive choice (2–4 options) | `segmented(ui, &mut value, &[(v, "Label")])` |
+| Exclusive choice with a one-line description per option | `radio_option(ui, selected, title, description)` |
+| Wrapping text beside a 36 pt control (time link, row button): first line centred on the control | `label_beside_target(ui, job)` (padding from `first_line_padding`) |
 | Text field | `text_input(ui, &mut text, width)` |
 | Dropdown | `combo_box(ui, id, text, width, \|ui\| …)` + `combo_option` |
 | Checkbox / collapsible / chip | `checkbox`, `collapsible`, `chip` |

@@ -92,6 +92,9 @@ impl App {
                                     has_legacy,
                                     &mut nb_actions,
                                 ) {
+                                    if has_legacy {
+                                        self.legacy_notes_banner(ui, entry, &mut nb_actions);
+                                    }
                                     self.summary_tab(ui, entry, &mut actions);
                                 }
                             }

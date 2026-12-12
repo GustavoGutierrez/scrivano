@@ -192,6 +192,12 @@ impl OllamaBackend {
         }
     }
 
+    /// Same backend with another time limit per request (Ajustes → IA).
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.agent = private_agent(timeout);
+        self
+    }
+
     pub fn endpoint(&self) -> &Endpoint {
         &self.endpoint
     }
@@ -295,6 +301,174 @@ pub fn context_from_show(show: &Value) -> Option<usize> {
         .filter_map(|(_, v)| v.as_u64())
         .min()
         .map(|v| v as usize)
+}
+
+// ── Installed models and advice ───────────────────────────────────────────────
+
+/// One model installed in Ollama (`/api/tags`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct InstalledModel {
+    pub name: String,
+    /// Billions of parameters, from `details.parameter_size` or the name (`7b`, `e2b`).
+    pub billions: Option<f32>,
+    /// Size on disk in bytes.
+    pub size: Option<u64>,
+}
+
+/// Parses an `/api/tags` reply.
+pub fn models_from_tags(tags: &Value) -> Vec<InstalledModel> {
+    let Some(models) = tags.get("models").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out: Vec<InstalledModel> = models
+        .iter()
+        .filter_map(|m| {
+            let name = m
+                .get("name")
+                .or_else(|| m.get("model"))?
+                .as_str()?
+                .to_string();
+            let declared = m
+                .get("details")
+                .and_then(|d| d.get("parameter_size"))
+                .and_then(Value::as_str)
+                .and_then(parse_billions);
+            Some(InstalledModel {
+                billions: declared.or_else(|| billions_from_name(&name)),
+                size: m.get("size").and_then(Value::as_u64),
+                name,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// `"7.6B"` → 7.6, `"494.03M"` → 0.494.
+pub fn parse_billions(text: &str) -> Option<f32> {
+    let t = text.trim().to_ascii_lowercase();
+    let (number, scale) = if let Some(n) = t.strip_suffix('b') {
+        (n, 1.0)
+    } else if let Some(n) = t.strip_suffix('m') {
+        (n, 0.001)
+    } else {
+        return None;
+    };
+    let value: f32 = number.trim().parse().ok()?;
+    (value.is_finite() && value > 0.0).then_some(value * scale)
+}
+
+/// Size in the tag of a model name: `qwen2.5:7b` → 7, `gemma3n:e2b` → 2, `x:1.5b-q4` → 1.5.
+pub fn billions_from_name(name: &str) -> Option<f32> {
+    let tag = name.rsplit_once(':').map(|(_, t)| t)?;
+    tag.split(['-', '_'])
+        .find_map(|part| parse_billions(part.trim_start_matches('e')))
+}
+
+/// Families that "think" before answering (slow, and their reasoning is not needed).
+fn is_thinking_family(name: &str) -> bool {
+    let base = name.split(':').next().unwrap_or(name).to_ascii_lowercase();
+    [
+        "deepseek-r1",
+        "qwq",
+        "qwen3",
+        "magistral",
+        "phi4-reasoning",
+        "gpt-oss",
+        "cogito",
+    ]
+    .iter()
+    .any(|family| base.starts_with(family))
+}
+
+/// Smallest size recommended for notes with evidence (smaller models invent ids and
+/// mislabel proposals as decisions).
+pub const RECOMMENDED_BILLIONS: f32 = 7.0;
+
+/// How suitable a model is for meeting notes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelAdvice {
+    /// 7B or more and answers directly.
+    Recommended,
+    /// Under 7B: works, but makes more mistakes.
+    Small,
+    /// Reasons before answering: slower; still usable.
+    Thinking,
+    /// Runs in Ollama's cloud (sends text away).
+    Cloud,
+    /// Size unknown.
+    Unknown,
+}
+
+impl ModelAdvice {
+    /// One plain sentence for the model picker.
+    pub fn hint(self) -> &'static str {
+        match self {
+            ModelAdvice::Recommended => "Recomendado: buen equilibrio entre calidad y velocidad.",
+            ModelAdvice::Small => {
+                "Modelo pequeño: es rápido, pero se equivoca más con tareas y decisiones. \
+                 Mejor uno de 7B o más."
+            }
+            ModelAdvice::Thinking => {
+                "Este modelo «piensa» antes de responder: tarda bastante más. Mejor uno sin \
+                 razonamiento de 7B o más."
+            }
+            ModelAdvice::Cloud => {
+                "Funciona en la nube de Ollama: enviaría el texto fuera de tu equipo."
+            }
+            ModelAdvice::Unknown => "No se sabe su tamaño. Se recomiendan modelos de 7B o más.",
+        }
+    }
+}
+
+pub fn model_advice(model: &InstalledModel) -> ModelAdvice {
+    if is_cloud_model(&model.name) {
+        return ModelAdvice::Cloud;
+    }
+    if is_thinking_family(&model.name) {
+        return ModelAdvice::Thinking;
+    }
+    match model.billions {
+        Some(b) if b + 0.05 >= RECOMMENDED_BILLIONS => ModelAdvice::Recommended,
+        Some(_) => ModelAdvice::Small,
+        None => ModelAdvice::Unknown,
+    }
+}
+
+/// Result of "Probar conexión".
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConnectionCheck {
+    pub version: Option<String>,
+    pub models: Vec<InstalledModel>,
+}
+
+/// Checks the address (privacy rules first), then asks for the version and the models.
+/// Sends no meeting text.
+///
+/// # Errors
+/// A blocked address, an unreachable server or an unexpected reply.
+pub fn test_connection(
+    host: &str,
+    port: u16,
+    allow_remote: bool,
+) -> Result<ConnectionCheck, LlmError> {
+    let endpoint = check_endpoint(host, port, allow_remote)?;
+    let agent = private_agent(Duration::from_secs(5));
+    let get = |path: &str| -> Result<Value, LlmError> {
+        match agent.get(&format!("{}{path}", endpoint.base_url())).call() {
+            Ok(r) => r.into_json().map_err(|_| LlmError::BadResponse),
+            Err(ureq::Error::Status(code, _)) => Err(LlmError::Http(code)),
+            Err(ureq::Error::Transport(_)) => Err(LlmError::Unreachable),
+        }
+    };
+    let tags = get("/api/tags")?;
+    let version = get("/api/version")
+        .ok()
+        .and_then(|v| v.get("version").and_then(Value::as_str).map(str::to_string));
+    Ok(ConnectionCheck {
+        version,
+        models: models_from_tags(&tags),
+    })
 }
 
 // ── Test double ───────────────────────────────────────────────────────────────
@@ -537,5 +711,91 @@ mod tests {
         assert_eq!(backend.chat(&request()).as_deref(), Ok("{}"));
         assert_eq!(backend.chat(&request()), Err(LlmError::Unreachable));
         assert_eq!(backend.requests().len(), 2);
+    }
+
+    #[test]
+    fn installed_models_are_read_from_tags_with_their_size() {
+        let tags = json!({"models": [
+            {"name": "qwen2.5:7b", "size": 4_700_000_000u64,
+             "details": {"parameter_size": "7.6B"}},
+            {"name": "gemma3n:e2b", "details": {}},
+            {"name": "tiny:latest", "details": {"parameter_size": "494.03M"}},
+            {"nonsense": true}
+        ]});
+        let models = models_from_tags(&tags);
+        let names: Vec<&str> = models.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, vec!["gemma3n:e2b", "qwen2.5:7b", "tiny:latest"]);
+        assert_eq!(models[0].billions, Some(2.0));
+        assert!((models[1].billions.unwrap_or(0.0) - 7.6).abs() < 1e-4);
+        assert!((models[2].billions.unwrap_or(0.0) - 0.494).abs() < 1e-3);
+        assert_eq!(models[1].size, Some(4_700_000_000));
+        assert!(models_from_tags(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn sizes_are_read_from_model_names() {
+        assert_eq!(billions_from_name("llama3.1:8b"), Some(8.0));
+        assert_eq!(
+            billions_from_name("qwen2.5-coder:1.5b-instruct-q4_K_M"),
+            Some(1.5)
+        );
+        assert_eq!(billions_from_name("gemma3n:e4b"), Some(4.0));
+        assert_eq!(billions_from_name("mistral:latest"), None);
+        assert_eq!(billions_from_name("mistral"), None);
+    }
+
+    #[test]
+    fn advice_prefers_seven_b_models_that_do_not_think() {
+        let m = |name: &str, b: Option<f32>| InstalledModel {
+            name: name.into(),
+            billions: b,
+            size: None,
+        };
+        assert_eq!(
+            model_advice(&m("qwen2.5:7b", Some(7.6))),
+            ModelAdvice::Recommended
+        );
+        assert_eq!(
+            model_advice(&m("llama3.1:8b", Some(8.0))),
+            ModelAdvice::Recommended
+        );
+        assert_eq!(
+            model_advice(&m("mistral:7b", Some(6.97))),
+            ModelAdvice::Recommended
+        );
+        assert_eq!(model_advice(&m("gemma2:2b", Some(2.6))), ModelAdvice::Small);
+        assert_eq!(
+            model_advice(&m("qwen3:8b", Some(8.2))),
+            ModelAdvice::Thinking
+        );
+        assert_eq!(
+            model_advice(&m("deepseek-r1:14b", Some(14.0))),
+            ModelAdvice::Thinking
+        );
+        assert_eq!(model_advice(&m("glm-5.1:cloud", None)), ModelAdvice::Cloud);
+        assert_eq!(model_advice(&m("mystery", None)), ModelAdvice::Unknown);
+    }
+
+    #[test]
+    fn connection_test_respects_the_privacy_rules_before_connecting() {
+        assert!(matches!(
+            test_connection("192.0.2.1", 11434, false),
+            Err(LlmError::Blocked(_))
+        ));
+        assert!(matches!(
+            test_connection("bad host/x", 11434, true),
+            Err(LlmError::Blocked(_))
+        ));
+    }
+
+    #[test]
+    fn connection_test_reads_tags_from_a_local_server() {
+        let (port, handle) = one_shot_server(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"models\":[{\"name\":\"qwen2.5:7b\",\"details\":{\"parameter_size\":\"7.6B\"}}]}",
+        );
+        let check = test_connection("127.0.0.1", port, false).expect("connected");
+        let _ = handle.join();
+        assert_eq!(check.models.len(), 1);
+        assert_eq!(check.models[0].name, "qwen2.5:7b");
     }
 }

@@ -16,7 +16,7 @@ use crate::capture::assemble::{isolated_track_path, session_dir_of, write_isolat
 use crate::capture::engine::lock;
 use crate::database::RecordingEntry;
 use crate::playback::{skip_target, speed_label, PlayerTrack, PLAYBACK_SPEEDS, SKIP_SECS};
-use crate::shortcuts::Shortcut;
+use crate::shortcuts::{with_shortcut, Shortcut};
 use crate::transcript_view::format_offset;
 use crate::waveform::{aggregate_peaks, played_fraction, read_wav_peaks, seek_position, Peak};
 
@@ -303,12 +303,15 @@ impl App {
         total: f64,
     ) {
         let can_seek = mode != PlayerMode::Basic;
+        let keys = &self.keymap;
+        let back_tip = with_shortcut("Retroceder 10 segundos", keys, Shortcut::SeekBack);
+        let forward_tip = with_shortcut("Avanzar 10 segundos", keys, Shortcut::SeekForward);
         if can_seek
             && ui
                 .add(
                     ActionButton::new(ButtonKind::Ghost, "10 s")
                         .icon(icons::ARROW_COUNTER_CLOCKWISE)
-                        .tooltip("Retroceder 10 segundos (flecha izquierda)"),
+                        .tooltip(&back_tip),
                 )
                 .clicked()
         {
@@ -316,16 +319,17 @@ impl App {
         }
         if mode != PlayerMode::Unavailable {
             let playing = self.is_playing(entry);
-            let (glyph, tooltip) = match (playing, mode) {
-                (true, PlayerMode::Basic) => (icons::STOP, "Detener (barra espaciadora)"),
-                (true, _) => (icons::PAUSE, "Pausar (barra espaciadora)"),
-                (false, _) => (icons::PLAY, "Reproducir (barra espaciadora)"),
+            let (glyph, text) = match (playing, mode) {
+                (true, PlayerMode::Basic) => (icons::STOP, "Detener"),
+                (true, _) => (icons::PAUSE, "Pausar"),
+                (false, _) => (icons::PLAY, "Reproducir"),
             };
+            let tooltip = with_shortcut(text, &self.keymap, Shortcut::TogglePlayback);
             if ui
                 .add(
                     ActionButton::new(ButtonKind::Primary, "")
                         .icon(glyph)
-                        .tooltip(tooltip),
+                        .tooltip(&tooltip),
                 )
                 .clicked()
             {
@@ -337,7 +341,7 @@ impl App {
                 .add(
                     ActionButton::new(ButtonKind::Ghost, "10 s")
                         .icon(icons::ARROW_CLOCKWISE)
-                        .tooltip("Avanzar 10 segundos (flecha derecha)"),
+                        .tooltip(&forward_tip),
                 )
                 .clicked()
         {

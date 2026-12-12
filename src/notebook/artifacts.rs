@@ -44,6 +44,8 @@ pub struct NewArtifact<'a> {
     pub issues: &'a [String],
     pub warnings: &'a [String],
     pub model: &'a str,
+    /// Template version of the prompt that produced it (see `prompts`).
+    pub template_version: i64,
     pub transcript_revision: i64,
     pub job_id: Option<i64>,
 }
@@ -119,7 +121,7 @@ pub fn insert(conn: &Connection, new: &NewArtifact<'_>) -> Result<i64> {
             (!new.issues.is_empty()).then(|| new.issues.join("\n")),
             (!new.warnings.is_empty()).then(|| new.warnings.join("\n")),
             new.model,
-            new.kind.template_version(),
+            new.template_version,
             new.transcript_revision,
             (new.transcript_revision < current_revision) as i64,
             new.job_id,
@@ -411,6 +413,7 @@ mod tests {
                 issues: &[],
                 warnings: &[],
                 model: "qwen3.5:2b",
+                template_version: 1,
                 transcript_revision: db.transcript_revision(rid).expect("rev"),
                 job_id: None,
             },
@@ -567,6 +570,7 @@ mod tests {
                 issues: &[],
                 warnings: &["nota".to_string()],
                 model: "m",
+                template_version: 1,
                 transcript_revision: 0,
                 job_id: Some(42),
             },

@@ -460,6 +460,37 @@ pub fn icon_text(ui: &mut Ui, icon: &str, text: &str, style: IconTextStyle) -> R
     ui.add(egui::Label::new(icon_text_job(icon, text, &style)))
 }
 
+/// Space above a text whose first line has height `first_line` so that line is centred
+/// on a [`MIN_TARGET`]-high control beside it (pure; see [`label_beside_target`]).
+pub fn first_line_padding(first_line: f32) -> f32 {
+    ((MIN_TARGET - first_line) / 2.0).max(0.0)
+}
+
+/// Wrapping label laid out next to a [`MIN_TARGET`]-high control (a time link, a
+/// checkbox row…): it is padded so its FIRST line is centred on the control, as
+/// `icon_text_job` centres an icon on its text. Without it, a top-aligned row put the
+/// control's label about 8 pt below the first line of text.
+pub fn label_beside_target(ui: &mut Ui, mut job: LayoutJob) -> Response {
+    job.wrap.max_width = ui.available_width();
+    let galley = ui.fonts(|f| f.layout_job(job));
+    let first = galley.rows.first().map_or(0.0, |r| r.height());
+    ui.add_space(first_line_padding(first));
+    ui.add(egui::Label::new(galley))
+}
+
+/// Exclusive option with a title and a one-line description (radio button).
+pub fn radio_option(ui: &mut Ui, selected: bool, title: &str, description: &str) -> Response {
+    let response = clickable(ui.radio(selected, body(title)));
+    let indent = ui.spacing().icon_width + ui.spacing().icon_spacing;
+    egui::Frame::none()
+        .inner_margin(egui::Margin {
+            left: indent,
+            ..Default::default()
+        })
+        .show(ui, |ui| ui.label(meta(ui, description)));
+    response
+}
+
 /// "·" separator for rows of [`icon_text`] items. It shares their row metrics (a space
 /// at icon size sets the row height), so it stays centred on the text.
 pub fn icon_text_separator(ui: &mut Ui, style: &IconTextStyle) -> Response {
@@ -1243,5 +1274,13 @@ mod tests {
         assert_eq!(palette_for_visuals(&dark), &Palette::DARK);
         assert_eq!(palette_for_visuals(&light), &Palette::LIGHT);
         assert_eq!(dark.panel_fill, Palette::DARK.bg);
+    }
+
+    #[test]
+    fn text_next_to_a_control_is_padded_to_centre_its_first_line() {
+        // A 20 pt first line next to a 36 pt control: 8 pt above it.
+        assert_eq!(first_line_padding(20.0), 8.0);
+        assert_eq!(first_line_padding(MIN_TARGET), 0.0);
+        assert_eq!(first_line_padding(50.0), 0.0, "never negative");
     }
 }

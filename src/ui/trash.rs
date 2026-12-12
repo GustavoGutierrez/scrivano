@@ -16,6 +16,9 @@ use crate::library_index::{display_title, long_date_label};
 /// Files listed by name in the confirmation before summarising the rest.
 const MAX_LISTED_FILES: usize = 8;
 
+/// How often the automatic emptying of the trash runs while the app is open.
+const AUTO_PURGE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
 impl App {
     pub(super) fn show_trash_view(&mut self, ui: &mut egui::Ui) {
         let mut actions = Vec::new();
@@ -154,6 +157,41 @@ impl App {
     }
 
     /// Deletes the rows first (one transaction each) and only then the files they owned.
+    /// "Vaciar la papelera automáticamente" (off by default): deletes for good what has
+    /// been in the trash longer than the chosen days. Checked at start and every hour.
+    pub(super) fn auto_purge_trash(&mut self) {
+        let days = self.settings.trash_retention_days;
+        if days == 0 || self.pending_purge.is_some() {
+            return;
+        }
+        if self
+            .sx
+            .purge_checked
+            .is_some_and(|t| t.elapsed() < AUTO_PURGE_INTERVAL)
+        {
+            return;
+        }
+        self.sx.purge_checked = Some(std::time::Instant::now());
+        let Some(db) = &self.db else {
+            return;
+        };
+        let Ok(trash) = db.list_trash() else {
+            return;
+        };
+        let dated: Vec<(i64, Option<&str>)> = trash
+            .iter()
+            .map(|e| (e.id, e.deleted_at.as_deref()))
+            .collect();
+        let now = chrono::Local::now().naive_local();
+        let ids = crate::trash_retention::expired(&dated, now, days);
+        if ids.is_empty() {
+            return;
+        }
+        let entries: Vec<RecordingEntry> =
+            trash.into_iter().filter(|e| ids.contains(&e.id)).collect();
+        self.purge_recordings(&entries);
+    }
+
     fn purge_recordings(&mut self, entries: &[RecordingEntry]) {
         let Some(db) = &self.db else {
             self.show_error("No se pudo eliminar: la biblioteca no está disponible.");

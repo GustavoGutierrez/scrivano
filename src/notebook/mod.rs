@@ -12,6 +12,7 @@ pub mod followup;
 pub mod jobs;
 pub mod llm;
 pub mod model;
+pub mod prompts;
 pub mod schema;
 pub mod search;
 pub mod text;

@@ -60,6 +60,12 @@ mod player;
 mod recording;
 #[path = "ui/settings.rs"]
 mod settings;
+/// Ajustes → IA, Resúmenes and Prompts.
+#[path = "ui/settings_ai.rs"]
+mod settings_ai;
+/// Ajustes → Sistema (appearance, shortcuts, folder, trash, backups).
+#[path = "ui/settings_system.rs"]
+mod settings_system;
 #[path = "ui/shell.rs"]
 mod shell;
 #[path = "ui/theme.rs"]
@@ -236,7 +242,6 @@ pub struct App {
     default_sink: Option<String>,
     available_models: Vec<(String, String)>,
     selected_model_index: usize,
-    model_changed: bool,
     // ── Ollama ────────────────────────────────────────────────────────────────
     ollama_available: bool,
     ollama_models: Vec<String>,
@@ -323,6 +328,14 @@ pub struct App {
     consent_gate: crate::notebook::worker::PromptGate,
     nb: notebook::NotebookUi,
     egui_ctx: Option<egui::Context>,
+    /// Prompts edited in Ajustes → Prompts (shared with the worker).
+    prompts: Arc<crate::notebook::prompts::PromptStore>,
+    /// Settings screen: draft, dialogs and background checks (see `settings.rs`).
+    sx: settings::SettingsUi,
+    /// Path of the Whisper model loaded at start (`None` when none could be loaded).
+    loaded_model: Option<String>,
+    /// In-app keyboard shortcuts (defaults plus the ones changed in Ajustes → Sistema).
+    keymap: crate::shortcuts::Keymap,
 }
 
 impl App {
@@ -420,7 +433,10 @@ impl App {
         let onboarding = (!settings.onboarding_completed && recordings.is_empty())
             .then_some(onboarding::OnboardingStep::Welcome);
         let ollama_port_text = settings.ollama_port.to_string();
+        let prompts = settings::load_prompts(&settings);
 
+        let loaded_model = ctx.is_some().then(|| settings.whisper_model.clone());
+        let keymap = crate::shortcuts::Keymap::from_settings(&settings.shortcuts);
         let mut app = Self {
             whisper_ctx: ctx.map(Arc::new),
             shell_view: ShellView::Library,
@@ -461,7 +477,6 @@ impl App {
             default_sink,
             available_models,
             selected_model_index,
-            model_changed: false,
             ollama_available,
             ollama_models,
             ollama_selected_index,
@@ -518,6 +533,10 @@ impl App {
             consent_gate: crate::notebook::worker::PromptGate::default(),
             nb: notebook::NotebookUi::default(),
             egui_ctx: Some(cc.egui_ctx.clone()),
+            prompts: Arc::new(prompts),
+            sx: settings::SettingsUi::default(),
+            loaded_model,
+            keymap,
         };
         app.start_worker(&cc.egui_ctx);
         app

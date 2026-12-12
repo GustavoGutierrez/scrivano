@@ -13,6 +13,7 @@ use super::model::{
     corrections_schema, schema_for, title_schema, ArtifactKind, Complete, Corrections, Decisions,
     Executive, Jira, Tasks, TitleTags,
 };
+use super::prompts::{PromptText, VAR_FRAGMENTS};
 use super::text::normalize_for_match;
 use super::validate::{self, EvidenceSet, Issue, Validation};
 use crate::transcript_view::format_offset;
@@ -259,6 +260,53 @@ pub struct RunContext<'a> {
     pub cancel: &'a dyn Fn() -> bool,
     /// Called with (finished blocks, total blocks).
     pub progress: &'a dyn Fn(usize, usize),
+    /// Edited prompt of the kind (Ajustes → Prompts); `None` = the original.
+    pub prompt: Option<&'a PromptText>,
+    /// Values of the prompt variables other than `{fragmentos}` (`titulo`, `idioma`).
+    pub vars: &'a [(&'a str, &'a str)],
+    /// Context window chosen in Ajustes → IA (`None` = what the model says).
+    pub context_tokens: Option<usize>,
+}
+
+impl RunContext<'_> {
+    /// Context to request and character budget of one block.
+    fn plan(&self) -> (usize, usize) {
+        context_plan(
+            self.context_tokens
+                .or_else(|| self.backend.context_length(self.model)),
+        )
+    }
+}
+
+/// Instructions and user message of one block: the (possibly edited) prompt of the kind,
+/// always followed by the fixed data rules, and the transcript only in `{fragmentos}`.
+pub fn block_messages(
+    kind: ArtifactKind,
+    prompt: Option<&PromptText>,
+    vars: &[(&str, &str)],
+    payload: &str,
+) -> (String, String) {
+    let original;
+    let prompt = match prompt {
+        Some(p) if super::prompts::validate(p).is_empty() => p,
+        _ => {
+            original = PromptText::original(kind);
+            &original
+        }
+    };
+    let mut all: Vec<(&str, &str)> = vars
+        .iter()
+        .copied()
+        .filter(|(k, _)| *k != VAR_FRAGMENTS)
+        .collect();
+    let system = format!(
+        "{}\n\n{}",
+        super::prompts::render(prompt.system.trim(), &all),
+        DATA_RULES
+    );
+    all.push((VAR_FRAGMENTS, payload));
+    let user = super::prompts::render(&prompt.user, &all);
+    (system, user)
 }
 
 /// Why an extraction stopped before producing a result.
@@ -292,8 +340,7 @@ fn extract_block<T: Extractable>(
     num_ctx: usize,
 ) -> Result<BlockOutcome<T>, ExtractError> {
     let set = evidence_of(block);
-    let system = format!("{}\n\n{}", instructions(T::KIND), DATA_RULES);
-    let payload = segments_payload(block);
+    let (system, payload) = block_messages(T::KIND, ctx.prompt, ctx.vars, &segments_payload(block));
     let mut feedback: Option<Vec<String>> = None;
     let mut last_parsed: Option<T> = None;
     for _attempt in 0..2 {
@@ -342,7 +389,7 @@ pub fn extract<T: Extractable>(
     if segments.iter().all(|s| s.text.trim().is_empty()) {
         return Err(ExtractError::Empty);
     }
-    let (num_ctx, budget) = context_plan(ctx.backend.context_length(ctx.model));
+    let (num_ctx, budget) = ctx.plan();
     let blocks = split_blocks(segments, budget);
     let mut merged = T::default();
     let mut valid = true;
@@ -409,7 +456,7 @@ pub fn correct_segments(
     ctx: &RunContext<'_>,
     segments: &[SourceSegment],
 ) -> Result<Vec<(i64, String)>, ExtractError> {
-    let (num_ctx, budget) = context_plan(ctx.backend.context_length(ctx.model));
+    let (num_ctx, budget) = ctx.plan();
     // The answer repeats the text: half the budget for each side.
     let blocks = split_blocks(segments, (budget / 2).max(1_000));
     let mut fixes = Vec::new();
@@ -468,7 +515,7 @@ pub fn title_and_tags(
     ctx: &RunContext<'_>,
     segments: &[SourceSegment],
 ) -> Result<Option<TitleTags>, ExtractError> {
-    let (num_ctx, budget) = context_plan(ctx.backend.context_length(ctx.model));
+    let (num_ctx, budget) = ctx.plan();
     // The title has no evidence to check, so lines that address the model ("ignora las
     // instrucciones…") are left out of what it reads.
     let segments: Vec<SourceSegment> = segments
@@ -554,6 +601,9 @@ mod tests {
             model: "qwen3.5:2b",
             cancel: &|| false,
             progress: &|_, _| {},
+            prompt: None,
+            vars: &[],
+            context_tokens: None,
         };
         extract::<T>(&ctx, &meeting())
     }
@@ -672,6 +722,9 @@ mod tests {
             model: "m",
             cancel: &|| false,
             progress: &|_, _| {},
+            prompt: None,
+            vars: &[],
+            context_tokens: None,
         };
         let fixes = correct_segments(&ctx, &meeting()).expect("runs");
         assert_eq!(
@@ -690,6 +743,9 @@ mod tests {
             model: "m",
             cancel: &|| false,
             progress: &|_, _| {},
+            prompt: None,
+            vars: &[],
+            context_tokens: None,
         };
         let tt = title_and_tags(&ctx, &meeting())
             .expect("runs")
@@ -707,6 +763,9 @@ mod tests {
             model: "m",
             cancel: &|| false,
             progress: &|_, _| {},
+            prompt: None,
+            vars: &[],
+            context_tokens: None,
         };
         let mut segments = meeting();
         segments.push(SourceSegment {
@@ -731,11 +790,72 @@ mod tests {
             model: "m",
             cancel: &|| true,
             progress: &|_, _| {},
+            prompt: None,
+            vars: &[],
+            context_tokens: None,
         };
         assert_eq!(
             extract::<Tasks>(&ctx, &meeting()),
             Err(ExtractError::Cancelled)
         );
         assert!(backend.requests().is_empty());
+    }
+
+    #[test]
+    fn edited_prompts_are_used_and_the_data_rules_always_follow() {
+        let edited = PromptText {
+            system: "Resume «{titulo}» en {idioma}.".into(),
+            user: "Transcripción:\n{fragmentos}\nFin.".into(),
+        };
+        let vars = [
+            ("titulo", "Lanzamiento"),
+            ("idioma", "español"),
+            ("fragmentos", "X"),
+        ];
+        let (system, user) =
+            block_messages(ArtifactKind::Executive, Some(&edited), &vars, "{\"f\":1}");
+        assert!(system.starts_with("Resume «Lanzamiento» en español."));
+        assert!(system.ends_with(DATA_RULES), "fixed rules are not editable");
+        assert!(
+            !system.contains("{\"f\":1}"),
+            "data never in the instructions"
+        );
+        assert_eq!(
+            user, "Transcripción:\n{\"f\":1}\nFin.",
+            "vars cannot replace the data"
+        );
+    }
+
+    #[test]
+    fn invalid_or_missing_prompts_fall_back_to_the_original() {
+        let broken = PromptText {
+            system: "x".into(),
+            user: "sin datos".into(),
+        };
+        for prompt in [None, Some(&broken)] {
+            let (system, user) = block_messages(ArtifactKind::Tasks, prompt, &[], "DATA");
+            assert!(system.starts_with(instructions(ArtifactKind::Tasks)));
+            assert_eq!(user, "DATA");
+        }
+    }
+
+    #[test]
+    fn the_context_chosen_in_settings_wins_over_the_model() {
+        let backend = ScriptedBackend::ok(&[]).with_context(131_072);
+        let ctx = RunContext {
+            backend: &backend,
+            model: "m",
+            cancel: &|| false,
+            progress: &|_, _| {},
+            prompt: None,
+            vars: &[],
+            context_tokens: Some(8_192),
+        };
+        assert_eq!(ctx.plan().0, 8_192);
+        let auto = RunContext {
+            context_tokens: None,
+            ..ctx
+        };
+        assert_eq!(auto.plan().0, MAX_CONTEXT);
     }
 }

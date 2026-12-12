@@ -76,6 +76,40 @@ impl EvidenceSet {
     }
 }
 
+/// A segment a link to the audio can open: id, start (s) and display text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnchorSegment {
+    pub id: i64,
+    pub start_sec: f64,
+    pub text: String,
+}
+
+/// Where the link of a claim should jump: the cited segment that contains the quote
+/// (or, for a quote spanning segments, the one where it begins), else the earliest
+/// cited segment. Models often cite the surrounding segments too (`[1, 4]` for a quote
+/// that is only in 4), and the order of `ids` means nothing, so taking the first id
+/// sent several different quotes to the start of the recording.
+pub fn evidence_anchor(ids: &[i64], quote: &str, segments: &[AnchorSegment]) -> Option<(i64, f64)> {
+    let mut cited: Vec<&AnchorSegment> = segments.iter().filter(|s| ids.contains(&s.id)).collect();
+    cited.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec).then(a.id.cmp(&b.id)));
+    let pick = |s: &&AnchorSegment| (s.id, s.start_sec);
+    if let Some(found) = cited.iter().find(|s| quote_appears_in(quote, &s.text)) {
+        return Some(pick(found));
+    }
+    // A quote across segments: the segment holding its first words.
+    let words: Vec<&str> = quote.split_whitespace().collect();
+    for take in [5usize, 3, 2] {
+        if words.len() <= take {
+            continue;
+        }
+        let head = words[..take].join(" ");
+        if let Some(found) = cited.iter().find(|s| quote_appears_in(&head, &s.text)) {
+            return Some(pick(found));
+        }
+    }
+    cited.first().map(pick)
+}
+
 /// Why a result is not acceptable (in plain Spanish, shown on invalid drafts).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Issue {
@@ -706,5 +740,91 @@ mod tests {
         );
         assert!(b.found);
         assert_eq!(b.segment_ids, vec![11]);
+    }
+
+    fn seg(id: i64, start: f64, text: &str) -> AnchorSegment {
+        AnchorSegment {
+            id,
+            start_sec: start,
+            text: text.into(),
+        }
+    }
+
+    /// The wave 6 meeting: mic and system segments interleaved by time.
+    fn meeting_segments() -> Vec<AnchorSegment> {
+        vec![
+            seg(
+                1,
+                0.0,
+                "Perfecto. Yo creo que podríamos publicarlo el viernes.",
+            ),
+            seg(
+                2,
+                0.0,
+                "Buenos días. Hoy revisamos el lanzamiento de la versión 1.4.",
+            ),
+            seg(
+                3,
+                5.2,
+                "El viernes me parece bien, pero antes hay que cerrar las pruebas de la API.",
+            ),
+            seg(
+                4,
+                10.0,
+                "De acuerdo. Acordamos publicar el viernes y la hora preparada etiqueta.",
+            ),
+            seg(8, 33.0, "Claro, previso el presupuesto el jueves."),
+            seg(9, 33.1, "Secretaría de Salud antes del jueves?"),
+        ]
+    }
+
+    #[test]
+    fn links_open_the_segment_that_contains_the_quote_not_the_first_id() {
+        let segments = meeting_segments();
+        // Regression: these used to open 00:00 (the first id of the list).
+        assert_eq!(
+            evidence_anchor(
+                &[1, 4],
+                "Acordamos publicar el viernes y la hora preparada etiqueta.",
+                &segments
+            ),
+            Some((4, 10.0))
+        );
+        assert_eq!(
+            evidence_anchor(
+                &[2, 3],
+                "El viernes me parece bien, pero antes hay que cerrar las pruebas",
+                &segments
+            ),
+            Some((3, 5.2))
+        );
+        assert_eq!(
+            evidence_anchor(&[4, 1], "Perfecto.", &segments),
+            Some((1, 0.0))
+        );
+    }
+
+    #[test]
+    fn quotes_across_segments_open_where_they_begin() {
+        let segments = meeting_segments();
+        assert_eq!(
+            evidence_anchor(
+                &[9, 8],
+                "previso el presupuesto el jueves. Secretaría de Salud",
+                &segments
+            ),
+            Some((8, 33.0))
+        );
+    }
+
+    #[test]
+    fn without_a_matching_quote_the_earliest_cited_segment_wins() {
+        let segments = meeting_segments();
+        assert_eq!(
+            evidence_anchor(&[9, 3], "algo distinto", &segments),
+            Some((3, 5.2))
+        );
+        assert_eq!(evidence_anchor(&[42], "x", &segments), None);
+        assert_eq!(evidence_anchor(&[], "x", &segments), None);
     }
 }

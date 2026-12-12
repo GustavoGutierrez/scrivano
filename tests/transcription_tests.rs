@@ -279,7 +279,12 @@ mod language_tests {
 
     #[test]
     fn test_unknown_language_returns_none() {
-        assert_eq!(TranscriptionLanguage::from_code("fr"), None);
+        // French is offered since Ajustes → Transcripción lists more languages.
+        assert_eq!(
+            TranscriptionLanguage::from_code("fr"),
+            Some(TranscriptionLanguage::French)
+        );
+        assert_eq!(TranscriptionLanguage::from_code("xx"), None);
         assert_eq!(TranscriptionLanguage::from_code("invalid"), None);
     }
 }

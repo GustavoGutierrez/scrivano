@@ -1,18 +1,463 @@
-//! Settings sections (central panel). Navigation lives in the left panel (`library.rs`).
+//! Settings screen (central panel): one shared draft for every section, "Guardar
+//! cambios" / "Descartar" at the bottom, and "Guardar / Descartar / Seguir editando"
+//! when leaving with unsaved changes. Navigation lives in the left panel (`library.rs`).
+//!
+//! The draft is a copy of the settings and of the prompts. Saving validates it, merges
+//! only what it changed into the current settings (`settings_store::merge_draft`) and
+//! writes the files atomically; nothing invalid is written. The theme and the scale are
+//! previewed from the draft while the screen is open. Audio choices apply at once (the
+//! meters need them) and "Descartar" puts back the ones from when the screen opened.
+//!
+//! Sections: Audio and Transcripción here, IA / Resúmenes / Prompts in
+//! `settings_ai.rs`, Sistema in `settings_system.rs`.
 
-use eframe::egui::{self, RichText};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
+use std::time::Instant;
+
+use eframe::egui::{self, Align, Key, Layout, RichText};
 use egui_phosphor::regular as icons;
 
 use crate::appearance::ThemeMode;
-use crate::ollama;
-use crate::tray_model::TrayIconMode;
+use crate::audio_devices::AppSettings;
+use crate::capture::{CaptureMode, TrackKind};
+use crate::model_catalog::{self, ModelFile, SpeedReport};
+use crate::notebook::llm::ConnectionCheck;
+use crate::notebook::model::ArtifactKind;
+use crate::notebook::prompts::{self, PromptStore, PromptText};
+use crate::settings_store::{self, TranscribeWhen, LANGUAGES};
+use crate::shortcuts::Shortcut;
+use crate::transcription::TranscriptionLanguage;
 
-use super::components::{self, IconTextStyle, NoticeKind};
+use super::components::{self, ActionButton, ButtonKind, IconTextStyle, NoticeKind};
 use super::theme::*;
-use super::{truncate_ui_text, App, SettingsSection};
+use super::{truncate_ui_text, App, SettingsSection, ShellView};
+
+/// Where the person wanted to go when the unsaved-changes dialog opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Leave {
+    /// "Volver a grabaciones".
+    Library,
+    /// Ctrl+K: the library search.
+    Search,
+}
+
+/// Audio choices when the screen opened (they apply at once; "Descartar" restores them).
+#[derive(Debug, Clone, PartialEq)]
+struct AudioSnapshot {
+    capture_mode: CaptureMode,
+    follow_default_output: bool,
+    input: Option<String>,
+    output: Option<String>,
+}
+
+/// The shared draft of the settings screen.
+pub(super) struct Draft {
+    baseline: AppSettings,
+    pub(super) settings: AppSettings,
+    prompts_baseline: HashMap<ArtifactKind, PromptText>,
+    pub(super) prompts: HashMap<ArtifactKind, PromptText>,
+    audio: AudioSnapshot,
+}
+
+impl Draft {
+    fn changed(&self) -> bool {
+        settings_store::differs(&self.baseline, &self.settings)
+            || self.prompts != self.prompts_baseline
+    }
+}
+
+/// Result of a background check started from the settings screen.
+pub(super) type Pending<T> = Option<Receiver<T>>;
+
+/// Settings screen state.
+pub(super) struct SettingsUi {
+    pub(super) draft: Option<Draft>,
+    pub(super) leave: Option<Leave>,
+    /// Validation problems of the last "Guardar cambios".
+    issues: Vec<String>,
+    /// Result of the last save or discard.
+    notification: Option<(String, bool)>,
+    // ── IA ────────────────────────────────────────────────────────────────────
+    /// Port field while typing.
+    pub(super) port_text: String,
+    pub(super) connection: Pending<Result<ConnectionCheck, String>>,
+    pub(super) connection_result: Option<Result<ConnectionCheck, String>>,
+    pub(super) remote_confirm: bool,
+    // ── Transcripción ─────────────────────────────────────────────────────────
+    bench: Option<(String, Receiver<Result<SpeedReport, String>>)>,
+    bench_result: Option<(String, Result<SpeedReport, String>)>,
+    // ── Prompts ───────────────────────────────────────────────────────────────
+    pub(super) prompt_kind: ArtifactKind,
+    // ── Sistema ───────────────────────────────────────────────────────────────
+    pub(super) rebinding: Option<Shortcut>,
+    pub(super) binding_error: Option<String>,
+    pub(super) folder_error: Option<String>,
+    /// New recordings folder waiting for "Cambiar carpeta" in the confirmation.
+    pub(super) folder_confirm: Option<String>,
+    /// Retention (days) waiting for confirmation.
+    pub(super) retention_confirm: Option<u32>,
+    pub(super) backup_dir: String,
+    pub(super) backup: Pending<Result<(PathBuf, usize), String>>,
+    pub(super) backup_result: Option<Result<(PathBuf, usize), String>>,
+    /// Last automatic emptying of the trash.
+    pub(super) purge_checked: Option<Instant>,
+    /// Interface scale last applied to the egui context.
+    pub(super) applied_scale: Option<f32>,
+}
+
+impl Default for SettingsUi {
+    fn default() -> Self {
+        Self {
+            draft: None,
+            leave: None,
+            issues: Vec::new(),
+            notification: None,
+            port_text: String::new(),
+            connection: None,
+            connection_result: None,
+            remote_confirm: false,
+            bench: None,
+            bench_result: None,
+            prompt_kind: ArtifactKind::Executive,
+            rebinding: None,
+            binding_error: None,
+            folder_error: None,
+            folder_confirm: None,
+            retention_confirm: None,
+            backup_dir: dirs::document_dir()
+                .or_else(dirs::home_dir)
+                .map(|d| d.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            backup: None,
+            backup_result: None,
+            purge_checked: None,
+            applied_scale: None,
+        }
+    }
+}
+
+/// Prompts saved in `prompts.toml`, or those set by older versions in `settings.toml`.
+pub(super) fn load_prompts(settings: &AppSettings) -> PromptStore {
+    PromptStore::load_from(&prompts_path()).unwrap_or_else(|| {
+        PromptStore::from_legacy(
+            &settings.custom_prompt_executive,
+            &settings.custom_prompt_tasks,
+            &settings.custom_prompt_decisions,
+            &now_label(),
+        )
+    })
+}
+
+fn prompts_path() -> PathBuf {
+    AppSettings::config_dir().join("prompts.toml")
+}
+
+fn now_label() -> String {
+    chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()
+}
+
+/// Polls a background check; `true` while it is still running.
+pub(super) fn poll<T>(pending: &mut Pending<T>, done: &mut Option<T>) -> bool {
+    let Some(rx) = pending else {
+        return false;
+    };
+    match rx.try_recv() {
+        Ok(value) => {
+            *done = Some(value);
+            *pending = None;
+            false
+        }
+        Err(mpsc::TryRecvError::Empty) => true,
+        Err(mpsc::TryRecvError::Disconnected) => {
+            *pending = None;
+            false
+        }
+    }
+}
 
 impl App {
+    // ── Draft lifecycle ─────────────────────────────────────────────────────
+
+    fn audio_snapshot(&self) -> AudioSnapshot {
+        AudioSnapshot {
+            capture_mode: self.settings.capture_mode,
+            follow_default_output: self.settings.follow_default_output,
+            input: self.mic_source().map(|(id, _)| id),
+            output: self
+                .output_devices
+                .get(self.selected_output_index)
+                .map(|(_, id)| id.clone()),
+        }
+    }
+
+    /// Creates the draft from the current settings when the screen opens.
+    pub(super) fn ensure_settings_draft(&mut self) {
+        if self.sx.draft.is_some() {
+            return;
+        }
+        let prompts: HashMap<ArtifactKind, PromptText> = prompts::EDITABLE
+            .into_iter()
+            .map(|k| (k, self.prompts.current(k)))
+            .collect();
+        self.sx.port_text = self.settings.ollama_port.to_string();
+        self.sx.draft = Some(Draft {
+            baseline: self.settings.clone(),
+            settings: self.settings.clone(),
+            prompts_baseline: prompts.clone(),
+            prompts,
+            audio: self.audio_snapshot(),
+        });
+    }
+
+    /// Unsaved changes in any section.
+    pub(super) fn settings_dirty(&self) -> bool {
+        self.sx
+            .draft
+            .as_ref()
+            .is_some_and(|d| d.changed() || d.audio != self.audio_snapshot())
+    }
+
+    /// Theme to show: the draft's while the settings screen is open (preview).
+    pub(super) fn theme_mode_shown(&self) -> ThemeMode {
+        match (&self.sx.draft, self.shell_view) {
+            (Some(d), ShellView::Settings) => d.settings.theme_mode,
+            _ => self.settings.theme_mode,
+        }
+    }
+
+    /// Interface scale to show (previewed like the theme).
+    pub(super) fn ui_scale_shown(&self) -> f32 {
+        let scale = match (&self.sx.draft, self.shell_view) {
+            (Some(d), ShellView::Settings) => d.settings.ui_scale,
+            _ => self.settings.ui_scale,
+        };
+        if scale.is_finite() {
+            scale.clamp(settings_store::UI_SCALE_MIN, settings_store::UI_SCALE_MAX)
+        } else {
+            1.0
+        }
+    }
+
+    /// Leaving the settings screen: asks first when there are unsaved changes.
+    pub(super) fn request_leave_settings(&mut self, target: Leave) {
+        if self.settings_dirty() {
+            self.sx.leave = Some(target);
+        } else {
+            self.leave_settings(target);
+        }
+    }
+
+    fn leave_settings(&mut self, target: Leave) {
+        self.sx.leave = None;
+        self.sx.draft = None;
+        self.sx.rebinding = None;
+        self.sx.issues.clear();
+        self.sx.notification = None;
+        self.shell_view = ShellView::Library;
+        if target == Leave::Search {
+            self.library_open_narrow = true;
+            self.focus_search_pending = true;
+        }
+    }
+
+    /// "Descartar": back to the saved values (and the audio choices from the start).
+    fn discard_settings_draft(&mut self) {
+        if let Some(draft) = self.sx.draft.take() {
+            if draft.audio != self.audio_snapshot() {
+                self.restore_audio(&draft.audio);
+            }
+        }
+        self.sx.rebinding = None;
+        self.sx.remote_confirm = false;
+        self.sx.folder_confirm = None;
+        self.sx.retention_confirm = None;
+        self.sx.folder_error = None;
+        self.sx.issues.clear();
+        self.sx.notification = Some(("Cambios descartados".to_string(), false));
+        self.ensure_settings_draft();
+    }
+
+    fn restore_audio(&mut self, audio: &AudioSnapshot) {
+        self.settings.capture_mode = audio.capture_mode;
+        self.settings.follow_default_output = audio.follow_default_output;
+        if let Some(i) = audio
+            .input
+            .as_ref()
+            .and_then(|id| self.input_devices.iter().position(|(_, d)| d == id))
+        {
+            self.selected_input_index = i;
+        }
+        if let Some(i) = audio
+            .output
+            .as_ref()
+            .and_then(|id| self.output_devices.iter().position(|(_, d)| d == id))
+        {
+            self.selected_output_index = i;
+        }
+        self.persist_capture_choices();
+        self.stop_previews();
+    }
+
+    /// "Guardar cambios": validates, writes prompts and settings, applies them.
+    /// Returns `false` (and shows why) when nothing could be saved.
+    fn save_settings_draft(&mut self) -> bool {
+        let Some(mut draft) = self.sx.draft.take() else {
+            return true;
+        };
+        let (host, _) = crate::ollama::normalize_endpoint(&draft.settings.ollama_host, 1);
+        draft.settings.ollama_host = host;
+
+        let mut issues: Vec<String> = settings_store::validate(&draft.settings)
+            .into_iter()
+            .map(|i| i.message)
+            .collect();
+        // Prompts are checked in memory first: nothing is written unless all is valid.
+        let mut store = (*self.prompts).clone();
+        let mut new_versions = Vec::new();
+        let stamp = now_label();
+        for kind in prompts::EDITABLE {
+            let Some(text) = draft.prompts.get(&kind) else {
+                continue;
+            };
+            if draft.prompts_baseline.get(&kind) == Some(text) {
+                continue;
+            }
+            match store.commit(kind, text.clone(), &stamp) {
+                Ok(Some(version)) => new_versions.push((kind, version)),
+                Ok(None) => {}
+                Err(problems) => issues.extend(
+                    problems
+                        .iter()
+                        .map(|p| format!("Prompt «{}»: {}", kind.label(), p.message())),
+                ),
+            }
+        }
+        if !issues.is_empty() {
+            self.sx.issues = issues;
+            self.sx.notification = None;
+            self.sx.draft = Some(draft);
+            return false;
+        }
+        let merged = settings_store::merge_draft(&self.settings, &draft.baseline, &draft.settings);
+        if !new_versions.is_empty() {
+            if let Err(e) = store.save_to(&prompts_path()) {
+                eprintln!("[settings] no se pudieron guardar los prompts: {e:#}");
+                self.sx.notification = Some((
+                    "No se pudieron guardar los prompts. No se ha cambiado nada.".to_string(),
+                    true,
+                ));
+                self.sx.draft = Some(draft);
+                return false;
+            }
+            if let Some(db) = &self.db {
+                for (kind, version) in &new_versions {
+                    if let Err(e) = prompts::mark_stale(db.conn(), *kind, *version) {
+                        eprintln!("[settings] no se pudieron marcar resultados: {e}");
+                    }
+                }
+            }
+            self.prompts = Arc::new(store);
+            self.nb.dirty = true;
+        }
+        if let Err(e) = merged.save() {
+            eprintln!("[settings] no se pudieron guardar los ajustes: {e:#}");
+            self.sx.notification = Some((
+                "No se pudieron guardar los ajustes. Revisa que haya espacio en el disco."
+                    .to_string(),
+                true,
+            ));
+            self.sx.draft = Some(draft);
+            return false;
+        }
+        self.apply_saved_settings(merged);
+        self.sx.issues.clear();
+        let message = if new_versions.is_empty() {
+            "Cambios guardados"
+        } else {
+            "Cambios guardados. Lo creado con el prompt anterior queda como desactualizado."
+        };
+        self.sx.notification = Some((message.to_string(), false));
+        self.ensure_settings_draft();
+        true
+    }
+
+    /// Makes saved settings effective (endpoint, tray, models, shortcuts…).
+    fn apply_saved_settings(&mut self, saved: AppSettings) {
+        let theme_changed = saved.theme_mode != self.settings.theme_mode;
+        self.settings = saved;
+        crate::ollama::set_endpoint(&self.settings.ollama_host, self.settings.ollama_port);
+        crate::ollama::set_remote_allowed(self.settings.ollama_remote_allowed);
+        self.hub.set_tray_mode(self.settings.tray_icon_mode);
+        self.keymap = crate::shortcuts::Keymap::from_settings(&self.settings.shortcuts);
+        self.ollama_port_text = self.settings.ollama_port.to_string();
+        self.ollama_enabled = self.settings.ollama_enabled && self.ollama_available;
+        if let Some(i) = self
+            .ollama_models
+            .iter()
+            .position(|m| *m == self.settings.ollama_model)
+        {
+            self.ollama_selected_index = i;
+        }
+        if let Some(i) = self
+            .available_models
+            .iter()
+            .position(|(_, p)| *p == self.settings.whisper_model)
+        {
+            self.selected_model_index = i;
+        }
+        if theme_changed && self.settings.theme_mode == ThemeMode::System {
+            self.refresh_desktop_theme();
+        }
+        self.free_space_checked = None;
+        // The worker picks the new configuration (prompts, timeout, glossary…) up.
+        self.wake_worker();
+    }
+
+    /// Immediate save for callers outside the settings screen (assistant, Jira columns).
+    pub(super) fn save_settings(&mut self) {
+        self.settings.input_device_id = self
+            .input_devices
+            .get(self.selected_input_index)
+            .map(|(_, id)| id.clone());
+        self.settings.output_device_id = self
+            .output_devices
+            .get(self.selected_output_index)
+            .map(|(_, id)| id.clone());
+        self.settings.ollama_enabled = self.ollama_enabled;
+        if let Some(model) = self.ollama_models.get(self.ollama_selected_index) {
+            self.settings.ollama_model = model.clone();
+        }
+        self.config_save_notification = Some(match self.settings.save() {
+            Ok(()) => ("Cambios guardados".to_string(), false),
+            Err(e) => (format!("No se pudieron guardar los cambios: {}", e), true),
+        });
+    }
+
+    // ── Screen ──────────────────────────────────────────────────────────────
+
     pub(super) fn show_settings_central(&mut self, ui: &mut egui::Ui) {
+        self.ensure_settings_draft();
+        self.poll_settings_jobs(ui.ctx());
+        // "Guardar cambios" / "Descartar" stay visible at the bottom of every section.
+        let p = palette(ui);
+        egui::TopBottomPanel::bottom("settings_save_bar")
+            .frame(
+                egui::Frame::none()
+                    .fill(p.bg)
+                    .inner_margin(egui::Margin::symmetric(0.0, SPACE_12)),
+            )
+            .show_separator_line(true)
+            .show_inside(ui, |ui| {
+                let width = CONTENT_MAX_WIDTH.min(ui.available_width());
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| self.save_footer(ui),
+                );
+            });
         egui::ScrollArea::vertical()
             .id_source("settings_content_scroll")
             .auto_shrink([false, false])
@@ -29,71 +474,159 @@ impl App {
                     SettingsSection::Prompts => self.render_prompts_section(ui),
                     SettingsSection::System => self.render_system_section(ui),
                 }
-
-                ui.add_space(SPACE_24);
-                ui.separator();
-                ui.add_space(SPACE_12);
-                self.save_footer(ui);
                 ui.add_space(SPACE_24);
             });
     }
 
     fn save_footer(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            if let Some((msg, is_error)) = &self.config_save_notification {
-                let p = palette(ui);
-                let (glyph, color) = if *is_error {
-                    (icons::WARNING_CIRCLE, p.destructive)
-                } else {
-                    (icons::CHECK_CIRCLE, p.action)
-                };
-                components::icon_text(ui, glyph, msg, IconTextStyle::body(color));
+        let p = palette(ui);
+        if !self.sx.issues.is_empty() {
+            let text = format!(
+                "No se ha guardado nada. Revisa esto:\n• {}",
+                self.sx.issues.join("\n• ")
+            );
+            components::callout(ui, NoticeKind::Error, &text);
+            ui.add_space(SPACE_12);
+        }
+        let dirty = self.settings_dirty();
+        // Buttons on the right; the status line wraps in the space left of them.
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let save_tip = if dirty {
+                "Guarda los cambios de todas las secciones"
+            } else {
+                "No hay cambios que guardar"
+            };
+            if ui
+                .add(
+                    ActionButton::new(ButtonKind::Primary, "Guardar cambios")
+                        .icon(icons::CHECK)
+                        .enabled(dirty)
+                        .tooltip(save_tip),
+                )
+                .clicked()
+            {
+                self.save_settings_draft();
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if components::primary_button(ui, Some(icons::CHECK), "Guardar cambios").clicked() {
-                    self.save_settings();
-                }
+            if ui
+                .add(
+                    ActionButton::new(ButtonKind::Secondary, "Descartar")
+                        .icon(icons::ARROW_U_UP_LEFT)
+                        .enabled(dirty)
+                        .tooltip("Vuelve a los valores guardados"),
+                )
+                .clicked()
+            {
+                self.discard_settings_draft();
+            }
+            ui.add_space(SPACE_12);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let (glyph, text, style) = if dirty {
+                    let style =
+                        IconTextStyle::body(ui.visuals().text_color()).icon_color(p.warning);
+                    (icons::PENCIL_SIMPLE, "Hay cambios sin guardar", style)
+                } else if let Some((msg, is_error)) = &self.sx.notification {
+                    let (glyph, color) = if *is_error {
+                        (icons::WARNING_CIRCLE, p.destructive)
+                    } else {
+                        (icons::CHECK_CIRCLE, p.action)
+                    };
+                    (glyph, msg.as_str(), IconTextStyle::body(color))
+                } else {
+                    return;
+                };
+                let mut job = components::icon_text_job(glyph, text, &style);
+                job.wrap.max_width = ui.available_width();
+                ui.add(egui::Label::new(job).wrap(true));
             });
         });
     }
 
-    pub(super) fn save_settings(&mut self) {
-        self.settings.input_device_id = self
-            .input_devices
-            .get(self.selected_input_index)
-            .map(|(_, id)| id.clone());
-        self.settings.output_device_id = self
-            .output_devices
-            .get(self.selected_output_index)
-            .map(|(_, id)| id.clone());
-        if let Some((_, path)) = self.available_models.get(self.selected_model_index) {
-            self.settings.whisper_model = path.clone();
+    /// "Cambios sin guardar": Guardar / Descartar / Seguir editando.
+    pub(super) fn show_settings_leave_dialog(&mut self, ctx: &egui::Context) {
+        let Some(target) = self.sx.leave else {
+            return;
+        };
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.sx.leave = None;
+            return;
         }
-        self.settings.ollama_enabled = self.ollama_enabled;
-        self.settings.ollama_model = self
-            .ollama_models
-            .get(self.ollama_selected_index)
-            .cloned()
-            .unwrap_or_default();
-        self.model_changed = false;
-        if let Ok(port) = self.ollama_port_text.trim().parse::<u16>() {
-            self.settings.ollama_port = port;
+        let mut choice = None;
+        egui::Window::new("Cambios sin guardar")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.set_max_width(DIALOG_WIDTH);
+                ui.label(body("Has cambiado ajustes que todavía no se han guardado."));
+                ui.add_space(SPACE_8);
+                ui.label(meta(
+                    ui,
+                    "«Guardar» los aplica. «Descartar» vuelve a los valores anteriores. \
+                     «Seguir editando» te deja en los ajustes.",
+                ));
+                ui.add_space(SPACE_16);
+                ui.horizontal(|ui| {
+                    if components::primary_button(ui, Some(icons::CHECK), "Guardar").clicked() {
+                        choice = Some(Choice::Save);
+                    }
+                    if components::secondary_button(ui, Some(icons::ARROW_U_UP_LEFT), "Descartar")
+                        .clicked()
+                    {
+                        choice = Some(Choice::Discard);
+                    }
+                    if components::ghost_button(ui, None, "Seguir editando").clicked() {
+                        choice = Some(Choice::Stay);
+                    }
+                });
+            });
+        match choice {
+            Some(Choice::Save) => {
+                self.sx.leave = None;
+                if self.save_settings_draft() {
+                    self.leave_settings(target);
+                }
+            }
+            Some(Choice::Discard) => {
+                self.discard_settings_draft();
+                self.leave_settings(target);
+            }
+            Some(Choice::Stay) => self.sx.leave = None,
+            None => {}
         }
-        let (host, port) = crate::ollama::normalize_endpoint(
-            &self.settings.ollama_host,
-            self.settings.ollama_port,
-        );
-        self.settings.ollama_host = host;
-        self.settings.ollama_port = port;
-        self.ollama_port_text = port.to_string();
-        crate::ollama::set_endpoint(&self.settings.ollama_host, self.settings.ollama_port);
-        crate::ollama::set_remote_allowed(self.settings.ollama_remote_allowed);
-
-        self.config_save_notification = Some(match self.settings.save() {
-            Ok(()) => ("Cambios guardados".to_string(), false),
-            Err(e) => (format!("No se pudieron guardar los cambios: {}", e), true),
-        });
     }
+
+    /// Results of background checks started from the settings screen.
+    fn poll_settings_jobs(&mut self, ctx: &egui::Context) {
+        let mut busy = false;
+        if let Some((model, rx)) = &self.sx.bench {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.sx.bench_result = Some((model.clone(), result));
+                    self.sx.bench = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => busy = true,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    let stopped = Err("La prueba se detuvo sin resultado.".to_string());
+                    self.sx.bench_result = Some((model.clone(), stopped));
+                    self.sx.bench = None;
+                }
+            }
+        }
+        let before = self.sx.connection.is_some();
+        busy |= poll(&mut self.sx.connection, &mut self.sx.connection_result);
+        if before && self.sx.connection.is_none() {
+            if let Some(Ok(check)) = &self.sx.connection_result {
+                self.ollama_available = true;
+                self.ollama_models = check.models.iter().map(|m| m.name.clone()).collect();
+            }
+        }
+        busy |= poll(&mut self.sx.backup, &mut self.sx.backup_result);
+        if busy {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+    }
+
+    // ── Audio ───────────────────────────────────────────────────────────────
 
     fn render_audio_section(&mut self, ui: &mut egui::Ui) {
         let recording = self.is_recording();
@@ -107,16 +640,15 @@ impl App {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 components::card_title(ui, icons::MICROPHONE, "Qué se graba");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                     if ui
                         .add(
-                            components::ActionButton::new(
-                                components::ButtonKind::Secondary,
-                                "Actualizar dispositivos",
-                            )
-                            .icon(icons::ARROW_CLOCKWISE)
-                            .enabled(!recording)
-                            .tooltip("Busca de nuevo micrófonos y salidas; mantiene lo elegido"),
+                            ActionButton::new(ButtonKind::Secondary, "Actualizar dispositivos")
+                                .icon(icons::ARROW_CLOCKWISE)
+                                .enabled(!recording)
+                                .tooltip(
+                                    "Busca de nuevo micrófonos y salidas; mantiene lo elegido",
+                                ),
                         )
                         .clicked()
                     {
@@ -135,7 +667,7 @@ impl App {
             if recording {
                 components::callout(
                     ui,
-                    components::NoticeKind::Info,
+                    NoticeKind::Info,
                     "Hay una grabación en curso: los cambios se aplicarán a la siguiente.",
                 );
                 ui.add_space(SPACE_12);
@@ -156,6 +688,11 @@ impl App {
                     ui.add_space(SPACE_8);
                 }
             }
+            ui.label(meta(
+                ui,
+                "Los dispositivos se aplican al momento. «Descartar» vuelve a los que tenías \
+                 al abrir los ajustes.",
+            ));
         });
         ui.add_space(SPACE_16);
         self.audio_test_card(ui, recording);
@@ -174,7 +711,7 @@ impl App {
                 )
                 .on_hover_text(
                     "Útil si cambias a menudo entre altavoces y auriculares: se graba la salida \
-                 que esté activa al empezar.",
+                     que esté activa al empezar.",
                 )
                 .changed()
                 {
@@ -183,12 +720,12 @@ impl App {
                 }
                 ui.add_space(SPACE_8);
                 for (track, label) in [
-                    (crate::capture::TrackKind::Mic, "Micrófono"),
-                    (crate::capture::TrackKind::System, "Sonido del equipo"),
+                    (TrackKind::Mic, "Micrófono"),
+                    (TrackKind::System, "Sonido del equipo"),
                 ] {
                     let detail = match track {
-                        crate::capture::TrackKind::Mic => self.mic_source().map(|(id, _)| id),
-                        crate::capture::TrackKind::System => self
+                        TrackKind::Mic => self.mic_source().map(|(id, _)| id),
+                        TrackKind::System => self
                             .system_source()
                             .map(|s| s.monitor.unwrap_or_else(|| "(sin monitor)".to_string())),
                     };
@@ -214,19 +751,17 @@ impl App {
             );
             match &self.audio_test {
                 None => {
+                    let tip = if recording {
+                        "No disponible mientras grabas"
+                    } else {
+                        "Habla y pon algo de sonido en el equipo durante la prueba"
+                    };
                     if ui
                         .add(
-                            components::ActionButton::new(
-                                components::ButtonKind::Secondary,
-                                "Probar 10 segundos",
-                            )
-                            .icon(icons::RECORD)
-                            .enabled(!recording)
-                            .tooltip(if recording {
-                                "No disponible mientras grabas"
-                            } else {
-                                "Habla y pon algo de sonido en el equipo durante la prueba"
-                            }),
+                            ActionButton::new(ButtonKind::Secondary, "Probar 10 segundos")
+                                .icon(icons::RECORD)
+                                .enabled(!recording)
+                                .tooltip(tip),
                         )
                         .clicked()
                     {
@@ -281,7 +816,7 @@ impl App {
                 }
                 Some(AudioTest::Failed(reason)) => {
                     let reason = reason.clone();
-                    components::callout(ui, components::NoticeKind::Error, &reason);
+                    components::callout(ui, NoticeKind::Error, &reason);
                     ui.add_space(SPACE_8);
                     if components::secondary_button(ui, Some(icons::ARROW_CLOCKWISE), "Reintentar")
                         .clicked()
@@ -293,576 +828,384 @@ impl App {
         });
     }
 
+    // ── Transcripción ───────────────────────────────────────────────────────
+
     fn render_transcription_section(&mut self, ui: &mut egui::Ui) {
+        let Some(mut draft) = self.sx.draft.take() else {
+            return;
+        };
+        self.whisper_model_card(ui, &mut draft);
+        ui.add_space(SPACE_16);
+        self.whisper_backend_card(ui, &mut draft);
+        ui.add_space(SPACE_16);
+        language_card(ui, &mut draft.settings);
+        ui.add_space(SPACE_16);
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            components::card_title_help(
-                ui,
-                icons::WAVEFORM,
-                "Modelo de transcripción",
-                "Archivo que convierte la voz en texto en tu equipo. Los modelos más grandes \
-                 entienden mejor, pero tardan más. Se cambia al reiniciar Scrivano.",
-            );
-            if self.available_models.is_empty() {
-                let p = palette(ui);
-                components::status_badge(ui, "No se encontraron modelos", p.destructive);
-                ui.label(meta(
-                    ui,
-                    "Copia un archivo ggml-….bin en la carpeta de modelos y reinicia Scrivano.",
-                ));
-                ui.add_space(SPACE_8);
-                if components::secondary_button(
-                    ui,
-                    Some(icons::FOLDER_OPEN),
-                    "Abrir carpeta de modelos",
-                )
-                .clicked()
-                {
-                    self.apply_fix(crate::health::FixAction::OpenModelsFolder, ui.ctx());
-                }
-                return;
-            }
-            let current = self
-                .available_models
-                .get(self.selected_model_index)
-                .map(|(n, _)| truncate_ui_text(n, 48))
-                .unwrap_or_else(|| "—".to_string());
-            let width = components::field_width(ui);
-            let mut chosen = None;
-            components::combo_box(ui, "whisper_model_settings", body(current), width, |ui| {
-                for (i, (name, _)) in self.available_models.iter().enumerate() {
-                    let selected = i == self.selected_model_index;
-                    if components::combo_option(ui, selected, body(truncate_ui_text(name, 70)))
-                        .on_hover_text(name)
-                        .clicked()
-                    {
-                        chosen = Some(i);
-                    }
-                }
-            });
-            if let Some(i) = chosen {
-                if i != self.selected_model_index {
-                    self.selected_model_index = i;
-                    self.model_changed = true;
-                }
-            }
-            if let Some((_, path)) = self.available_models.get(self.selected_model_index) {
-                ui.label(meta(ui, path.clone()));
-            }
-            if self.model_changed {
-                ui.add_space(SPACE_8);
-                ui.horizontal(|ui| {
-                    let style = IconTextStyle::body(ui.visuals().text_color())
-                        .icon_color(palette(ui).warning);
-                    let text = "El modelo nuevo se usará al reiniciar Scrivano.";
-                    components::icon_text(ui, icons::WARNING, text, style);
-                });
-            }
-        });
-    }
-
-    fn render_ollama_section(&mut self, ui: &mut egui::Ui) {
-        components::card_frame(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            components::card_title_help(
-                ui,
-                icons::SPARKLE,
-                "IA local",
-                "Ollama es un programa gratuito que ejecuta IA en tu equipo. Es opcional: \
-                 mejora el texto y crea resúmenes sin enviar nada a internet.",
-            );
-            let p = palette(ui);
-            if !self.ollama_available {
-                components::status_badge(ui, "Ollama no está disponible", p.warning);
-                ui.add_space(SPACE_8);
-                ui.label(body_secondary(
-                    ui,
-                    "Instala Ollama y ponlo en marcha para mejorar el texto y crear resúmenes.",
-                ));
-                ui.add_space(SPACE_8);
-                ui.horizontal_wrapped(|ui| {
-                    if components::secondary_button(
-                        ui,
-                        Some(icons::DOWNLOAD_SIMPLE),
-                        "Descargar Ollama",
-                    )
+            components::card_title(ui, icons::CLOCK, "Cuándo transcribir");
+            for option in TranscribeWhen::ALL {
+                let selected = draft.settings.transcribe_when == option;
+                if components::radio_option(ui, selected, option.label(), option.description())
                     .clicked()
-                    {
-                        self.apply_fix(crate::health::FixAction::OpenOllamaDownload, ui.ctx());
-                    }
-                    self.recheck_button(ui);
-                });
-                ui.add_space(SPACE_8);
-                self.ollama_connection_fields(ui);
-                return;
-            }
-            components::status_badge(ui, "Ollama disponible", p.action);
-            ui.add_space(SPACE_12);
-            components::checkbox(
-                ui,
-                &mut self.ollama_enabled,
-                body("Mejorar el texto automáticamente al terminar de grabar"),
-            );
-            if !self.ollama_enabled {
-                return;
-            }
-
-            ui.add_space(SPACE_16);
-            components::field_label(ui, "Modelo");
-            if self.ollama_models.is_empty() {
-                ui.label(body("No hay modelos instalados.").color(p.destructive));
-            } else {
-                let current = self
-                    .ollama_models
-                    .get(self.ollama_selected_index)
-                    .map(|name| truncate_ui_text(name, 48))
-                    .unwrap_or_else(|| "—".to_string());
-                let width = components::field_width(ui);
-                let mut chosen = None;
-                components::combo_box(ui, "ollama_model_settings", body(current), width, |ui| {
-                    for (i, name) in self.ollama_models.iter().enumerate() {
-                        let selected = i == self.ollama_selected_index;
-                        if components::combo_option(ui, selected, body(truncate_ui_text(name, 70)))
-                            .on_hover_text(name)
-                            .clicked()
-                        {
-                            chosen = Some(i);
-                        }
-                    }
-                });
-                if let Some(i) = chosen {
-                    self.ollama_selected_index = i;
+                {
+                    draft.settings.transcribe_when = option;
                 }
+                ui.add_space(SPACE_8);
             }
-            ui.add_space(SPACE_8);
-            if components::secondary_button(ui, Some(icons::ARROW_CLOCKWISE), "Actualizar modelos")
-                .clicked()
-            {
-                self.ollama_models = ollama::list_models();
-                self.ollama_selected_index = self
-                    .ollama_selected_index
-                    .min(self.ollama_models.len().saturating_sub(1));
-            }
-            ui.add_space(SPACE_8);
-            self.ollama_connection_fields(ui);
         });
+        self.sx.draft = Some(draft);
     }
 
-    /// Host and port of Ollama, behind "Conexión (avanzado)". Applied on "Guardar cambios".
-    fn ollama_connection_fields(&mut self, ui: &mut egui::Ui) {
-        components::collapsible(
-            ui,
-            "ollama_connection",
-            body("Conexión (avanzado)"),
-            false,
-            |ui| {
-                ui.label(meta(
-                    ui,
-                    "Solo cámbialo si Ollama funciona en otro equipo o en otro puerto. \
-                     Pulsa «Guardar cambios» para aplicarlo.",
-                ));
-                ui.add_space(SPACE_8);
-                let width = components::field_width(ui);
-                components::field_label(ui, "Dirección");
-                components::text_input(ui, &mut self.settings.ollama_host, width);
-                ui.add_space(SPACE_8);
-                components::field_label(ui, "Puerto");
-                components::text_input(ui, &mut self.ollama_port_text, width);
-                if self.ollama_port_text.trim().parse::<u16>().is_err() {
-                    let p = palette(ui);
-                    components::icon_text(
-                        ui,
-                        icons::WARNING,
-                        "Escribe un número entre 1 y 65535.",
-                        IconTextStyle::meta(ui.visuals().text_color()).icon_color(p.warning),
-                    );
-                }
-                ui.add_space(SPACE_12);
-                self.remote_provider_field(ui);
-            },
-        );
-    }
-
-    /// "Proveedor remoto": off by default. Turning it on asks for confirmation; even
-    /// then every request shows the provider, the model and the exact text first.
-    fn remote_provider_field(&mut self, ui: &mut egui::Ui) {
-        let local = crate::notebook::llm::is_loopback_host(
-            self.settings
-                .ollama_host
-                .trim()
-                .trim_start_matches("http://")
-                .trim_start_matches("https://"),
-        );
-        let mut allowed = self.settings.ollama_remote_allowed;
-        if components::checkbox(ui, &mut allowed, "Permitir un proveedor remoto").changed() {
-            if allowed {
-                self.nb.remote_confirm = true;
-            } else {
-                self.settings.ollama_remote_allowed = false;
-                self.nb.remote_confirm = false;
-                self.save_settings();
-            }
-        }
-        if self.nb.remote_confirm {
-            ui.add_space(SPACE_8);
-            components::callout(
-                ui,
-                NoticeKind::Warning,
-                "Con esto, el texto de tus reuniones puede salir de este equipo hacia la \
-                 dirección de arriba. Antes de cada envío verás el proveedor, el modelo y el \
-                 texto exacto, y podrás negarte. Nada se reenvía solo.",
-            );
-            ui.add_space(SPACE_8);
-            ui.horizontal(|ui| {
-                if components::danger_button(ui, None, "Sí, permitirlo").clicked() {
-                    self.settings.ollama_remote_allowed = true;
-                    self.nb.remote_confirm = false;
-                    self.save_settings();
-                }
-                if components::ghost_button(ui, None, "Cancelar").clicked() {
-                    self.nb.remote_confirm = false;
-                }
+    fn whisper_model_card(&mut self, ui: &mut egui::Ui, draft: &mut Draft) {
+        let models: Vec<ModelFile> = self
+            .available_models
+            .iter()
+            .map(|(name, path)| ModelFile::from_path(name, path))
+            .collect();
+        let chosen_path = draft.settings.whisper_model.clone();
+        let chosen = models
+            .iter()
+            .find(|m| m.path == chosen_path)
+            .cloned()
+            .unwrap_or_else(|| {
+                let name = std::path::Path::new(&chosen_path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| chosen_path.clone());
+                ModelFile::from_path(&name, &chosen_path)
             });
-        } else if !local && !self.settings.ollama_remote_allowed {
-            ui.label(meta(
-                ui,
-                "Esta dirección no es de este equipo: no se enviará nada hasta que permitas \
-                 un proveedor remoto.",
-            ));
-        } else {
-            ui.label(meta(
-                ui,
-                "Los modelos «cloud» de Ollama nunca se usan sin un proveedor remoto permitido.",
-            ));
-        }
-    }
-
-    fn render_summary_section(&mut self, ui: &mut egui::Ui) {
+        let loaded = self.loaded_model.as_deref() == Some(chosen.path.as_str());
+        let benchmarking = self.sx.bench.is_some();
+        let recording = self.is_recording();
+        let mut start_bench = false;
+        let mut open_folder = false;
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            components::card_title_help(
-                ui,
-                icons::STACK,
-                "Resúmenes",
-                "Scrivano usa la IA local (Ollama) para crear resúmenes, tareas y decisiones \
-                 de cada grabación.",
-            );
-            if !(self.ollama_available && self.ollama_enabled) {
-                ui.label(body_secondary(
+            let p = palette(ui);
+            ui.horizontal(|ui| {
+                components::card_title_help(
                     ui,
-                    "Activa la IA local en «IA (Ollama)» para configurar los resúmenes.",
-                ));
-                return;
-            }
-
-            components::field_label_help(
-                ui,
-                "Modelo para resúmenes",
-                "El modelo de Ollama que escribe los resúmenes. Los más grandes resumen mejor, \
-                 pero tardan más.",
-            );
-            if !self.ollama_models.is_empty() {
-                let current = self.settings.summary_model.clone();
+                    icons::WAVEFORM,
+                    "Modelo de transcripción",
+                    "El archivo que convierte la voz en texto en tu equipo. Los más grandes \
+                     entienden mejor, pero tardan más. Un cambio de modelo se aplica al \
+                     reiniciar Scrivano.",
+                );
+                let (label, color) = match (chosen.exists(), loaded) {
+                    (false, _) => ("No se encuentra", p.destructive),
+                    (true, true) => ("En uso", p.action),
+                    (true, false) => ("Instalado", p.info),
+                };
+                components::status_badge(ui, label, color);
+            });
+            ui.add_space(SPACE_8);
+            ui.horizontal_wrapped(|ui| {
                 let width = components::field_width(ui);
-                let mut chosen = None;
+                let mut picked = None;
                 components::combo_box(
                     ui,
-                    "summary_model_settings",
-                    body(truncate_ui_text(&current, 48)),
+                    "whisper_model_settings",
+                    body(truncate_ui_text(&chosen.display_name(), 48)),
                     width,
                     |ui| {
-                        for name in &self.ollama_models {
-                            if components::combo_option(
-                                ui,
-                                *name == current,
-                                body(truncate_ui_text(name, 70)),
-                            )
-                            .on_hover_text(name)
-                            .clicked()
+                        for model in &models {
+                            let label = match model.size {
+                                Some(size) => format!(
+                                    "{} · {}",
+                                    model.display_name(),
+                                    model_catalog::format_size(size)
+                                ),
+                                None => format!("{} · falta el archivo", model.display_name()),
+                            };
+                            if components::combo_option(ui, model.path == chosen.path, body(label))
+                                .on_hover_text(&model.path)
+                                .clicked()
                             {
-                                chosen = Some(name.clone());
+                                picked = Some(model.path.clone());
                             }
                         }
                     },
                 );
-                if let Some(name) = chosen {
-                    self.settings.summary_model = name;
+                if let Some(path) = picked {
+                    draft.settings.whisper_model = path;
                 }
-            }
-
-            ui.add_space(SPACE_16);
-            components::field_label_help(
-                ui,
-                "Modo de generación",
-                "«auto» funciona en casi todos los casos. «stream» muestra el texto mientras se \
-                 escribe; «non_stream» espera a tenerlo completo.",
-            );
-            let width = components::field_width(ui);
-            let current_mode = self.settings.summary_stream_mode.clone();
-            let mut chosen_mode = None;
-            components::combo_box(
-                ui,
-                "stream_mode_settings",
-                body(&current_mode),
-                width,
-                |ui| {
-                    for mode in ["auto", "stream", "non_stream"] {
-                        if components::combo_option(ui, current_mode == mode, body(mode)).clicked()
-                        {
-                            chosen_mode = Some(mode.to_string());
-                        }
-                    }
-                },
-            );
-            if let Some(mode) = chosen_mode {
-                self.settings.summary_stream_mode = mode;
-            }
-
-            ui.add_space(SPACE_16);
-            components::field_label_help(
-                ui,
-                "Razonamiento del modelo",
-                "Algunos modelos «piensan» antes de responder. Normalmente conviene ocultarlo.",
-            );
-            let policy_label = |policy: &str| match policy {
-                "hide_thinking" => "Ocultar siempre".to_string(),
-                "store_but_hide" => "Guardar pero ocultar".to_string(),
-                "show_for_debug" => "Mostrar (diagnóstico)".to_string(),
-                other => other.to_string(),
-            };
-            let current_policy = self.settings.summary_thinking_policy.clone();
-            let mut chosen_policy = None;
-            components::combo_box(
-                ui,
-                "thinking_policy_settings",
-                body(policy_label(&current_policy)),
-                width,
-                |ui| {
-                    for policy in ["hide_thinking", "store_but_hide", "show_for_debug"] {
-                        if components::combo_option(
-                            ui,
-                            current_policy == policy,
-                            body(policy_label(policy)),
-                        )
-                        .clicked()
-                        {
-                            chosen_policy = Some(policy.to_string());
-                        }
-                    }
-                },
-            );
-            if let Some(policy) = chosen_policy {
-                self.settings.summary_thinking_policy = policy;
-            }
-        });
-    }
-
-    fn render_prompts_section(&mut self, ui: &mut egui::Ui) {
-        components::card_frame(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            components::card_title(ui, icons::TERMINAL_WINDOW, "Instrucciones por tipo de resumen");
-            ui.label(meta(
-                ui,
-                "Se añaden a las instrucciones de Scrivano. Déjalas vacías para usar las de siempre.",
-            ));
-            ui.add_space(SPACE_12);
-            let settings = &mut self.settings;
-            for (id, label, hint, value) in [
-                (
-                    "prompt_executive",
-                    "Ejecutivo",
-                    "Ej: Enfócate en puntos clave, contexto y decisiones finales.",
-                    &mut settings.custom_prompt_executive,
-                ),
-                (
-                    "prompt_tasks",
-                    "Tareas",
-                    "Ej: Lista tareas con responsable, fecha y prioridad.",
-                    &mut settings.custom_prompt_tasks,
-                ),
-                (
-                    "prompt_decisions",
-                    "Decisiones",
-                    "Ej: Extrae acuerdos, alcance y fecha de ejecución.",
-                    &mut settings.custom_prompt_decisions,
-                ),
-            ] {
-                components::collapsible(ui, id, body(label).strong(), false, |ui| {
-                    ui.add_sized(
-                        egui::vec2(ui.available_width(), PROMPT_EDITOR_HEIGHT),
-                        egui::TextEdit::multiline(value)
-                            .font(editor_font())
-                            .hint_text(hint),
-                    );
-                });
-                ui.add_space(SPACE_4);
-            }
-        });
-    }
-
-    fn render_system_section(&mut self, ui: &mut egui::Ui) {
-        components::card_frame(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            components::card_title(ui, icons::PALETTE, "Apariencia");
-            components::field_label(ui, "Tema");
-            let options: Vec<(ThemeMode, &str)> =
-                ThemeMode::ALL.iter().map(|m| (*m, m.label())).collect();
-            if components::segmented(ui, &mut self.settings.theme_mode, &options)
-                && self.settings.theme_mode == ThemeMode::System
-            {
-                self.refresh_desktop_theme();
-            }
+                let tooltip = if recording {
+                    "No disponible mientras grabas"
+                } else if !chosen.exists() {
+                    "Falta el archivo del modelo"
+                } else if benchmarking {
+                    "Probando…"
+                } else {
+                    "Mide cuánto tarda en pasar a texto 30 segundos de tu última grabación"
+                };
+                if ui
+                    .add(
+                        ActionButton::new(ButtonKind::Secondary, "Probar modelo")
+                            .icon(icons::GAUGE)
+                            .enabled(!recording && chosen.exists() && !benchmarking)
+                            .tooltip(tooltip),
+                    )
+                    .clicked()
+                {
+                    start_bench = true;
+                }
+            });
             ui.add_space(SPACE_4);
-            ui.label(meta(
-                ui,
-                "Se aplica al instante. «Sistema» sigue el modo claro u oscuro del escritorio. \
-                 Pulsa «Guardar cambios» para conservarlo.",
-            ));
+            let size = chosen
+                .size
+                .map(model_catalog::format_size)
+                .unwrap_or_else(|| "no se encuentra".to_string());
+            ui.label(meta(ui, format!("{} · {}", chosen.file_name, size)));
+            if self.loaded_model.is_some() && !loaded {
+                ui.add_space(SPACE_8);
+                let style = IconTextStyle::body(ui.visuals().text_color()).icon_color(p.warning);
+                let text = "Este modelo se usará al guardar y reiniciar Scrivano.";
+                components::icon_text(ui, icons::WARNING, text, style);
+            }
+            self.bench_result_view(ui, &chosen.path);
             ui.add_space(SPACE_12);
-            components::checkbox(
+            components::collapsible(
                 ui,
-                &mut self.settings.reduce_motion,
-                body("Reducir movimiento"),
-            )
-            .on_hover_text(
-                "Mientras grabas, muestra los niveles solo en números, sin barras que se \
-                 mueven.",
+                "whisper_model_list",
+                body(format!("Modelos en la carpeta ({})", models.len())),
+                false,
+                |ui| {
+                    if models.is_empty() {
+                        ui.label(meta(
+                            ui,
+                            "No hay ninguno. Copia un archivo ggml-….bin en la carpeta de \
+                             modelos y reinicia Scrivano.",
+                        ));
+                    }
+                    for model in &models {
+                        let state = if !model.exists() {
+                            "falta el archivo"
+                        } else if self.loaded_model.as_deref() == Some(model.path.as_str()) {
+                            "en uso"
+                        } else {
+                            "instalado"
+                        };
+                        let size = model
+                            .size
+                            .map(model_catalog::format_size)
+                            .unwrap_or_default();
+                        let text = format!("{} · {size} · {state}", model.display_name());
+                        let style = IconTextStyle::meta(palette(ui).text_secondary);
+                        components::icon_text(ui, icons::FILE, &text, style)
+                            .on_hover_text(&model.path);
+                    }
+                    ui.add_space(SPACE_8);
+                    if components::secondary_button(
+                        ui,
+                        Some(icons::FOLDER_OPEN),
+                        "Abrir carpeta de modelos",
+                    )
+                    .clicked()
+                    {
+                        open_folder = true;
+                    }
+                },
             );
         });
+        if open_folder {
+            self.apply_fix(crate::health::FixAction::OpenModelsFolder, ui.ctx());
+        }
+        if start_bench {
+            self.start_benchmark(draft, &chosen.path);
+        }
+    }
 
-        ui.add_space(SPACE_16);
-        self.tray_settings_card(ui);
+    fn bench_result_view(&self, ui: &mut egui::Ui, model_path: &str) {
+        if self.sx.bench.is_some() {
+            ui.add_space(SPACE_12);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(body_secondary(
+                    ui,
+                    "Probando el modelo con 30 segundos de tu última grabación… puede tardar \
+                     un minuto.",
+                ));
+            });
+            return;
+        }
+        let Some((path, result)) = &self.sx.bench_result else {
+            return;
+        };
+        if path != model_path {
+            return;
+        }
+        ui.add_space(SPACE_12);
+        match result {
+            Ok(report) => {
+                let p = palette(ui);
+                let style = IconTextStyle::section(p.text, p.action);
+                components::icon_text(ui, icons::GAUGE, &report.plain_speed(), style);
+                if let Some(hour) = report.hour_estimate() {
+                    ui.label(body(hour));
+                }
+                ui.label(meta(ui, report.details()));
+                ui.label(meta(
+                    ui,
+                    "La velocidad no dice nada de la calidad: revisa también cómo queda el texto.",
+                ));
+            }
+            Err(reason) => components::callout(ui, NoticeKind::Error, reason),
+        }
+    }
 
-        ui.add_space(SPACE_16);
+    fn start_benchmark(&mut self, draft: &Draft, model_path: &str) {
+        let (tx, rx) = mpsc::channel();
+        let loaded = if self.loaded_model.as_deref() == Some(model_path) {
+            self.whisper_ctx.clone()
+        } else {
+            None
+        };
+        let path = PathBuf::from(model_path);
+        let use_gpu = draft.settings.whisper_use_gpu;
+        let language = TranscriptionLanguage::from_code(&draft.settings.language_default)
+            .unwrap_or(TranscriptionLanguage::Spanish);
+        let db_path = super::capture::db_path();
+        let spawned = std::thread::Builder::new()
+            .name("probar-modelo".into())
+            .spawn(move || {
+                let result = crate::database::Database::open(&db_path)
+                    .map_err(|_| "No se pudo abrir la biblioteca.".to_string())
+                    .and_then(|db| {
+                        model_catalog::bench_samples(&db).map_err(|_| {
+                            "Graba primero una reunión: la prueba usa 30 segundos de tu \
+                             última grabación con sonido."
+                                .to_string()
+                        })
+                    })
+                    .and_then(|samples| {
+                        model_catalog::run_benchmark(&path, use_gpu, loaded, &samples, language)
+                            .map_err(|e| {
+                                eprintln!("[settings] Probar modelo: {e:#}");
+                                "No se pudo cargar o usar este modelo. Comprueba que el \
+                                 archivo está completo."
+                                    .to_string()
+                            })
+                    });
+                let _ = tx.send(result);
+            });
+        match spawned {
+            Ok(_) => {
+                self.sx.bench = Some((model_path.to_string(), rx));
+                self.sx.bench_result = None;
+            }
+            Err(e) => {
+                eprintln!("[settings] no se pudo iniciar la prueba: {e}");
+                let failed = Err("No se pudo iniciar la prueba.".to_string());
+                self.sx.bench_result = Some((model_path.to_string(), failed));
+            }
+        }
+    }
+
+    fn whisper_backend_card(&mut self, ui: &mut egui::Ui, draft: &mut Draft) {
+        use crate::transcription::{active_backend, COMPILED_GPU};
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             components::card_title_help(
                 ui,
-                icons::GLOBE,
-                "Idioma de las grabaciones",
-                "El idioma en el que se habla en tus grabaciones. Elegirlo bien mejora mucho el \
-                 texto.",
+                icons::CPU,
+                "Procesador",
+                "Dónde se hace la transcripción. La tarjeta gráfica (GPU) suele ser mucho más \
+                 rápida. Si no hay una compatible, Scrivano usa el procesador (CPU).",
             );
-            let width = components::field_width(ui);
-            let current = self.settings.language_default.clone();
-            let label = |code: &str| match code {
-                "es" => "Español".to_string(),
-                "en" => "Inglés".to_string(),
-                other => other.to_string(),
+            let now = if self.whisper_ctx.is_some() {
+                format!("Ahora se usa: {}", active_backend().label())
+            } else {
+                "Ahora no hay ningún modelo cargado.".to_string()
             };
-            let mut chosen = None;
-            components::combo_box(
-                ui,
-                "language_settings",
-                body(label(&current)),
-                width,
-                |ui| {
-                    for code in ["es", "en"] {
-                        if components::combo_option(ui, current == code, body(label(code)))
-                            .clicked()
-                        {
-                            chosen = Some(code.to_string());
-                        }
-                    }
-                },
-            );
-            if let Some(code) = chosen {
-                self.settings.language_default = code;
+            ui.label(body(now));
+            ui.add_space(SPACE_8);
+            match COMPILED_GPU {
+                Some(gpu) => {
+                    let text = format!(
+                        "Usar la tarjeta gráfica si está disponible ({})",
+                        gpu.label()
+                    );
+                    components::checkbox(ui, &mut draft.settings.whisper_use_gpu, body(text));
+                    ui.label(meta(ui, "El cambio se aplica al reiniciar Scrivano."));
+                }
+                None => {
+                    ui.label(meta(
+                        ui,
+                        "Esta versión de Scrivano solo usa el procesador (CPU): no incluye \
+                         aceleración con tarjeta gráfica.",
+                    ));
+                }
             }
         });
-
-        ui.add_space(SPACE_16);
-        components::card_frame(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            components::card_title(ui, icons::KEYBOARD, "Atajos de teclado");
-            ui.label(meta(ui, "Ctrl+K busca en la biblioteca."));
-            ui.add_space(SPACE_8);
-            let width = components::field_width(ui);
-            components::field_label(ui, "Iniciar o detener");
-            components::text_input(ui, &mut self.settings.hotkey_start_stop, width);
-            ui.add_space(SPACE_8);
-            components::field_label(ui, "Añadir marcador");
-            components::text_input(ui, &mut self.settings.hotkey_highlight, width);
-        });
-
-        ui.add_space(SPACE_16);
-        components::card_frame(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            components::card_title(ui, icons::FOLDER, "Carpeta de grabaciones");
-            components::text_input(ui, &mut self.settings.recordings_folder, f32::INFINITY);
-        });
-
-        ui.add_space(SPACE_16);
-        components::card_frame(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            components::card_title(ui, icons::MAGIC_WAND, "Asistente de configuración");
-            ui.label(meta(
-                ui,
-                "Revisa los permisos, prueba el micrófono y elige el idioma paso a paso.",
-            ));
-            ui.add_space(SPACE_8);
-            ui.horizontal_wrapped(|ui| {
-                if components::secondary_button(ui, Some(icons::MAGIC_WAND), "Abrir el asistente")
-                    .clicked()
-                {
-                    self.open_onboarding();
-                }
-                if components::ghost_button(ui, Some(icons::LIFEBUOY), "Estado y ayuda").clicked() {
-                    self.open_health(ui.ctx());
-                }
-            });
-        });
-
-        ui.add_space(SPACE_16);
-        super::about::render_about_card(ui);
     }
 }
 
-impl App {
-    /// "Bandeja del sistema": when the tray icon shows and what closing the window does
-    /// while recording.
-    fn tray_settings_card(&mut self, ui: &mut egui::Ui) {
-        components::card_frame(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            components::card_title_help(
-                ui,
-                icons::TRAY,
-                "Bandeja del sistema",
-                "Un icono junto al reloj del escritorio para pausar, añadir marcadores o \
-                 finalizar sin abrir la ventana. En GNOME necesita la extensión de \
-                 indicadores de aplicaciones (viene activada en Ubuntu).",
-            );
-            if !cfg!(feature = "tray-icon") {
-                ui.label(meta(
-                    ui,
-                    "Esta versión de Scrivano no incluye el icono de la bandeja. Al cerrar la \
-                     ventana mientras grabas, se minimiza.",
-                ));
-                return;
-            }
-            components::field_label(ui, "Mostrar el icono");
-            let options: Vec<(TrayIconMode, &str)> =
-                TrayIconMode::ALL.iter().map(|m| (*m, m.label())).collect();
-            if components::segmented(ui, &mut self.settings.tray_icon_mode, &options) {
-                self.hub.set_tray_mode(self.settings.tray_icon_mode);
-            }
-            ui.add_space(SPACE_12);
-            components::field_label_help(
-                ui,
-                "Al cerrar la ventana mientras grabas",
-                "Cerrar la ventana nunca detiene la grabación. Scrivano te pregunta si quieres \
-                 seguir grabando en segundo plano o finalizar y salir. Solo se oculta si el \
-                 icono de la bandeja se ve; si no, se minimiza para que puedas volver desde la \
-                 barra de tareas.",
-            );
-            let now = if self.hub.snapshot().tray_verified {
-                "Ahora mismo se ocultaría: el icono de la bandeja está visible."
-            } else {
-                "Ahora mismo se minimizaría: no se detecta el icono en la bandeja del sistema."
-            };
-            ui.label(meta(ui, now));
-        });
-    }
+/// Buttons of the unsaved-changes dialog.
+#[derive(Clone, Copy)]
+enum Choice {
+    Save,
+    Discard,
+    Stay,
+}
+
+/// Language spoken in the recordings and the glossary.
+fn language_card(ui: &mut egui::Ui, settings: &mut AppSettings) {
+    components::card_frame(ui).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        components::card_title_help(
+            ui,
+            icons::GLOBE,
+            "Idioma de las grabaciones",
+            "El idioma en el que se habla. Elegirlo bien mejora mucho el texto. «Detectar \
+             automáticamente» sirve si cambias de idioma entre reuniones.",
+        );
+        let width = components::field_width(ui);
+        let current = settings.language_default.clone();
+        let mut chosen = None;
+        components::combo_box(
+            ui,
+            "language_settings",
+            body(settings_store::language_label(&current)),
+            width,
+            |ui| {
+                for (code, label) in LANGUAGES {
+                    if components::combo_option(ui, current == code, body(label)).clicked() {
+                        chosen = Some(code.to_string());
+                    }
+                }
+            },
+        );
+        if let Some(code) = chosen {
+            settings.language_default = code;
+        }
+        ui.add_space(SPACE_16);
+        components::field_label_help(
+            ui,
+            "Glosario",
+            "Nombres de personas, productos y palabras técnicas que se dicen en tus reuniones, \
+             separados por comas. Ayudan a que se escriban bien. Se aplica a las próximas \
+             transcripciones.",
+        );
+        ui.add(
+            egui::TextEdit::multiline(&mut settings.glossary)
+                .hint_text("Por ejemplo: Laura, Carlos, Postgres, Scrivano")
+                .desired_rows(2)
+                .desired_width(ui.available_width())
+                .margin(egui::vec2(SPACE_8, SPACE_8)),
+        );
+        let used = settings.glossary.chars().count();
+        let p = palette(ui);
+        let color = if used > settings_store::GLOSSARY_MAX_CHARS {
+            p.destructive
+        } else {
+            p.text_secondary
+        };
+        let count = format!(
+            "{used} de {} caracteres",
+            settings_store::GLOSSARY_MAX_CHARS
+        );
+        ui.label(RichText::new(count).size(FONT_META).color(color));
+    });
 }
 
 /// Title and one-line description of each settings section.
@@ -875,16 +1218,19 @@ fn section_copy(section: SettingsSection) -> (&'static str, &'static str) {
         ),
         SettingsSection::Ollama => (
             "IA (Ollama)",
-            "Mejora el texto y crea resúmenes con IA en tu equipo, sin enviar datos fuera.",
+            "Notas y resúmenes con IA en tu equipo, sin enviar datos fuera.",
         ),
-        SettingsSection::Summaries => ("Resúmenes", "Cómo se crean los resúmenes."),
+        SettingsSection::Summaries => (
+            "Resúmenes",
+            "Qué se crea automáticamente al terminar cada grabación.",
+        ),
         SettingsSection::Prompts => (
             "Prompts",
-            "Instrucciones propias para cada tipo de resumen.",
+            "Las instrucciones que recibe la IA para cada tipo de resultado.",
         ),
         SettingsSection::System => (
             "Sistema",
-            "Apariencia, bandeja, idioma, atajos, carpeta y datos de la aplicación.",
+            "Apariencia, bandeja, atajos, carpeta, papelera y copias de seguridad.",
         ),
     }
 }

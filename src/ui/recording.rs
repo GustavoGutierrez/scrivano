@@ -16,6 +16,7 @@ use crate::capture::level::SignalState;
 use crate::capture::{CaptureMode, TrackKind};
 use crate::health::RecordingBlocker;
 use crate::processing::Stage;
+use crate::shortcuts::{with_shortcut, Shortcut};
 
 /// "12/12/2026 a las 11:51" from a stored local time ("2026-12-12 11:51:33").
 fn friendly_time(stored: &str) -> String {
@@ -262,11 +263,13 @@ impl App {
         } else {
             ButtonKind::Primary
         };
+        let tip = with_shortcut("Empezar a grabar", &self.keymap, Shortcut::StartRecording);
         if ui
             .add(
                 ActionButton::new(kind, "Iniciar grabación")
                     .icon(icons::RECORD)
-                    .min_width(MIN_TARGET * 6.0),
+                    .min_width(MIN_TARGET * 6.0)
+                    .tooltip(&tip),
             )
             .clicked()
         {
@@ -687,11 +690,31 @@ impl App {
         let paused = self.capture_paused();
         // A transition sent to the engine and not confirmed yet (from here or the tray).
         let busy = self.control_pending();
+        let keys = &self.keymap;
+        let finish_tip = with_shortcut(
+            "Detener y guardar la grabación",
+            keys,
+            Shortcut::FinishRecording,
+        );
+        let mark_tip = with_shortcut(
+            "Añadir un marcador en este momento",
+            keys,
+            Shortcut::AddMarker,
+        );
+        let pause_tip = with_shortcut(
+            if paused {
+                "Seguir grabando"
+            } else {
+                "Pausar la grabación"
+            },
+            keys,
+            Shortcut::PauseResume,
+        );
         if ui
             .add(
                 ActionButton::new(ButtonKind::Danger, "Finalizar")
                     .icon(icons::STOP)
-                    .tooltip("Detener y guardar la grabación"),
+                    .tooltip(&finish_tip),
             )
             .clicked()
         {
@@ -703,7 +726,7 @@ impl App {
                 ActionButton::new(ButtonKind::Secondary, "Marcar")
                     .icon(icons::BOOKMARK_SIMPLE)
                     .enabled(!paused && !busy)
-                    .tooltip("Añadir un marcador en este momento"),
+                    .tooltip(&mark_tip),
             )
             .clicked()
         {
@@ -718,7 +741,8 @@ impl App {
             .add(
                 ActionButton::new(ButtonKind::Secondary, label)
                     .icon(icon)
-                    .enabled(!busy),
+                    .enabled(!busy)
+                    .tooltip(&pause_tip),
             )
             .clicked()
         {

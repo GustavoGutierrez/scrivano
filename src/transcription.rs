@@ -7,25 +7,56 @@ use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextPar
 /// Supported languages for transcription
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TranscriptionLanguage {
+    /// Whisper detects the language.
+    Auto,
     Spanish,
     English,
+    Portuguese,
+    French,
+    German,
+    Italian,
+    Catalan,
 }
 
 impl TranscriptionLanguage {
     pub fn code(&self) -> &'static str {
         match self {
+            TranscriptionLanguage::Auto => "auto",
             TranscriptionLanguage::Spanish => "es",
             TranscriptionLanguage::English => "en",
+            TranscriptionLanguage::Portuguese => "pt",
+            TranscriptionLanguage::French => "fr",
+            TranscriptionLanguage::German => "de",
+            TranscriptionLanguage::Italian => "it",
+            TranscriptionLanguage::Catalan => "ca",
         }
     }
 
     pub fn from_code(code: &str) -> Option<Self> {
         match code.to_lowercase().as_str() {
+            "auto" => Some(TranscriptionLanguage::Auto),
             "es" | "spanish" => Some(TranscriptionLanguage::Spanish),
             "en" | "english" => Some(TranscriptionLanguage::English),
+            "pt" => Some(TranscriptionLanguage::Portuguese),
+            "fr" => Some(TranscriptionLanguage::French),
+            "de" => Some(TranscriptionLanguage::German),
+            "it" => Some(TranscriptionLanguage::Italian),
+            "ca" => Some(TranscriptionLanguage::Catalan),
             _ => None,
         }
     }
+}
+
+/// Glossary as Whisper's initial prompt: names and terms separated by commas, or
+/// `None` when empty. Whisper reads it as preceding text, which biases spelling.
+pub fn glossary_prompt(glossary: &str) -> Option<String> {
+    let terms: Vec<&str> = glossary
+        .split([',', '\n', ';'])
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .collect();
+    // whisper-rs panics on NUL bytes in the prompt.
+    (!terms.is_empty()).then(|| format!("{}.", terms.join(", ")).replace('\0', ""))
 }
 
 /// Transcript segment with timestamps
@@ -34,6 +65,47 @@ pub struct TranscriptSegment {
     pub start_sec: f64,
     pub end_sec: f64,
     pub text: String,
+}
+
+/// Length of the energy windows used to find where speech starts (20 ms at 16 kHz).
+const ONSET_WINDOW: usize = 320;
+
+/// Moves the start of every segment past the silence Whisper includes before the first
+/// word. Whisper's segment times are coarse: a segment that begins after a long pause
+/// often reports the start of the pause (the first segment of a track whose first words
+/// come after 6 s of silence says 00:00), so links to the audio landed early. The end
+/// and the text are unchanged; a segment only moves when ≥ 0.3 s of silence precede its
+/// first loud 20 ms window (a 0.15 s margin is kept before it).
+pub fn snap_starts_to_speech(segments: &mut [TranscriptSegment], samples: &[f32], rate: u32) {
+    if rate == 0 || samples.is_empty() {
+        return;
+    }
+    let rate_f = f64::from(rate);
+    let window = ((ONSET_WINDOW as u64 * u64::from(rate)) / 16_000).max(1) as usize;
+    for segment in segments.iter_mut() {
+        let from = ((segment.start_sec.max(0.0) * rate_f) as usize).min(samples.len());
+        let to = ((segment.end_sec.max(0.0) * rate_f) as usize).min(samples.len());
+        if to <= from + window {
+            continue;
+        }
+        let rms: Vec<f32> = samples[from..to]
+            .chunks(window)
+            .map(|w| (w.iter().map(|v| v * v).sum::<f32>() / w.len() as f32).sqrt())
+            .collect();
+        let peak = rms.iter().copied().fold(0.0f32, f32::max);
+        if peak < 1e-4 {
+            continue;
+        }
+        let threshold = (peak * 0.1).max(0.003);
+        let Some(first) = rms.iter().position(|v| *v >= threshold) else {
+            continue;
+        };
+        let onset = (from + first * window) as f64 / rate_f;
+        let snapped = (onset - 0.15).max(segment.start_sec);
+        if snapped - segment.start_sec >= 0.3 && snapped < segment.end_sec - 0.2 {
+            segment.start_sec = (snapped * 100.0).round() / 100.0;
+        }
+    }
 }
 
 pub fn apply_time_offset(
@@ -256,6 +328,21 @@ pub fn transcribe_with_segments_cancellable<F>(
 where
     F: Fn(i32) + Send + 'static,
 {
+    transcribe_with_prompt(ctx, audio, language, None, progress_cb, cancel)
+}
+
+/// [`transcribe_with_segments_cancellable`] with an initial prompt (the glossary).
+pub fn transcribe_with_prompt<F>(
+    ctx: &WhisperContext,
+    audio: &[f32],
+    language: TranscriptionLanguage,
+    initial_prompt: Option<&str>,
+    progress_cb: F,
+    cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<(String, Vec<TranscriptSegment>)>
+where
+    F: Fn(i32) + Send + 'static,
+{
     let cb = Arc::new(progress_cb);
     cb(0);
 
@@ -272,6 +359,9 @@ where
         .unwrap_or(1);
     params.set_n_threads(whisper_thread_count(available));
     params.set_no_context(true);
+    if let Some(prompt) = initial_prompt.filter(|p| !p.trim().is_empty()) {
+        params.set_initial_prompt(prompt);
+    }
     params.set_audio_ctx(0);
 
     params.set_print_special(false);
@@ -357,6 +447,24 @@ mod tests {
     fn language_codes_are_correct() {
         assert_eq!(TranscriptionLanguage::Spanish.code(), "es");
         assert_eq!(TranscriptionLanguage::English.code(), "en");
+    }
+
+    #[test]
+    fn every_offered_language_maps_to_whisper() {
+        for (code, _) in crate::settings_store::LANGUAGES {
+            let lang = TranscriptionLanguage::from_code(code).expect("known");
+            assert_eq!(lang.code(), code);
+        }
+    }
+
+    #[test]
+    fn glossary_becomes_a_short_initial_prompt() {
+        assert_eq!(glossary_prompt("  "), None);
+        assert_eq!(
+            glossary_prompt("Laura, Postgres\nScrivano;  API "),
+            Some("Laura, Postgres, Scrivano, API.".to_string())
+        );
+        assert_eq!(glossary_prompt("a\0b"), Some("ab.".to_string()));
     }
 
     #[test]
@@ -547,5 +655,61 @@ mod tests {
             .expect("model must load in ignored test");
         let result = transcribe(&ctx, &[], |_| {});
         let _ = result;
+    }
+
+    fn seg(start: f64, end: f64) -> TranscriptSegment {
+        TranscriptSegment {
+            start_sec: start,
+            end_sec: end,
+            text: "hola".into(),
+        }
+    }
+
+    /// `secs` of silence, then `voice` seconds of a 220 Hz tone at amplitude 0.3.
+    fn silence_then_voice(secs: f64, voice: f64) -> Vec<f32> {
+        let mut samples = vec![0.0f32; (secs * 16_000.0) as usize];
+        samples.extend(
+            (0..(voice * 16_000.0) as usize)
+                .map(|i| 0.3 * (2.0 * std::f32::consts::PI * 220.0 * i as f32 / 16_000.0).sin()),
+        );
+        samples
+    }
+
+    #[test]
+    fn segment_starts_move_past_leading_silence() {
+        // Regression: the mic track spoke first at 6.15 s but Whisper said 00:00.
+        let samples = silence_then_voice(6.15, 3.85);
+        let mut segments = vec![seg(0.0, 10.0)];
+        snap_starts_to_speech(&mut segments, &samples, 16_000);
+        assert!(
+            (segments[0].start_sec - 6.0).abs() < 0.05,
+            "{}",
+            segments[0].start_sec
+        );
+        assert_eq!(segments[0].end_sec, 10.0);
+    }
+
+    #[test]
+    fn segments_that_start_with_speech_or_are_silent_do_not_move() {
+        let samples = silence_then_voice(0.1, 5.0);
+        let mut speaking = vec![seg(0.0, 5.0)];
+        snap_starts_to_speech(&mut speaking, &samples, 16_000);
+        assert_eq!(speaking[0].start_sec, 0.0);
+
+        let silence = vec![0.0f32; 16_000 * 4];
+        let mut quiet = vec![seg(1.0, 3.0)];
+        snap_starts_to_speech(&mut quiet, &silence, 16_000);
+        assert_eq!(quiet[0].start_sec, 1.0);
+    }
+
+    #[test]
+    fn segments_beyond_the_audio_are_left_alone() {
+        let samples = silence_then_voice(1.0, 1.0);
+        let mut segments = vec![seg(5.0, 9.0), seg(1.5, 1.5)];
+        snap_starts_to_speech(&mut segments, &samples, 16_000);
+        assert_eq!(segments[0].start_sec, 5.0);
+        assert_eq!(segments[1].start_sec, 1.5);
+        snap_starts_to_speech(&mut segments, &[], 16_000);
+        snap_starts_to_speech(&mut segments, &samples, 0);
     }
 }

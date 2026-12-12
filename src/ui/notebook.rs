@@ -25,6 +25,7 @@ use crate::notebook::model::{
     ArtifactKind, Complete, DecisionState, Decisions, EvidencePoint, Executive, Jira, TaskStatus,
 };
 use crate::notebook::search::{self, Scope};
+use crate::notebook::validate::{evidence_anchor, AnchorSegment};
 use crate::notebook::voices::{self, VoiceNames};
 use crate::notebook::worker::{self, stage_of, PendingConsent, Requested, WorkerConfig};
 use crate::transcript_view::format_offset;
@@ -53,8 +54,8 @@ pub(super) struct NotebookData {
     actions: Vec<ActionRow>,
     /// Newest job of each (stage, kind).
     jobs: HashMap<(Stage, Option<String>), JobRow>,
-    /// Start time of every segment (evidence links use SQLite times).
-    times: HashMap<i64, f64>,
+    /// Start time and text of every segment (evidence links use SQLite times).
+    segments: Vec<AnchorSegment>,
     has_text: bool,
 }
 
@@ -63,9 +64,9 @@ impl NotebookData {
         self.jobs.get(&(stage, kind.map(str::to_string)))
     }
 
-    fn time_of(&self, ids: &[i64]) -> Option<(i64, f64)> {
-        ids.iter()
-            .find_map(|id| self.times.get(id).map(|t| (*id, *t)))
+    /// Segment and time a claim links to (the one holding its quote).
+    fn time_of(&self, ids: &[i64], quote: &str) -> Option<(i64, f64)> {
+        evidence_anchor(ids, quote, &self.segments)
     }
 }
 
@@ -141,7 +142,14 @@ fn load_data(db: &Database, recording_id: i64) -> rusqlite::Result<NotebookData>
         versions,
         actions: artifacts::actions_for_recording(conn, recording_id)?,
         jobs: job_map,
-        times: segments.iter().map(|s| (s.id, s.start_sec)).collect(),
+        segments: segments
+            .iter()
+            .map(|s| AnchorSegment {
+                id: s.id,
+                start_sec: s.start_sec,
+                text: s.display_text().to_string(),
+            })
+            .collect(),
         has_text: segments.iter().any(|s| !s.display_text().trim().is_empty()),
     })
 }
@@ -182,17 +190,24 @@ fn evidence_row(
     acts: &mut Vec<NbAction>,
 ) {
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-        if let Some((segment, secs)) = data.time_of(ids) {
+        let anchor = data.time_of(ids, quote);
+        if let Some((segment, secs)) = anchor {
             if time_link(ui, secs, &evidence_tooltip(quote)).clicked() {
                 acts.push(NbAction::Jump(data.recording_id, segment, Some(secs)));
             }
         }
-        ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
+        ui.with_layout(Layout::top_down(Align::Min), |ui| {
             let style = IconTextStyle::body(ui.visuals().text_color())
                 .icon_color(palette(ui).text_secondary);
-            let mut job = components::icon_text_job(icons::DOT_OUTLINE, text, &style);
-            job.wrap.max_width = ui.available_width();
-            ui.add(egui::Label::new(job).wrap(true));
+            let job = components::icon_text_job(icons::DOT_OUTLINE, text, &style);
+            if anchor.is_some() {
+                // First line centred on the "▷ mm:ss" link beside it.
+                components::label_beside_target(ui, job);
+            } else {
+                let mut job = job;
+                job.wrap.max_width = ui.available_width();
+                ui.add(egui::Label::new(job).wrap(true));
+            }
         });
     });
 }
@@ -255,6 +270,18 @@ impl App {
             ollama_host: self.settings.ollama_host.clone(),
             ollama_port: self.settings.ollama_port,
             allow_remote: self.settings.ollama_remote_allowed,
+            prompts: self.prompts.clone(),
+            context_tokens: (self.settings.ollama_context > 0)
+                .then_some(self.settings.ollama_context as usize),
+            timeout_secs: Some(self.settings.ollama_timeout_secs),
+            auto_kinds: Some(
+                self.settings
+                    .auto_artifacts
+                    .iter()
+                    .filter_map(|k| ArtifactKind::from_key(k))
+                    .collect(),
+            ),
+            glossary: self.settings.glossary.clone(),
         }
     }
 
@@ -276,7 +303,8 @@ impl App {
         let Some(db) = &self.db else {
             return;
         };
-        match worker::request_artifact(db, recording_id, kind, &model) {
+        let version = self.prompts.version(kind);
+        match worker::request_artifact_version(db, recording_id, kind, &model, version) {
             Ok(Requested::UpToDate) => self.show_info(
                 "Ya está al día: el texto y el modelo no han cambiado desde la última versión.",
             ),
@@ -977,6 +1005,57 @@ impl App {
         }
     }
 
+    /// Recordings summarised by older versions (free text, no evidence): offer to create
+    /// the structured notes with links to each moment.
+    pub(super) fn legacy_notes_banner(
+        &mut self,
+        ui: &mut egui::Ui,
+        entry: &RecordingEntry,
+        acts: &mut Vec<NbAction>,
+    ) {
+        let has_text = self
+            .notebook_data(entry.id)
+            .map(|d| {
+                let has = d.has_text;
+                self.put_back(d);
+                has
+            })
+            .unwrap_or(false);
+        let ai = self.ai_model().is_some();
+        components::card_frame(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            components::card_title(ui, icons::SPARKLE, "Notas de una versión anterior");
+            ui.label(body_secondary(
+                ui,
+                "Este resumen se hizo con una versión anterior de Scrivano y no enlaza cada \
+                 idea con su momento del audio. Puedes generar las notas nuevas: resumen, \
+                 tareas y decisiones con enlaces.",
+            ));
+            ui.add_space(SPACE_8);
+            let tooltip = if !has_text {
+                "Hace falta el texto de la grabación"
+            } else if !ai {
+                "Activa la IA local y elige un modelo en Ajustes → IA"
+            } else {
+                "Crear resumen, tareas y decisiones con la IA local"
+            };
+            if ui
+                .add(
+                    ActionButton::new(ButtonKind::Secondary, "Generar notas")
+                        .icon(icons::SPARKLE)
+                        .enabled(has_text && ai)
+                        .tooltip(tooltip),
+                )
+                .clicked()
+            {
+                for kind in worker::AUTO_KINDS {
+                    acts.push(NbAction::Request(kind));
+                }
+            }
+        });
+        ui.add_space(SPACE_12);
+    }
+
     /// Resumen tab. Returns `false` when there is nothing structured yet and the legacy
     /// free-text summaries should be shown instead.
     pub(super) fn notebook_summary_tab(
@@ -1106,13 +1185,15 @@ impl App {
             for chapter in &complete.chapters {
                 ui.add_space(SPACE_12);
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                    if let Some((segment, secs)) = data.time_of(&[chapter.start_segment_id]) {
+                    if let Some((segment, secs)) = data.time_of(&[chapter.start_segment_id], "") {
                         if time_link(ui, secs, "Escuchar desde aquí").clicked() {
                             acts.push(NbAction::Jump(data.recording_id, segment, Some(secs)));
                         }
                     }
-                    ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
-                        ui.add(egui::Label::new(body(&chapter.title).strong()).wrap(true));
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        let style = IconTextStyle::body(ui.visuals().text_color());
+                        let job = components::icon_text_job("", &chapter.title, &style);
+                        components::label_beside_target(ui, job);
                     });
                 });
                 ui.add(egui::Label::new(body(&chapter.discussion)).wrap(true));
@@ -1142,42 +1223,55 @@ impl App {
         acts: &mut Vec<NbAction>,
     ) {
         let p = palette(ui);
-        ui.horizontal_wrapped(|ui| {
-            let style = IconTextStyle::meta(p.text_secondary);
-            components::icon_text(
-                ui,
-                icons::USER,
-                task.owner.as_deref().unwrap_or("Sin responsable"),
-                style.clone(),
-            );
-            components::icon_text_separator(ui, &style);
-            match task_due_label(task) {
-                Some(due) => {
-                    let tooltip = match (&task.due_text, task.due_date) {
-                        (Some(text), Some(_)) => format!("Se dijo «{text}». Ir al momento"),
-                        _ => "Ir al momento en que se dijo".to_string(),
-                    };
-                    let link = ui.add(
-                        ActionButton::new(ButtonKind::Ghost, &due)
-                            .icon(icons::CALENDAR_BLANK)
-                            .tooltip(&tooltip),
-                    );
-                    if link.clicked() {
-                        if let Some((segment, secs)) = data.time_of(&task.segment_ids) {
-                            acts.push(NbAction::Jump(data.recording_id, segment, Some(secs)));
+        // One band as tall as the time link, everything centred on it: the 13 pt meta
+        // labels used to sit at the top while the link sat lower.
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), MIN_TARGET),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                let style = IconTextStyle::meta(p.text_secondary);
+                components::icon_text(
+                    ui,
+                    icons::USER,
+                    task.owner.as_deref().unwrap_or("Sin responsable"),
+                    style.clone(),
+                );
+                components::icon_text_separator(ui, &style);
+                match task_due_label(task) {
+                    Some(due) => {
+                        let tooltip = match (&task.due_text, task.due_date) {
+                            (Some(text), Some(_)) => format!("Se dijo «{text}». Ir al momento"),
+                            _ => "Ir al momento en que se dijo".to_string(),
+                        };
+                        let link = ui.add(
+                            ActionButton::new(ButtonKind::Ghost, &due)
+                                .icon(icons::CALENDAR_BLANK)
+                                .tooltip(&tooltip),
+                        );
+                        if link.clicked() {
+                            if let Some((segment, secs)) =
+                                data.time_of(&task.segment_ids, &task.quote)
+                            {
+                                acts.push(NbAction::Jump(data.recording_id, segment, Some(secs)));
+                            }
                         }
                     }
+                    None => {
+                        components::icon_text(
+                            ui,
+                            icons::CALENDAR_BLANK,
+                            "Sin fecha",
+                            style.clone(),
+                        );
+                    }
                 }
-                None => {
-                    components::icon_text(ui, icons::CALENDAR_BLANK, "Sin fecha", style.clone());
+                if let Some((segment, secs)) = data.time_of(&task.segment_ids, &task.quote) {
+                    if time_link(ui, secs, &evidence_tooltip(&task.quote)).clicked() {
+                        acts.push(NbAction::Jump(data.recording_id, segment, Some(secs)));
+                    }
                 }
-            }
-            if let Some((segment, secs)) = data.time_of(&task.segment_ids) {
-                if time_link(ui, secs, &evidence_tooltip(&task.quote)).clicked() {
-                    acts.push(NbAction::Jump(data.recording_id, segment, Some(secs)));
-                }
-            }
-        });
+            },
+        );
     }
 
     /// "Próximos pasos": tasks with checkbox, owner and due date.

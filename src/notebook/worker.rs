@@ -20,13 +20,16 @@ use super::llm::{
     check_endpoint, ChatBackend, ConsentGate, LlmError, OllamaBackend, OutboundPreview,
 };
 use super::model::ArtifactKind;
+use super::prompts::{PromptStore, PromptText};
 use super::text::stable_hash;
 use super::voices::{self, VoiceNames};
 use crate::capture::assemble::read_track_16k;
 use crate::database::{Database, NewSegment, TranscriptSegment};
 use crate::processing::{merge_segments, tracks_of_recording, TrackSegment, SILENT_TRACK_PEAK};
 use crate::transcript_view::format_offset;
-use crate::transcription::{transcribe_with_segments_cancellable, TranscriptionLanguage};
+use crate::transcription::{
+    glossary_prompt, snap_starts_to_speech, transcribe_with_prompt, TranscriptionLanguage,
+};
 
 /// Artifacts created automatically once a transcript exists (the others on request).
 pub const AUTO_KINDS: [ArtifactKind; 3] = [
@@ -49,11 +52,34 @@ pub struct WorkerConfig {
     pub ollama_port: u16,
     /// The person enabled a provider outside this computer.
     pub allow_remote: bool,
+    /// Prompts edited in Ajustes → Prompts (and their template versions).
+    pub prompts: Arc<PromptStore>,
+    /// Context window chosen in Ajustes → IA (`None` = what the model says).
+    pub context_tokens: Option<usize>,
+    /// Time limit of one AI request (`None` = the default).
+    pub timeout_secs: Option<u64>,
+    /// Results created after the transcript (`None` = [`AUTO_KINDS`]; empty = manual).
+    pub auto_kinds: Option<Vec<ArtifactKind>>,
+    /// Names and terms passed to Whisper as its initial prompt.
+    pub glossary: String,
+}
+
+impl WorkerConfig {
+    fn auto_kinds(&self) -> Vec<ArtifactKind> {
+        self.auto_kinds
+            .clone()
+            .unwrap_or_else(|| AUTO_KINDS.to_vec())
+    }
 }
 
 impl PartialEq for WorkerConfig {
     fn eq(&self, other: &Self) -> bool {
         self.db_path == other.db_path
+            && self.prompts == other.prompts
+            && self.context_tokens == other.context_tokens
+            && self.timeout_secs == other.timeout_secs
+            && self.auto_kinds == other.auto_kinds
+            && self.glossary == other.glossary
             && self.whisper.as_ref().map(Arc::as_ptr) == other.whisper.as_ref().map(Arc::as_ptr)
             && self.language == other.language
             && self.correction_model == other.correction_model
@@ -73,7 +99,11 @@ pub fn ollama_factory(gate: Arc<dyn ConsentGate>) -> BackendFactory {
     Arc::new(move |config: &WorkerConfig| {
         let endpoint =
             check_endpoint(&config.ollama_host, config.ollama_port, config.allow_remote)?;
-        Ok(Arc::new(OllamaBackend::new(endpoint, gate.clone())) as Arc<dyn ChatBackend>)
+        let mut backend = OllamaBackend::new(endpoint, gate.clone());
+        if let Some(secs) = config.timeout_secs {
+            backend = backend.with_timeout(Duration::from_secs(secs));
+        }
+        Ok(Arc::new(backend) as Arc<dyn ChatBackend>)
     })
 }
 
@@ -115,6 +145,9 @@ struct Shared {
     shutdown: AtomicBool,
     /// Set when stored data changed (the UI reloads and clears it).
     changed: AtomicBool,
+    /// The thread left its loop (after a shutdown).
+    finished: AtomicBool,
+    handle: Mutex<Option<std::thread::JoinHandle<()>>>,
     notify: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -141,16 +174,30 @@ impl Worker {
             paused: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             changed: AtomicBool::new(false),
+            finished: AtomicBool::new(false),
+            handle: Mutex::new(None),
             notify,
         });
         let worker = Worker {
             shared: shared.clone(),
         };
+        let thread_shared = shared.clone();
         let spawned = std::thread::Builder::new()
             .name("notebook-worker".into())
-            .spawn(move || run_loop(&shared));
-        if let Err(e) = spawned {
-            eprintln!("[worker] no se pudo iniciar: {e}");
+            .spawn(move || {
+                run_loop(&thread_shared);
+                thread_shared.finished.store(true, Ordering::SeqCst);
+            });
+        match spawned {
+            Ok(handle) => {
+                if let Ok(mut slot) = shared.handle.lock() {
+                    *slot = Some(handle);
+                }
+            }
+            Err(e) => {
+                eprintln!("[worker] no se pudo iniciar: {e}");
+                shared.finished.store(true, Ordering::SeqCst);
+            }
         }
         worker
     }
@@ -217,6 +264,26 @@ impl Worker {
         self.shared.shutdown.store(true, Ordering::SeqCst);
         self.shared.cancel.store(true, Ordering::SeqCst);
         self.wake();
+    }
+
+    /// Closing the app: stops the running job so it goes back to the queue (it runs
+    /// again on the next start) and waits up to `timeout` for the thread. Returns
+    /// `true` when it ended in time. If it did not (a request to the AI that cannot be
+    /// interrupted), the job is still marked as running and is resumed on next start.
+    pub fn shutdown_and_wait(&self, timeout: Duration) -> bool {
+        self.shutdown();
+        let deadline = std::time::Instant::now() + timeout;
+        while !self.shared.finished.load(Ordering::SeqCst) {
+            if std::time::Instant::now() >= deadline {
+                eprintln!("[worker] el trabajo en curso seguirá al volver a abrir Scrivano");
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if let Some(handle) = self.shared.handle.lock().ok().and_then(|mut h| h.take()) {
+            let _ = handle.join();
+        }
+        true
     }
 }
 
@@ -287,6 +354,10 @@ fn run_loop(shared: &Shared) {
         let result = run_job(&db, &job, &env);
         let outcome = match result {
             Ok(()) => jobs::apply(db.conn(), job.id, JobEvent::Succeed).map(|_| ()),
+            // Stopped because the app is closing: back to the queue, not cancelled.
+            Err(StageError::Cancelled) if shared.shutdown.load(Ordering::SeqCst) => {
+                jobs::apply(db.conn(), job.id, JobEvent::Interrupt).map(|_| ())
+            }
             Err(StageError::Cancelled) => {
                 jobs::apply(db.conn(), job.id, JobEvent::Cancel).map(|_| ())
             }
@@ -434,6 +505,7 @@ fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), 
         })?;
         if !samples.is_empty() {
             legacy = whisper(&ctx, &samples, language, env, &|pct| progress(0, 1, pct))?;
+            snap_starts_to_speech(&mut legacy, &samples, 16_000);
         }
     } else {
         let steps = tracks.len();
@@ -454,9 +526,10 @@ fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), 
             if input.peak < SILENT_TRACK_PEAK || input.samples.is_empty() {
                 continue;
             }
-            let segments = whisper(&ctx, &input.samples, language, env, &|pct| {
+            let mut segments = whisper(&ctx, &input.samples, language, env, &|pct| {
                 progress(i, steps, pct)
             })?;
+            snap_starts_to_speech(&mut segments, &input.samples, 16_000);
             found.extend(segments.into_iter().map(|s| TrackSegment {
                 track: track.track,
                 start_sec: s.start_sec,
@@ -506,11 +579,13 @@ fn whisper(
     let cancel = Arc::new(AtomicBool::new(cancelled(env)));
     let result = std::thread::scope(|scope| {
         let flag = cancel.clone();
+        let prompt = glossary_prompt(&env.config.glossary);
         let handle = scope.spawn(move || {
-            transcribe_with_segments_cancellable(
+            transcribe_with_prompt(
                 ctx,
                 samples,
                 language,
+                prompt.as_deref(),
                 move |pct| {
                     let _ = tx.send(pct);
                 },
@@ -663,6 +738,7 @@ fn backend<'a>(env: &JobEnv<'a>) -> Result<&'a dyn ChatBackend, StageError> {
 }
 
 fn run_context<'a>(
+    env: &JobEnv<'a>,
     backend: &'a dyn ChatBackend,
     model: &'a str,
     progress: &'a dyn Fn(usize, usize),
@@ -673,6 +749,9 @@ fn run_context<'a>(
         model,
         cancel,
         progress,
+        prompt: None,
+        vars: &[],
+        context_tokens: env.config.context_tokens,
     }
 }
 
@@ -685,7 +764,7 @@ fn correct(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), Sta
     }
     let progress = |done: usize, total: usize| (env.progress)((done * 100 / total.max(1)) as i32);
     let cancel = || cancelled(env);
-    let ctx = run_context(backend, &model, &progress, &cancel);
+    let ctx = run_context(env, backend, &model, &progress, &cancel);
     let fixes = extract::correct_segments(&ctx, &source)?;
     db.apply_corrections(recording_id, &fixes)
         .map_err(db_error)?;
@@ -702,7 +781,7 @@ fn title(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), Stage
     }
     let progress = |_: usize, _: usize| {};
     let cancel = || cancelled(env);
-    let ctx = run_context(backend, &model, &progress, &cancel);
+    let ctx = run_context(env, backend, &model, &progress, &cancel);
     if let Some(tt) = extract::title_and_tags(&ctx, &source)? {
         let tags = tt.tags.join(", ");
         db.set_generated_title_and_tags(recording_id, Some(&tt.title), Some(&tags))
@@ -730,7 +809,19 @@ fn artifact(
     let source = load_source(db, job.recording_id)?;
     let progress = |done: usize, total: usize| (env.progress)((done * 100 / total.max(1)) as i32);
     let cancel = || cancelled(env);
-    let ctx = run_context(backend, &model, &progress, &cancel);
+    let prompt: PromptText = env.config.prompts.current(kind);
+    let title = db
+        .get_recording(job.recording_id)
+        .map_err(db_error)?
+        .and_then(|e| e.title)
+        .unwrap_or_default();
+    let language = crate::settings_store::language_label(&env.config.language).to_string();
+    let vars = [("titulo", title.as_str()), ("idioma", language.as_str())];
+    let ctx = RunContext {
+        prompt: Some(&prompt),
+        vars: &vars,
+        ..run_context(env, backend, &model, &progress, &cancel)
+    };
     let outcome = extract::extract_kind(kind, &ctx, &source)?;
     artifacts::insert(
         db.conn(),
@@ -743,6 +834,7 @@ fn artifact(
             issues: &outcome.issues,
             warnings: &outcome.warnings,
             model: &model,
+            template_version: env.config.prompts.version(kind),
             transcript_revision: revision,
             job_id: Some(job.id),
         },
@@ -784,8 +876,9 @@ fn chain_after_text(
         &hash,
     )
     .map_err(db_error)?;
-    for kind in AUTO_KINDS {
-        enqueue_artifact_with(db, recording_id, kind, model, &source).map_err(db_error)?;
+    for kind in config.auto_kinds() {
+        let version = config.prompts.version(kind);
+        enqueue_artifact_with(db, recording_id, kind, model, version, &source).map_err(db_error)?;
     }
     Ok(())
 }
@@ -803,9 +896,10 @@ fn enqueue_artifact_with(
     recording_id: i64,
     kind: ArtifactKind,
     model: &str,
+    version: i64,
     source: &[SourceSegment],
 ) -> rusqlite::Result<(i64, bool)> {
-    let hash = input_hash(source, kind.key(), model, kind.template_version());
+    let hash = input_hash(source, kind.key(), model, version);
     jobs::enqueue(
         db.conn(),
         recording_id,
@@ -824,15 +918,27 @@ pub enum Requested {
     UpToDate,
 }
 
-/// "Crear" / "Regenerar" / "Reintentar" for one kind.
+/// "Crear" / "Regenerar" / "Reintentar" for one kind with the original prompts.
 pub fn request_artifact(
     db: &Database,
     recording_id: i64,
     kind: ArtifactKind,
     model: &str,
 ) -> rusqlite::Result<Requested> {
+    request_artifact_version(db, recording_id, kind, model, kind.template_version())
+}
+
+/// [`request_artifact`] for the current template `version` of the kind (a new prompt
+/// version makes a new job even when the text did not change).
+pub fn request_artifact_version(
+    db: &Database,
+    recording_id: i64,
+    kind: ArtifactKind,
+    model: &str,
+    version: i64,
+) -> rusqlite::Result<Requested> {
     let source = load_source(db, recording_id).map_err(|_| rusqlite::Error::InvalidQuery)?;
-    let (id, created) = enqueue_artifact_with(db, recording_id, kind, model, &source)?;
+    let (id, created) = enqueue_artifact_with(db, recording_id, kind, model, version, &source)?;
     if created {
         return Ok(Requested::Queued);
     }
@@ -1148,6 +1254,81 @@ mod tests {
     }
 
     #[test]
+    fn the_chosen_automatic_results_are_queued_and_none_when_manual() {
+        let (dir, db, rid) = setup();
+        let mut cfg = config(dir.path().join("r.db"));
+        cfg.auto_kinds = Some(vec![ArtifactKind::Complete]);
+        chain_after_text(&db, rid, &cfg, false).expect("chain");
+        let kinds = |db: &Database| -> Vec<Option<String>> {
+            jobs::jobs_for_recording(db.conn(), rid)
+                .expect("jobs")
+                .into_iter()
+                .map(|j| j.kind)
+                .collect()
+        };
+        assert_eq!(
+            kinds(&db),
+            vec![Some("title".into()), Some("complete".into())]
+        );
+        assert_eq!(kinds_of(&db, rid), kinds(&db));
+
+        let (dir2, db2, rid2) = setup();
+        let mut manual = config(dir2.path().join("r.db"));
+        manual.auto_kinds = Some(vec![]);
+        chain_after_text(&db2, rid2, &manual, false).expect("chain");
+        assert_eq!(kinds_of(&db2, rid2), vec![Some("title".to_string())]);
+    }
+
+    fn kinds_of(db: &Database, rid: i64) -> Vec<Option<String>> {
+        jobs::jobs_for_recording(db.conn(), rid)
+            .expect("jobs")
+            .into_iter()
+            .map(|j| j.kind)
+            .collect()
+    }
+
+    #[test]
+    fn edited_prompts_are_sent_and_their_version_is_stored() {
+        let (dir, db, rid) = setup();
+        let mut cfg = config(dir.path().join("r.db"));
+        let mut store = PromptStore::default();
+        store
+            .commit(
+                ArtifactKind::Tasks,
+                PromptText {
+                    system: "Solo tareas con responsable. Idioma: {idioma}.".into(),
+                    user: "Datos:\n{fragmentos}".into(),
+                },
+                "d",
+            )
+            .expect("valid");
+        cfg.prompts = Arc::new(store);
+        cfg.language = "es".into();
+        let backend = ScriptedBackend::ok(&[r#"{"tasks":[]}"#]);
+        let cancel = AtomicBool::new(false);
+        assert_eq!(
+            request_artifact_version(&db, rid, ArtifactKind::Tasks, "qwen3.5:2b", 2).expect("req"),
+            Requested::Queued
+        );
+        let job = jobs::claim_next(db.conn()).expect("claim").expect("job");
+        run_job(&db, &job, &env(&cfg, &backend, &cancel)).expect("runs");
+        let sent = backend.requests();
+        assert!(sent[0]
+            .system
+            .starts_with("Solo tareas con responsable. Idioma: Español."));
+        assert!(sent[0].user.starts_with("Datos:\n{\"fragmentos\""));
+        let stored = artifacts::latest(db.conn(), rid, ArtifactKind::Tasks)
+            .expect("q")
+            .expect("row");
+        assert_eq!(stored.template_version, 2);
+        // The same text with the original prompt is a different job.
+        assert_eq!(
+            request_artifact(&db, rid, ArtifactKind::Tasks, "qwen3.5:2b").expect("req"),
+            Requested::Queued
+        );
+    }
+
+    #[test]
     fn a_title_typed_by_the_user_is_never_replaced() {
         let (dir, db, rid) = setup();
         let cfg = config(dir.path().join("r.db"));
@@ -1278,6 +1459,83 @@ mod tests {
                 .expect("row")
                 .valid
         );
+    }
+
+    /// Answers after a delay with JSON that never validates (so the job retries).
+    struct SlowBackend;
+
+    impl ChatBackend for SlowBackend {
+        fn chat(&self, _request: &crate::notebook::llm::ChatRequest) -> Result<String, LlmError> {
+            std::thread::sleep(Duration::from_millis(300));
+            Ok("{}".to_string())
+        }
+    }
+
+    #[test]
+    fn closing_the_app_puts_the_running_job_back_in_the_queue() {
+        let (dir, db, rid) = setup();
+        request_artifact(&db, rid, ArtifactKind::Tasks, "qwen3.5:2b").expect("req");
+        let backend: Arc<dyn ChatBackend> = Arc::new(SlowBackend);
+        let factory: BackendFactory = Arc::new(move |_| Ok(backend.clone()));
+        let worker = Worker::start(config(dir.path().join("r.db")), factory, Box::new(|| {}));
+        let mut running = false;
+        for _ in 0..100 {
+            if worker.activity().is_some() {
+                running = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(running, "the job started");
+        assert!(
+            worker.shutdown_and_wait(Duration::from_secs(5)),
+            "joined in time"
+        );
+        let job = jobs::latest(db.conn(), rid, Stage::Extract, Some("tasks"))
+            .expect("q")
+            .expect("row");
+        assert_eq!(
+            job.status,
+            jobs::JobStatus::Queued,
+            "resumable, not cancelled"
+        );
+        assert!(artifacts::latest(db.conn(), rid, ArtifactKind::Tasks)
+            .expect("q")
+            .is_none());
+    }
+
+    #[test]
+    fn waiting_for_shutdown_gives_up_after_the_timeout() {
+        let (dir, db, rid) = setup();
+        request_artifact(&db, rid, ArtifactKind::Tasks, "qwen3.5:2b").expect("req");
+        struct Stuck;
+        impl ChatBackend for Stuck {
+            fn chat(
+                &self,
+                _request: &crate::notebook::llm::ChatRequest,
+            ) -> Result<String, LlmError> {
+                std::thread::sleep(Duration::from_millis(800));
+                Err(LlmError::Unreachable)
+            }
+        }
+        let backend: Arc<dyn ChatBackend> = Arc::new(Stuck);
+        let factory: BackendFactory = Arc::new(move |_| Ok(backend.clone()));
+        let worker = Worker::start(config(dir.path().join("r.db")), factory, Box::new(|| {}));
+        for _ in 0..100 {
+            if worker.activity().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let started = std::time::Instant::now();
+        assert!(!worker.shutdown_and_wait(Duration::from_millis(100)));
+        assert!(started.elapsed() < Duration::from_millis(600));
+        // Still marked running in the database: the next start puts it back in the queue.
+        let job = jobs::latest(db.conn(), rid, Stage::Extract, Some("tasks"))
+            .expect("q")
+            .expect("row");
+        assert_eq!(job.status, jobs::JobStatus::Running);
+        assert_eq!(jobs::resume_interrupted(db.conn()).expect("resume"), 1);
     }
 
     #[test]

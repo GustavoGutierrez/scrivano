@@ -251,6 +251,48 @@ impl Database {
         &self.conn
     }
 
+    /// Consistent copy of the library at `dest` while it is in use (`VACUUM INTO`), then
+    /// checked by opening the copy (`integrity_check` and the number of recordings).
+    /// Never overwrites: fails if `dest` exists. Audio files are not included. Returns
+    /// the number of recordings in the copy.
+    ///
+    /// # Errors
+    /// `dest` exists, the copy fails, or the copy does not verify (it is then removed).
+    pub fn backup_to(&self, dest: &std::path::Path) -> anyhow::Result<usize> {
+        if dest.exists() {
+            anyhow::bail!("ya existe un archivo con ese nombre");
+        }
+        let dest_text = dest
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("ruta no válida"))?;
+        self.conn.execute("VACUUM INTO ?1", params![dest_text])?;
+        let verify = || -> anyhow::Result<usize> {
+            // Read-write: the FTS5 part of `integrity_check` needs it (it is our copy).
+            let copy =
+                Connection::open_with_flags(dest, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            let check: String = copy.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+            if check != "ok" {
+                anyhow::bail!("la copia no está íntegra: {check}");
+            }
+            let copied: i64 =
+                copy.query_row("SELECT COUNT(*) FROM recordings", [], |r| r.get(0))?;
+            let original: i64 =
+                self.conn
+                    .query_row("SELECT COUNT(*) FROM recordings", [], |r| r.get(0))?;
+            if copied != original {
+                anyhow::bail!("la copia no tiene todas las grabaciones");
+            }
+            Ok(usize::try_from(copied).unwrap_or(0))
+        };
+        match verify() {
+            Ok(n) => Ok(n),
+            Err(e) => {
+                let _ = std::fs::remove_file(dest);
+                Err(e)
+            }
+        }
+    }
+
     fn init(&self) -> Result<()> {
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS recording_sessions (
@@ -2034,5 +2076,33 @@ mod tests {
             Some("t1")
         );
         assert!(latest_summary(&all, "complete").is_none());
+    }
+
+    #[test]
+    fn backups_are_consistent_copies_that_never_overwrite() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Database::open(&dir.path().join("recordings.db")).expect("open");
+        new_recording(&db, "a.txt");
+        new_recording(&db, "b.txt");
+        let dest = dir.path().join("copias").join("scrivano-copia.db");
+        std::fs::create_dir_all(dest.parent().expect("parent")).expect("dir");
+        assert_eq!(db.backup_to(&dest).expect("backup"), 2);
+        // The copy opens as a library with the same recordings.
+        let restored = Database::open(&dest).expect("restore");
+        assert_eq!(restored.list_recordings().expect("list").len(), 2);
+        drop(restored);
+        let before = std::fs::read(&dest).expect("read");
+        new_recording(&db, "c.txt");
+        assert!(db.backup_to(&dest).is_err(), "never overwrites");
+        assert_eq!(std::fs::read(&dest).expect("read"), before);
+    }
+
+    #[test]
+    fn a_backup_to_a_missing_folder_fails_without_leftovers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Database::open(&dir.path().join("recordings.db")).expect("open");
+        let dest = dir.path().join("no-existe").join("copia.db");
+        assert!(db.backup_to(&dest).is_err());
+        assert!(!dest.exists());
     }
 }

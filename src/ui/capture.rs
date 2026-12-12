@@ -25,6 +25,7 @@ use crate::database::Database;
 use crate::library_index::local_now_string;
 use crate::processing::{self, Job, SaveDetails, Stage};
 use crate::recording_control::{ControlHub, Origin, Outcome, RecorderControl};
+use crate::settings_store::TranscribeWhen;
 
 /// Declared origins offered in "Nueva grabación" (stored as `source_app`, never inferred).
 pub(super) const SOURCE_APPS: [&str; 5] = ["Google Meet", "Zoom", "Teams", "Presencial", "Otro"];
@@ -864,6 +865,8 @@ impl App {
         let db_path = db_path();
         let worker = self.worker.clone();
         let ctx = ctx.clone();
+        // "Cuándo transcribir" (Ajustes → Transcripción): manual leaves only the audio.
+        let transcribe = self.settings.transcribe_when == TranscribeWhen::OnFinish;
         std::thread::spawn(move || {
             let saved = match input {
                 JobInput::Finish {
@@ -893,9 +896,14 @@ impl App {
                     }
                     // The text is a resumable job of the notebook worker: if the app
                     // quits now ("Finalizar y salir"), it continues on the next start.
-                    let queued = crate::database::Database::open(&db_path).and_then(|db| {
-                        crate::notebook::worker::request_transcription(&db, saved.recording_id)
-                    });
+                    let queued = if transcribe {
+                        crate::database::Database::open(&db_path).and_then(|db| {
+                            crate::notebook::worker::request_transcription(&db, saved.recording_id)
+                                .map(|_| ())
+                        })
+                    } else {
+                        Ok(())
+                    };
                     if let Err(e) = queued {
                         eprintln!("[capture] no se pudo encolar la transcripción: {e}");
                     }

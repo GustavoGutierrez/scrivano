@@ -13,16 +13,20 @@ use super::components::{self, NoticeKind, NoticeResponse};
 use super::theme::*;
 use super::{App, ShellView};
 use crate::appearance::{detect_desktop_theme, resolve_theme, ResolvedTheme, ThemeMode};
-use crate::shortcuts::{resolve_shortcut, FocusState, Shortcut};
+use crate::shortcuts::{FocusState, Shortcut};
 
 /// Seconds an information notice stays before hiding itself (errors stay).
 const INFO_NOTICE_SECS: f64 = 10.0;
+
+/// Longest wait for the background worker when the app closes.
+const WORKER_EXIT_WAIT: Duration = Duration::from_secs(3);
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // Coming back from Configuración (or any other window): check again.
         let focus_regained = ctx.input(|i| i.focused) && !self.window_focused;
         self.sync_theme(ctx, frame);
+        self.sync_scale(ctx);
         if focus_regained {
             self.recheck_health_soon(ctx);
         }
@@ -30,6 +34,7 @@ impl eframe::App for App {
         self.refresh_background_state(ctx);
         self.poll_capture(ctx);
         self.poll_audio_test(ctx);
+        self.auto_purge_trash();
         // Show requests (tray, second launch) and closing while recording.
         self.apply_window_policy(ctx);
 
@@ -53,9 +58,18 @@ impl eframe::App for App {
         }
         self.show_central(ctx, narrow);
         self.show_purge_dialog(ctx);
+        self.show_settings_leave_dialog(ctx);
         self.show_close_dialog(ctx);
         self.consent_dialog(ctx);
         self.end_frame_previews();
+    }
+
+    /// Closing the app: the background worker puts its running job back in the queue
+    /// and stops (waiting a few seconds at most); the job resumes on the next start.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(worker) = self.worker.take() {
+            worker.shutdown_and_wait(WORKER_EXIT_WAIT);
+        }
     }
 }
 
@@ -77,7 +91,8 @@ impl App {
     /// changed. The desktop preference is re-read whenever the window regains focus.
     fn sync_theme(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let focused = ctx.input(|i| i.focused);
-        if focused && !self.window_focused && self.settings.theme_mode == ThemeMode::System {
+        let mode = self.theme_mode_shown();
+        if focused && !self.window_focused && mode == ThemeMode::System {
             self.desktop_theme = detect_desktop_theme();
         }
         self.window_focused = focused;
@@ -87,11 +102,21 @@ impl App {
             eframe::Theme::Dark => ResolvedTheme::Dark,
             eframe::Theme::Light => ResolvedTheme::Light,
         });
-        let resolved = resolve_theme(self.settings.theme_mode, self.desktop_theme.or(from_eframe));
+        let resolved = resolve_theme(mode, self.desktop_theme.or(from_eframe));
         let key = (resolved, eframe_theme);
         if self.applied_theme != Some(key) {
             components::apply_theme(ctx, resolved);
             self.applied_theme = Some(key);
+        }
+    }
+
+    /// Interface scale (Ajustes → Sistema), applied only when the chosen value changes
+    /// so the Ctrl + / Ctrl − zoom of egui keeps working in between.
+    fn sync_scale(&mut self, ctx: &egui::Context) {
+        let scale = self.ui_scale_shown();
+        if self.sx.applied_scale != Some(scale) {
+            ctx.set_zoom_factor(scale);
+            self.sx.applied_scale = Some(scale);
         }
     }
 
@@ -152,7 +177,8 @@ impl App {
     /// Ctrl+K, Space, ← and →. Never while a text field has focus (typing must not
     /// trigger anything) and Space is left to a focused button.
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.pending_purge.is_some() {
+        // Dialogs and "Cambiar atajo" (which reads the next keys itself) come first.
+        if self.pending_purge.is_some() || self.sx.rebinding.is_some() || self.sx.leave.is_some() {
             return;
         }
         let focus = FocusState {
@@ -177,18 +203,41 @@ impl App {
                 .collect()
         });
         for (key, modifiers) in presses {
-            let Some(shortcut) = resolve_shortcut(key, modifiers, focus) else {
+            let Some(shortcut) = self.keymap.resolve(key, modifiers, focus) else {
                 continue;
             };
             ctx.input_mut(|i| i.consume_key(modifiers, key));
-            match shortcut {
-                Shortcut::FocusSearch => {
-                    self.shell_view = ShellView::Library;
-                    self.library_open_narrow = true;
-                    self.focus_search_pending = true;
-                }
-                other => self.apply_player_shortcut(other),
+            self.apply_shortcut(shortcut, ctx);
+        }
+    }
+
+    /// Runs a keyboard shortcut (same paths as the buttons and the tray menu).
+    fn apply_shortcut(&mut self, shortcut: Shortcut, ctx: &egui::Context) {
+        let recording = self.capture_started();
+        match shortcut {
+            Shortcut::FocusSearch if self.shell_view == ShellView::Settings => {
+                self.request_leave_settings(super::settings::Leave::Search);
             }
+            Shortcut::FocusSearch => {
+                self.shell_view = ShellView::Library;
+                self.library_open_narrow = true;
+                self.focus_search_pending = true;
+            }
+            Shortcut::StartRecording if !recording => {
+                if self.shell_view == ShellView::Settings {
+                    // The draft stays: going back to Ajustes shows it unchanged.
+                    self.shell_view = ShellView::Library;
+                }
+                self.open_recorder();
+                self.begin_capture();
+            }
+            Shortcut::PauseResume if recording => self.toggle_pause(),
+            Shortcut::AddMarker if recording && !self.capture_paused() => self.mark_moment(),
+            Shortcut::FinishRecording if recording => self.finish_capture(ctx),
+            Shortcut::TogglePlayback | Shortcut::SeekBack | Shortcut::SeekForward => {
+                self.apply_player_shortcut(shortcut);
+            }
+            _ => {}
         }
     }
 

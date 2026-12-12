@@ -16,6 +16,7 @@ use crate::library_index::{
     row_time_label, visible_rows, ClickModifiers, DateGroup, LibraryRow, Selection,
 };
 use crate::recording_filter::{category_options, matches_filter, same_category, RecordingFilter};
+use crate::shortcuts::Shortcut;
 
 /// Maximum characters accepted by the rename field.
 pub(super) const RECORDING_TITLE_MAX_CHARS: usize = 120;
@@ -210,6 +211,7 @@ impl App {
 
     fn search_field(&mut self, ui: &mut egui::Ui) {
         let id = egui::Id::new(SEARCH_FIELD_ID);
+        let search_keys = self.keymap.label(Shortcut::FocusSearch);
         let field = components::search_field(
             ui,
             id,
@@ -217,7 +219,7 @@ impl App {
             "Buscar grabaciones…",
             |ui, query| {
                 if query.is_empty() {
-                    ui.label(meta(ui, "Ctrl+K"));
+                    ui.label(meta(ui, &search_keys));
                 } else if components::ghost_icon_button(ui, icons::X, "Borrar búsqueda").clicked()
                 {
                     query.clear();
@@ -531,7 +533,8 @@ impl App {
             )
             .clicked()
         {
-            self.shell_view = ShellView::Library;
+            // Asks "Guardar / Descartar / Seguir editando" when something is unsaved.
+            self.request_leave_settings(super::settings::Leave::Library);
         }
         ui.add_space(SPACE_24);
         ui.label(meta(ui, "AJUSTES").strong());
@@ -549,6 +552,7 @@ impl App {
             (SettingsSection::System, "Sistema", icons::GEAR),
         ] {
             let selected = self.settings_section == section;
+            // Every section edits the same draft: switching keeps unsaved changes.
             if components::nav_item(ui, glyph, label, selected).clicked() {
                 self.settings_section = section;
                 self.library_open_narrow = false;

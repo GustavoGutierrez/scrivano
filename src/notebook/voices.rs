@@ -165,6 +165,7 @@ mod tests {
                 issues: &[],
                 warnings: &[],
                 model: "m",
+                template_version: 1,
                 transcript_revision: 0,
                 job_id: None,
             },

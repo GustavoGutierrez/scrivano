@@ -549,6 +549,25 @@ pub struct AppSettings {
     pub live_view: crate::capture::analysis::LiveView,
     /// "Reducir movimiento" (Ajustes → Sistema): numbers instead of animated bars.
     pub reduce_motion: bool,
+    /// Interface scale (1.0 = 100 %), Ajustes → Sistema.
+    pub ui_scale: f32,
+    /// When a finished recording is converted to text.
+    pub transcribe_when: crate::settings_store::TranscribeWhen,
+    /// Names and terms passed to Whisper as its initial prompt ("Glosario").
+    pub glossary: String,
+    /// Context window for the local AI in tokens (0 = what the model says).
+    pub ollama_context: u32,
+    /// Time limit of one local AI request, in seconds.
+    pub ollama_timeout_secs: u64,
+    /// AI results created automatically once the transcript exists (empty = manual).
+    pub auto_artifacts: Vec<String>,
+    /// Days a recording stays in the trash before it is deleted (0 = never).
+    pub trash_retention_days: u32,
+    /// Keyboard shortcuts changed by the person (`action id` → `"Ctrl+Shift+R"`).
+    pub shortcuts: std::collections::BTreeMap<String, String>,
+    /// Keys written by newer versions: kept untouched when saving.
+    #[serde(flatten)]
+    pub extra: toml::Table,
 }
 
 impl Default for AppSettings {
@@ -597,22 +616,24 @@ impl Default for AppSettings {
             tray_icon_mode: crate::tray_model::TrayIconMode::default(),
             live_view: crate::capture::analysis::LiveView::default(),
             reduce_motion: false,
+            ui_scale: 1.0,
+            transcribe_when: crate::settings_store::TranscribeWhen::default(),
+            glossary: String::new(),
+            ollama_context: 0,
+            ollama_timeout_secs: 600,
+            auto_artifacts: ["executive", "tasks", "decisions"]
+                .map(String::from)
+                .to_vec(),
+            trash_retention_days: 0,
+            shortcuts: std::collections::BTreeMap::new(),
+            extra: toml::Table::new(),
         }
     }
 }
 
 impl AppSettings {
     pub fn load() -> Self {
-        let config_path = Self::config_path();
-        let mut settings = if config_path.exists() {
-            if let Ok(content) = std::fs::read_to_string(&config_path) {
-                toml::from_str::<Self>(&content).unwrap_or_default()
-            } else {
-                Self::default()
-            }
-        } else {
-            Self::default()
-        };
+        let mut settings = Self::load_from(&Self::config_path());
 
         // If the saved model path no longer exists (e.g. after reinstall or
         // moving the binary), find a valid model from the current search paths.
@@ -630,14 +651,40 @@ impl AppSettings {
         settings
     }
 
+    /// Reads `path` (defaults when missing or unreadable). Invalid values are replaced
+    /// by their defaults so they are never used nor saved again.
+    pub fn load_from(path: &std::path::Path) -> Self {
+        let settings = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|content| toml::from_str::<Self>(&content).ok())
+            .unwrap_or_default();
+        crate::settings_store::sanitize(settings)
+    }
+
+    /// Validates and writes `settings.toml` atomically.
+    ///
+    /// # Errors
+    /// Invalid values (nothing is written) or an I/O error (the old file stays).
     pub fn save(&self) -> anyhow::Result<()> {
-        let config_path = Self::config_path();
-        if let Some(parent) = config_path.parent() {
-            std::fs::create_dir_all(parent)?;
+        self.save_to(&Self::config_path())
+    }
+
+    /// [`AppSettings::save`] to another file (tests, sandboxes).
+    pub fn save_to(&self, path: &std::path::Path) -> anyhow::Result<()> {
+        if let Some(issue) = crate::settings_store::validate(self).into_iter().next() {
+            anyhow::bail!("{}", issue.message);
         }
         let content = toml::to_string_pretty(self)?;
-        std::fs::write(config_path, content)?;
+        crate::settings_store::atomic_write(path, content.as_bytes())?;
         Ok(())
+    }
+
+    /// Folder of `settings.toml` (the database and prompts live there too).
+    pub fn config_dir() -> std::path::PathBuf {
+        Self::config_path()
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default()
     }
 
     fn config_path() -> std::path::PathBuf {
@@ -913,5 +960,90 @@ mod tests {
         let back: AppSettings = toml::from_str(&text).expect("deserialize");
         assert_eq!(back.live_view, crate::capture::analysis::LiveView::Spectrum);
         assert!(back.reduce_motion);
+    }
+
+    #[test]
+    fn unknown_keys_from_newer_versions_survive_a_save() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.toml");
+        std::fs::write(
+            &path,
+            "recordings_folder = \"/tmp/rec\"\nfuture_flag = 7\n\n[future_table]\nk = \"v\"\n",
+        )
+        .expect("seed");
+        let mut settings = AppSettings::load_from(&path);
+        settings.reduce_motion = true;
+        settings.save_to(&path).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("future_flag = 7"), "{text}");
+        assert!(text.contains("[future_table]"), "{text}");
+        let back = AppSettings::load_from(&path);
+        assert!(back.reduce_motion);
+        assert_eq!(
+            back.extra.get("future_flag"),
+            Some(&toml::Value::Integer(7))
+        );
+    }
+
+    #[test]
+    fn invalid_settings_are_never_written() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.toml");
+        let good = AppSettings {
+            recordings_folder: "/tmp/rec".into(),
+            ..AppSettings::default()
+        };
+        good.save_to(&path).expect("valid save");
+        let before = std::fs::read_to_string(&path).expect("read");
+        let bad = AppSettings {
+            ui_scale: 9.0,
+            ..good.clone()
+        };
+        assert!(bad.save_to(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), before);
+    }
+
+    #[test]
+    fn invalid_values_in_the_file_load_as_defaults() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.toml");
+        std::fs::write(
+            &path,
+            "recordings_folder = \"/tmp/rec\"\nui_scale = 12.0\nollama_timeout_secs = 1\n\
+             glossary = \"Laura\"\n",
+        )
+        .expect("seed");
+        let s = AppSettings::load_from(&path);
+        assert_eq!(s.ui_scale, 1.0);
+        assert_eq!(s.ollama_timeout_secs, 600);
+        assert_eq!(s.glossary, "Laura");
+    }
+
+    #[test]
+    fn new_settings_round_trip_with_their_defaults() {
+        let old: AppSettings =
+            toml::from_str("recordings_folder = \"/tmp/rec\"\n").expect("old settings");
+        assert_eq!(old.ui_scale, 1.0);
+        assert_eq!(
+            old.transcribe_when,
+            crate::settings_store::TranscribeWhen::OnFinish
+        );
+        assert_eq!(old.auto_artifacts, vec!["executive", "tasks", "decisions"]);
+        assert_eq!(old.trash_retention_days, 0, "auto-purge is off by default");
+        let mut s = old.clone();
+        s.transcribe_when = crate::settings_store::TranscribeWhen::Manual;
+        s.shortcuts.insert("add_marker".into(), "Ctrl+Alt+M".into());
+        s.auto_artifacts = vec![];
+        let text = toml::to_string_pretty(&s).expect("serialize");
+        let back: AppSettings = toml::from_str(&text).expect("deserialize");
+        assert_eq!(
+            back.transcribe_when,
+            crate::settings_store::TranscribeWhen::Manual
+        );
+        assert_eq!(
+            back.shortcuts.get("add_marker").map(String::as_str),
+            Some("Ctrl+Alt+M")
+        );
+        assert!(back.auto_artifacts.is_empty());
     }
 }
