@@ -389,6 +389,6 @@ This project includes specialized skills for common workflows:
 | `security-release-gate` | "push main", "release", "publish", "snap upload", "tag release" | Mandatory security gate for publication workflows; blocks on critical findings |
 | `prp-writer` | " PRP", "product requirements", "create PRP" | Generate Product Requirements Prompts for new features |
 | `rust-engineer` | Rust development, ownership/borrowing, async/tokio | Idiomatic Rust patterns, memory safety, async applications |
-| `ui-redesign-scrivano` | "rediseñar UI", "implementar diseño", "componentes visuales", "tema nebula", "crear componente", "nueva funcionalidad UI", "modificar interfaz" | Implements and enforces the Nebula Dark design system for ALL UI work — new features, modifications, and visual fixes |
+| `ui-redesign-scrivano` | "rediseñar UI", "implementar diseño", "componentes visuales", "tema claro", "tema oscuro", "crear componente", "nueva funcionalidad UI", "modificar interfaz" | Implements and enforces the light/dark meeting-notebook design system for ALL UI work — new features, modifications, and visual fixes |
 
 **Loading skills**: Use the `skill` tool with the skill name when a matching task is identified.
