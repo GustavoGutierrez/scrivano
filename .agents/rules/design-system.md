@@ -186,6 +186,8 @@ The audio spectrum is a core identity element. Changes must preserve:
 | Main action button size | 320×56px |
 | Transcript max height (collapsed) | 150px |
 | Spectrum height | 90px |
+| Recording rename field width (`RECORDING_TITLE_FIELD_WIDTH`) | 260px |
+| Category selector / input width (`CATEGORY_FIELD_WIDTH`) | 180px |
 
 ---
 

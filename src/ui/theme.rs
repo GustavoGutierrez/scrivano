@@ -52,6 +52,10 @@ pub const TRANSCRIPT_MAX_HEIGHT: f32 = 150.0;
 pub const SPECTRUM_HEIGHT: f32 = 90.0;
 pub const SPECTRUM_CANVAS_HEIGHT: f32 = 80.0;
 pub const ICON_BUTTON_SIZE: f32 = 24.0;
+/// Width of the inline rename field in the recordings list.
+pub const RECORDING_TITLE_FIELD_WIDTH: f32 = 260.0;
+/// Width of the category selector popup and its custom-category input.
+pub const CATEGORY_FIELD_WIDTH: f32 = 180.0;
 
 pub fn border_stroke() -> Stroke {
     Stroke::new(1.0, BG_ECLIPSE)

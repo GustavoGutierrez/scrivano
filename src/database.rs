@@ -19,6 +19,8 @@ pub struct RecordingEntry {
     pub language: Option<String>,
     pub has_transcript: bool,
     pub has_summaries: bool,
+    pub is_favorite: bool,
+    pub category: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -188,7 +190,9 @@ impl Database {
                 channels      INTEGER,
                 language      TEXT,
                 has_transcript INTEGER NOT NULL DEFAULT 0,
-                has_summaries  INTEGER NOT NULL DEFAULT 0
+                has_summaries  INTEGER NOT NULL DEFAULT 0,
+                is_favorite    INTEGER NOT NULL DEFAULT 0,
+                category       TEXT
             );",
         )?;
 
@@ -222,6 +226,13 @@ impl Database {
             "ALTER TABLE recordings ADD COLUMN has_summaries INTEGER DEFAULT 0",
             [],
         );
+        let _ = self.conn.execute(
+            "ALTER TABLE recordings ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = self
+            .conn
+            .execute("ALTER TABLE recordings ADD COLUMN category TEXT", []);
 
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS transcript_segments (
@@ -361,10 +372,53 @@ impl Database {
         Ok(())
     }
 
+    /// Renames a recording. The title is trimmed; a blank title is stored as NULL so the
+    /// UI falls back to the filename. `tags` are left untouched.
+    pub fn update_recording_title(&self, recording_id: i64, title: Option<&str>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE recordings SET title = ?1 WHERE id = ?2",
+            params![normalize_optional_text(title), recording_id],
+        )?;
+        Ok(())
+    }
+
+    /// Marks or unmarks a recording as favorite.
+    pub fn set_recording_favorite(&self, recording_id: i64, favorite: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE recordings SET is_favorite = ?1 WHERE id = ?2",
+            params![favorite as i64, recording_id],
+        )?;
+        Ok(())
+    }
+
+    /// Assigns a category to a recording. The value is trimmed; a blank or `None`
+    /// category clears it (stored as NULL).
+    pub fn set_recording_category(&self, recording_id: i64, category: Option<&str>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE recordings SET category = ?1 WHERE id = ?2",
+            params![normalize_optional_text(category), recording_id],
+        )?;
+        Ok(())
+    }
+
+    /// Returns the distinct non-null categories in use, sorted case-insensitively.
+    pub fn list_categories(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT category FROM recordings
+             WHERE category IS NOT NULL AND TRIM(category) <> ''",
+        )?;
+        let mut categories = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>>>()?;
+        categories.sort_by_key(|c| c.to_lowercase());
+        Ok(categories)
+    }
+
     pub fn list_recordings(&self) -> Result<Vec<RecordingEntry>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, filename, filepath, created_at, duration_secs, ollama_used, ollama_model, title, tags,
-                    meeting_id, source_app, sample_rate, channels, language, has_transcript, has_summaries
+                    meeting_id, source_app, sample_rate, channels, language, has_transcript, has_summaries,
+                    is_favorite, category
              FROM recordings ORDER BY id DESC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -385,6 +439,8 @@ impl Database {
                 language: row.get(13)?,
                 has_transcript: row.get::<_, i64>(14)? != 0,
                 has_summaries: row.get::<_, i64>(15)? != 0,
+                is_favorite: row.get::<_, i64>(16)? != 0,
+                category: row.get(17)?,
             })
         })?;
         let mut entries = Vec::new();
@@ -688,6 +744,11 @@ impl Database {
     }
 }
 
+/// Trims the value and maps blank strings to `None`.
+fn normalize_optional_text(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|v| !v.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -746,5 +807,159 @@ mod tests {
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].session_id, "sess-a");
         assert_eq!(sessions[0].status, "active");
+    }
+
+    fn open_temp_db() -> (tempfile::TempDir, Database) {
+        let dir = tempfile::tempdir().expect("tempdir must be created");
+        let db_path = dir.path().join("recordings.db");
+        let db = Database::open(&db_path).expect("db open must work");
+        (dir, db)
+    }
+
+    fn insert_sample(db: &Database, filename: &str) -> i64 {
+        db.insert_recording(NewRecording {
+            filename,
+            filepath: "/tmp/sample.wav",
+            created_at: "2026-01-01 10:00:00",
+            duration_secs: 12.0,
+            ollama_used: false,
+            ollama_model: None,
+            title: Some("Original"),
+            tags: Some("uno, dos"),
+        })
+        .expect("insert recording must work")
+    }
+
+    fn find_entry(db: &Database, id: i64) -> RecordingEntry {
+        db.list_recordings()
+            .expect("list recordings must work")
+            .into_iter()
+            .find(|e| e.id == id)
+            .expect("recording must exist")
+    }
+
+    fn recordings_columns(db_path: &PathBuf) -> Vec<String> {
+        let conn = Connection::open(db_path).expect("raw open must work");
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(recordings)")
+            .expect("pragma must prepare");
+        let cols = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .expect("pragma must run")
+            .collect::<Result<Vec<_>>>()
+            .expect("pragma rows must map");
+        cols
+    }
+
+    #[test]
+    fn migration_adds_favorite_and_category_to_legacy_schema() {
+        let dir = tempfile::tempdir().expect("tempdir must be created");
+        let db_path = dir.path().join("legacy.db");
+        {
+            let conn = Connection::open(&db_path).expect("raw open must work");
+            conn.execute_batch(
+                "CREATE TABLE recordings (
+                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                    filename      TEXT NOT NULL,
+                    filepath      TEXT NOT NULL,
+                    created_at    TEXT NOT NULL,
+                    duration_secs REAL NOT NULL DEFAULT 0.0,
+                    ollama_used   INTEGER NOT NULL DEFAULT 0,
+                    ollama_model  TEXT,
+                    title         TEXT,
+                    tags          TEXT
+                );
+                INSERT INTO recordings (filename, filepath, created_at)
+                VALUES ('old.wav', '/tmp/old.wav', '2025-01-01 00:00:00');",
+            )
+            .expect("legacy schema must be created");
+        }
+
+        let db = Database::open(&db_path).expect("migrating open must work");
+        let entries = db.list_recordings().expect("list must work");
+        assert_eq!(entries.len(), 1);
+        assert!(!entries[0].is_favorite);
+        assert_eq!(entries[0].category, None);
+        drop(db);
+
+        let db2 = Database::open(&db_path).expect("second open must be idempotent");
+        assert_eq!(db2.list_recordings().expect("list must work").len(), 1);
+
+        let cols = recordings_columns(&db_path);
+        assert_eq!(cols.iter().filter(|c| *c == "is_favorite").count(), 1);
+        assert_eq!(cols.iter().filter(|c| *c == "category").count(), 1);
+    }
+
+    #[test]
+    fn favorite_round_trips_through_list_recordings() {
+        let (_dir, db) = open_temp_db();
+        let id = insert_sample(&db, "fav.wav");
+        assert!(!find_entry(&db, id).is_favorite);
+
+        db.set_recording_favorite(id, true)
+            .expect("set favorite must work");
+        assert!(find_entry(&db, id).is_favorite);
+
+        db.set_recording_favorite(id, false)
+            .expect("unset favorite must work");
+        assert!(!find_entry(&db, id).is_favorite);
+    }
+
+    #[test]
+    fn category_round_trips_and_blank_clears_it() {
+        let (_dir, db) = open_temp_db();
+        let id = insert_sample(&db, "cat.wav");
+
+        db.set_recording_category(id, Some("  Reunión  "))
+            .expect("set category must work");
+        assert_eq!(find_entry(&db, id).category.as_deref(), Some("Reunión"));
+
+        db.set_recording_category(id, Some("   "))
+            .expect("blank category must work");
+        assert_eq!(find_entry(&db, id).category, None);
+
+        db.set_recording_category(id, Some("Clase"))
+            .expect("set category must work");
+        db.set_recording_category(id, None)
+            .expect("clear category must work");
+        assert_eq!(find_entry(&db, id).category, None);
+    }
+
+    #[test]
+    fn list_categories_is_distinct_and_sorted_case_insensitively() {
+        let (_dir, db) = open_temp_db();
+        let a = insert_sample(&db, "a.wav");
+        let b = insert_sample(&db, "b.wav");
+        let c = insert_sample(&db, "c.wav");
+        let d = insert_sample(&db, "d.wav");
+        let _none = insert_sample(&db, "e.wav");
+
+        db.set_recording_category(a, Some("trabajo")).unwrap();
+        db.set_recording_category(b, Some("Clase")).unwrap();
+        db.set_recording_category(c, Some("trabajo")).unwrap();
+        db.set_recording_category(d, Some("Personal")).unwrap();
+
+        let categories = db.list_categories().expect("list categories must work");
+        assert_eq!(categories, vec!["Clase", "Personal", "trabajo"]);
+    }
+
+    #[test]
+    fn update_recording_title_round_trips_and_blank_clears_it() {
+        let (_dir, db) = open_temp_db();
+        let id = insert_sample(&db, "title.wav");
+
+        db.update_recording_title(id, Some("  Reunión de diseño  "))
+            .expect("rename must work");
+        let entry = find_entry(&db, id);
+        assert_eq!(entry.title.as_deref(), Some("Reunión de diseño"));
+        assert_eq!(
+            entry.tags.as_deref(),
+            Some("uno, dos"),
+            "tags must be untouched"
+        );
+
+        db.update_recording_title(id, Some(""))
+            .expect("blank rename must work");
+        assert_eq!(find_entry(&db, id).title, None);
     }
 }

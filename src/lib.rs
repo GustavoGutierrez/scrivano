@@ -10,6 +10,7 @@ pub mod ollama;
 pub mod ollama_block;
 pub mod perf_metrics;
 pub mod playback;
+pub mod recording_filter;
 pub mod recording_session;
 pub mod summarization;
 pub mod transcription;

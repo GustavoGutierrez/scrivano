@@ -20,7 +20,7 @@ serde_json = "1"
 rusqlite = { version = "0.31", features = ["bundled"] }
 hound = "3.5"
 rodio = { version = "0.19", optional = true }
-egui-phosphor = "0.5.0"
+egui-phosphor = { version = "0.5.0", features = ["regular", "fill"] }
 
 [dev-dependencies]
 tempfile = "3"

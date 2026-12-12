@@ -23,6 +23,7 @@ use crate::audio_devices::{get_input_devices, get_output_devices, scan_models, A
 use crate::database::{Database, NewRecording, RecordingEntry, Summary};
 use crate::ollama;
 use crate::ollama_block;
+use crate::recording_filter::{sanitize_filter, RecordingFilter};
 use crate::recording_session::{ManifestEntry, RecordingSession};
 use crate::transcription::{transcribe_with_segments, TranscriptionLanguage};
 use std::collections::HashMap;
@@ -83,6 +84,15 @@ const ICON_MIC: &str = icons::MICROPHONE;
 const ICON_SOUND: &str = icons::SPEAKER_HIGH;
 const ICON_INFO: &str = icons::INFO;
 const ICON_TAG: &str = icons::TAG;
+const ICON_STAR: &str = icons::STAR;
+/// Filled star glyph. Must be rendered with the [`PHOSPHOR_FILL_FAMILY`] font family because
+/// Phosphor variants share codepoints.
+const ICON_STAR_FILLED: &str = egui_phosphor::fill::STAR;
+const ICON_RENAME: &str = icons::PENCIL_SIMPLE;
+const ICON_CLOSE: &str = icons::X;
+const ICON_FILTER: &str = icons::FUNNEL;
+/// Font family name under which the Phosphor *Fill* variant is registered.
+const PHOSPHOR_FILL_FAMILY: &str = "phosphor-fill";
 
 // ── App struct ────────────────────────────────────────────────────────────────
 
@@ -152,6 +162,13 @@ pub struct App {
     current_summary_recording_id: Option<i64>,
     show_delete_confirmation: bool,
     recording_to_delete: Option<i64>,
+    // ── Recording organization (rename / favorites / categories) ────────────
+    recording_categories: Vec<String>,
+    recording_filter: RecordingFilter,
+    editing_recording_id: Option<i64>,
+    rename_buffer: String,
+    rename_focus_pending: bool,
+    new_category_buffer: String,
     // ── Audio playback ──────────────────────────────────────────────────────
     #[cfg(feature = "audio-playback")]
     audio_player: Option<crate::playback::AudioPlayer>,
@@ -323,6 +340,10 @@ impl App {
             .as_ref()
             .and_then(|d| d.list_recordings().ok())
             .unwrap_or_default();
+        let recording_categories = db
+            .as_ref()
+            .and_then(|d| d.list_categories().ok())
+            .unwrap_or_default();
 
         let initial = "Esperando grabación...".to_string();
         Self {
@@ -364,6 +385,12 @@ impl App {
             current_summary_recording_id: None,
             show_delete_confirmation: false,
             recording_to_delete: None,
+            recording_categories,
+            recording_filter: RecordingFilter::All,
+            editing_recording_id: None,
+            rename_buffer: String::new(),
+            rename_focus_pending: false,
+            new_category_buffer: String::new(),
             #[cfg(feature = "audio-playback")]
             audio_player: crate::playback::AudioPlayer::new(),
             current_playing_id: None,
@@ -386,7 +413,15 @@ impl App {
     fn reload_recordings(&mut self) {
         if let Some(db) = &self.db {
             self.recordings = db.list_recordings().unwrap_or_default();
+            match db.list_categories() {
+                Ok(categories) => self.recording_categories = categories,
+                Err(e) => eprintln!("[db] Error cargando categorías: {}", e),
+            }
         }
+        self.recording_filter = sanitize_filter(
+            std::mem::take(&mut self.recording_filter),
+            &self.recording_categories,
+        );
         self.recordings_dirty.store(false, Ordering::SeqCst);
     }
 
@@ -466,6 +501,15 @@ impl eframe::App for App {
                 PHOSPHOR_INITIALIZED = true;
                 let mut fonts = egui::FontDefinitions::default();
                 egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+                // Fill variant lives in its own family (same codepoints as Regular).
+                fonts.font_data.insert(
+                    PHOSPHOR_FILL_FAMILY.to_owned(),
+                    egui_phosphor::Variant::Fill.font_data(),
+                );
+                fonts.families.insert(
+                    egui::FontFamily::Name(PHOSPHOR_FILL_FAMILY.into()),
+                    vec![PHOSPHOR_FILL_FAMILY.to_owned()],
+                );
                 ctx.set_fonts(fonts);
             }
         }
@@ -675,18 +719,12 @@ impl App {
                 // Action buttons row
                 ui.horizontal(|ui| {
                     // Title
-                    let display_title = entry
-                        .title.as_deref()
-                        .unwrap_or(&entry.filename);
-                    let truncated = if display_title.len() > 45 {
-                        format!("{}...", &display_title[..42])
-                    } else {
-                        display_title.to_string()
-                    };
+                    let display_title = entry.title.as_deref().unwrap_or(&entry.filename);
+                    let truncated = truncate_with_ellipsis(display_title, 45);
 
                     ui.label(
                         RichText::new(truncated)
-                            .size(14.0)
+                            .size(FONT_BODY)
                             .color(TEXT_PRIMARY)
                             .strong(),
                     );
@@ -697,13 +735,13 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(&entry.created_at)
-                                .size(11.0)
-                                .color(TEXT_MUTED),
+                                .size(FONT_CAPTION)
+                                .color(TEXT_DIM),
                         );
-                        ui.add_space(6.0);
+                        ui.add_space(SPACING_MICRO);
                         ui.label(
                             RichText::new(format!("⏱ {}", entry.duration_display()))
-                                .size(11.0)
+                                .size(FONT_CAPTION)
                                 .color(TEXT_DIM),
                         );
 
@@ -715,16 +753,21 @@ impl App {
                                     ui.add_space(4.0);
                                     ui.label(
                                         RichText::new(format!("{} {}", ICON_TAG, t))
-                                            .size(10.0)
+                                            .size(FONT_CAPTION)
                                             .color(ACCENT_BLUE),
-                                    );
+                                    )
+                                    .on_hover_text("Palabra clave generada por IA");
                                 }
                             }
                         }
 
                         if entry.ollama_used {
                             ui.add_space(6.0);
-                            ui.label(RichText::new(ICON_MAGIC).size(11.0).color(ACCENT_PURPLE));
+                            ui.label(
+                                RichText::new(ICON_MAGIC)
+                                    .size(FONT_CAPTION)
+                                    .color(ACCENT_PURPLE),
+                            );
                         }
                     });
 
@@ -1233,6 +1276,11 @@ impl App {
             // If this was expanded, collapse it
             if self.expanded_recording_id == Some(recording_id) {
                 self.expanded_recording_id = None;
+            }
+
+            // Leave rename mode if the renamed recording no longer exists
+            if self.editing_recording_id == Some(recording_id) {
+                self.cancel_rename();
             }
 
             eprintln!(
@@ -2063,6 +2111,18 @@ fn truncate_ui_text(text: &str, max_chars: usize) -> String {
     }
 }
 
+/// Truncates `text` to at most `max_chars` characters (including the trailing `...`).
+/// Counts Unicode scalar values, so it never splits a multibyte character.
+fn truncate_with_ellipsis(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let keep = max_chars.saturating_sub(3);
+    let mut out: String = text.chars().take(keep).collect();
+    out.push_str("...");
+    out
+}
+
 /// Returns a formatted local datetime string (ISO 8601 without timezone).
 fn chrono_local_now() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -2103,7 +2163,27 @@ fn days_to_ymd(days: u64) -> (u64, u64, u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{choose_capture_source, ChunkUiState};
+    use super::{choose_capture_source, truncate_with_ellipsis, ChunkUiState};
+
+    #[test]
+    fn truncate_with_ellipsis_is_utf8_safe_for_accented_titles() {
+        // 'ó' / 'ñ' are 2 bytes each; byte slicing at the limit would panic.
+        let title = "Reunión de planificación con diseño y señalización ósea";
+        let truncated = truncate_with_ellipsis(title, 40);
+        assert!(truncated.ends_with("..."));
+        assert_eq!(truncated.chars().count(), 40);
+        assert!(truncated.starts_with("Reunión de planificación"));
+    }
+
+    #[test]
+    fn truncate_with_ellipsis_keeps_short_text_untouched() {
+        assert_eq!(
+            truncate_with_ellipsis("Clase de música", 40),
+            "Clase de música"
+        );
+        let exactly = "ó".repeat(40);
+        assert_eq!(truncate_with_ellipsis(&exactly, 40), exactly);
+    }
 
     #[test]
     fn choose_capture_source_prefers_input() {
