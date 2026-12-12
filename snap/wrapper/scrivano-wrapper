@@ -21,6 +21,19 @@ export LIBGL_ALWAYS_SOFTWARE="1"
 export MESA_LOADER_DRIVER_OVERRIDE="swrast"
 export GTK_THEME="Adwaita"
 
+# GPU transcription through Vulkan: snapd exposes the host's Vulkan driver
+# manifests and libraries (e.g. NVIDIA) under /var/lib/snapd/lib via the
+# opengl plug. Without them Whisper falls back to the CPU automatically.
+if [ -d /var/lib/snapd/lib/vulkan/icd.d ] && [ -z "${VK_ICD_FILENAMES:-}" ]; then
+    ICD_FILES="$(find /var/lib/snapd/lib/vulkan/icd.d -maxdepth 1 -name '*.json' 2>/dev/null | paste -sd: -)"
+    if [ -n "$ICD_FILES" ]; then
+        export VK_ICD_FILENAMES="$ICD_FILES"
+    fi
+fi
+if [ -d /var/lib/snapd/lib/gl ]; then
+    export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/var/lib/snapd/lib/gl"
+fi
+
 # Cursor themes from the gtk-common-themes content snap (icon-themes plug).
 # Without them X11/Wayland fall back to the plain arrow instead of the hand.
 if [ -d "$SNAP/data-dir/icons" ]; then

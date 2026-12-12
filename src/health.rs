@@ -688,7 +688,7 @@ fn model_checks(file: Option<ModelFileProbe>, config: &HealthConfig) -> Vec<Chec
         title: "Velocidad de transcripción".to_string(),
         detail: match (config.model_loaded, config.backend) {
             (false, _) => "Se sabrá cuando haya un modelo cargado.".to_string(),
-            (true, WhisperBackend::Cuda) => {
+            (true, WhisperBackend::Cuda | WhisperBackend::Vulkan) => {
                 "Usa la tarjeta gráfica: la transcripción es más rápida.".to_string()
             }
             (true, WhisperBackend::Cpu) => {

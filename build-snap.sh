@@ -12,7 +12,20 @@ echo "========================================="
 # Step 1: Build release binary
 echo ""
 echo "[1/4] Building release binary..."
-cargo build --release --features "audio-playback tray-icon"
+# GPU transcription uses Vulkan, which needs the LunarG Vulkan SDK (glslc and
+# headers) at build time. Point VULKAN_SDK at it, e.g.
+#   source ~/vulkan-sdk/1.4.363.1/setup-env.sh
+if [ -z "${VULKAN_SDK:-}" ]; then
+  echo "ERROR: VULKAN_SDK is not set. Install the LunarG Vulkan SDK and source its setup-env.sh." >&2
+  exit 1
+fi
+# The SDK no longer ships the loader; link against the system libvulkan.so.1.
+VK_LINK_DIR="$(mktemp -d)"
+trap 'rm -rf "$VK_LINK_DIR"' EXIT
+ln -s /usr/lib/x86_64-linux-gnu/libvulkan.so.1 "$VK_LINK_DIR/libvulkan.so"
+# LIBRARY_PATH (unlike RUSTFLAGS) keeps the rustflags from .cargo/config.toml.
+export LIBRARY_PATH="$VK_LINK_DIR${LIBRARY_PATH:+:$LIBRARY_PATH}"
+cargo build --release --features "audio-playback tray-icon vulkan"
 
 # Step 2: Prepare snap directory
 echo ""

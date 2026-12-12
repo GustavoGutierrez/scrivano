@@ -35,6 +35,9 @@ tray-icon = ["dep:tray-icon"]
 # NVIDIA GPU acceleration for Whisper. Requires the CUDA toolkit at build time
 # and an NVIDIA driver at runtime. Not enabled by default (the snap is CPU-only).
 cuda = ["whisper-rs/cuda", "dep:whisper-rs-sys"]
+# Vendor-neutral GPU acceleration (NVIDIA, AMD, Intel) through the system's
+# Vulkan driver. Used by the snap. Building needs the Vulkan SDK (glslc).
+vulkan = ["whisper-rs/vulkan", "dep:whisper-rs-sys"]
 
 [lib]
 name = "scrivano"

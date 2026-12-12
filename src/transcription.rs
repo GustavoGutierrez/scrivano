@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
@@ -59,11 +59,25 @@ pub const WHISPER_MAX_THREADS: i32 = 12;
 /// Whether this binary was compiled with CUDA support (`--features cuda`).
 pub const CUDA_COMPILED: bool = cfg!(feature = "cuda");
 
+/// Whether this binary was compiled with Vulkan support (`--features vulkan`).
+pub const VULKAN_COMPILED: bool = cfg!(feature = "vulkan");
+
+/// GPU backend compiled into this binary, if any. CUDA wins when both
+/// features are enabled because whisper.cpp then prefers the CUDA device.
+pub const COMPILED_GPU: Option<WhisperBackend> = if CUDA_COMPILED {
+    Some(WhisperBackend::Cuda)
+} else if VULKAN_COMPILED {
+    Some(WhisperBackend::Vulkan)
+} else {
+    None
+};
+
 /// Compute backend Whisper runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WhisperBackend {
     Cpu,
     Cuda,
+    Vulkan,
 }
 
 impl WhisperBackend {
@@ -72,31 +86,54 @@ impl WhisperBackend {
         match self {
             WhisperBackend::Cpu => "CPU",
             WhisperBackend::Cuda => "GPU (CUDA)",
+            WhisperBackend::Vulkan => "GPU (Vulkan)",
+        }
+    }
+
+    /// Whether this backend runs on a graphics card.
+    pub fn is_gpu(&self) -> bool {
+        !matches!(self, WhisperBackend::Cpu)
+    }
+
+    /// Compact code used to publish the active backend across threads.
+    pub fn code(&self) -> u8 {
+        match self {
+            WhisperBackend::Cpu => 0,
+            WhisperBackend::Cuda => 1,
+            WhisperBackend::Vulkan => 2,
+        }
+    }
+
+    /// Inverse of [`WhisperBackend::code`]; unknown codes map to the CPU.
+    pub fn from_code(code: u8) -> Self {
+        match code {
+            1 => WhisperBackend::Cuda,
+            2 => WhisperBackend::Vulkan,
+            _ => WhisperBackend::Cpu,
         }
     }
 }
 
-/// Backend to use for a context, given the user setting, whether the binary
-/// includes CUDA, and whether a GPU device is actually usable at runtime.
-/// Without CUDA compiled in, or without a GPU device, Whisper runs on the CPU.
+/// Backend to use for a context, given the user setting, the GPU backend
+/// compiled into the binary (if any), and whether a GPU device is actually
+/// usable at runtime. Otherwise Whisper runs on the CPU.
 pub fn resolve_backend(
     use_gpu_requested: bool,
-    cuda_compiled: bool,
+    compiled_gpu: Option<WhisperBackend>,
     gpu_device_present: bool,
 ) -> WhisperBackend {
-    if use_gpu_requested && cuda_compiled && gpu_device_present {
-        WhisperBackend::Cuda
-    } else {
-        WhisperBackend::Cpu
+    match compiled_gpu {
+        Some(gpu) if use_gpu_requested && gpu_device_present && gpu.is_gpu() => gpu,
+        _ => WhisperBackend::Cpu,
     }
 }
 
-/// Whether ggml registered at least one GPU device (e.g. CUDA found a driver
-/// and a compatible NVIDIA GPU).
+/// Whether ggml registered at least one GPU device (e.g. CUDA or Vulkan found
+/// a driver and a compatible GPU).
 ///
 /// whisper.cpp silently runs on the CPU when no GPU device exists, so this is
 /// queried up front to report the real backend instead of the requested one.
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "vulkan"))]
 pub fn gpu_device_present() -> bool {
     use whisper_rs_sys::{
         ggml_backend_dev_count, ggml_backend_dev_get, ggml_backend_dev_type,
@@ -115,8 +152,8 @@ pub fn gpu_device_present() -> bool {
 }
 
 /// Whether ggml registered at least one GPU device. Always `false` in builds
-/// without the `cuda` feature.
-#[cfg(not(feature = "cuda"))]
+/// without a GPU feature (`cuda` or `vulkan`).
+#[cfg(not(any(feature = "cuda", feature = "vulkan")))]
 pub fn gpu_device_present() -> bool {
     false
 }
@@ -134,15 +171,11 @@ pub fn whisper_progress_to_percent(raw: i32) -> i32 {
     raw.clamp(0, 99)
 }
 
-static ACTIVE_BACKEND_IS_CUDA: AtomicBool = AtomicBool::new(false);
+static ACTIVE_BACKEND: AtomicU8 = AtomicU8::new(0);
 
 /// Backend of the most recently initialized Whisper context.
 pub fn active_backend() -> WhisperBackend {
-    if ACTIVE_BACKEND_IS_CUDA.load(Ordering::Relaxed) {
-        WhisperBackend::Cuda
-    } else {
-        WhisperBackend::Cpu
-    }
+    WhisperBackend::from_code(ACTIVE_BACKEND.load(Ordering::Relaxed))
 }
 
 fn create_context(model_path: &str, use_gpu: bool) -> Result<WhisperContext> {
@@ -155,7 +188,7 @@ fn create_context(model_path: &str, use_gpu: bool) -> Result<WhisperContext> {
 /// Initialize a Whisper context for the model at `model_path`.
 ///
 /// `use_gpu` comes from the `whisper_use_gpu` setting. It only has an effect
-/// when the binary was built with the `cuda` feature and a GPU device is
+/// when the binary was built with a GPU feature (`cuda` or `vulkan`) and a GPU device is
 /// present; otherwise the CPU is used. If GPU initialization fails, the
 /// context is created again on the CPU.
 ///
@@ -163,30 +196,32 @@ fn create_context(model_path: &str, use_gpu: bool) -> Result<WhisperContext> {
 /// Returns an error when the model cannot be loaded on any backend
 /// (e.g. the file is missing or corrupt).
 pub fn init_whisper(model_path: &str, use_gpu: bool) -> Result<(WhisperContext, WhisperBackend)> {
-    let gpu_present = CUDA_COMPILED && use_gpu && gpu_device_present();
-    if CUDA_COMPILED && use_gpu && !gpu_present {
-        eprintln!("[whisper] GPU requested but no CUDA device is available. Using CPU.");
+    let gpu_compiled = COMPILED_GPU.is_some();
+    let gpu_present = gpu_compiled && use_gpu && gpu_device_present();
+    if gpu_compiled && use_gpu && !gpu_present {
+        eprintln!("[whisper] GPU requested but no compatible GPU is available. Using CPU.");
     }
 
-    let (ctx, backend) = match resolve_backend(use_gpu, CUDA_COMPILED, gpu_present) {
-        WhisperBackend::Cuda => match create_context(model_path, true) {
-            Ok(ctx) => (ctx, WhisperBackend::Cuda),
+    let (ctx, backend) = match resolve_backend(use_gpu, COMPILED_GPU, gpu_present) {
+        WhisperBackend::Cpu => (create_context(model_path, false)?, WhisperBackend::Cpu),
+        gpu => match create_context(model_path, true) {
+            Ok(ctx) => (ctx, gpu),
             Err(e) => {
                 eprintln!(
-                    "[whisper] GPU (CUDA) init failed: {:#}. Falling back to CPU.",
+                    "[whisper] {} init failed: {:#}. Falling back to CPU.",
+                    gpu.label(),
                     e
                 );
                 (create_context(model_path, false)?, WhisperBackend::Cpu)
             }
         },
-        WhisperBackend::Cpu => (create_context(model_path, false)?, WhisperBackend::Cpu),
     };
 
-    ACTIVE_BACKEND_IS_CUDA.store(backend == WhisperBackend::Cuda, Ordering::Relaxed);
+    ACTIVE_BACKEND.store(backend.code(), Ordering::Relaxed);
     eprintln!(
-        "[whisper] backend: {} (cuda compiled: {}, gpu requested: {})",
+        "[whisper] backend: {} (gpu compiled: {}, gpu requested: {})",
         backend.label(),
-        CUDA_COMPILED,
+        COMPILED_GPU.map_or("none", |gpu| gpu.label()),
         use_gpu
     );
     Ok((ctx, backend))
@@ -369,23 +404,61 @@ mod tests {
     }
 
     #[test]
-    fn resolve_backend_uses_cuda_only_when_compiled_requested_and_present() {
-        assert_eq!(resolve_backend(true, true, true), WhisperBackend::Cuda);
-        assert_eq!(resolve_backend(false, true, true), WhisperBackend::Cpu);
-        assert_eq!(resolve_backend(true, false, true), WhisperBackend::Cpu);
-        assert_eq!(resolve_backend(false, false, false), WhisperBackend::Cpu);
+    fn resolve_backend_uses_compiled_gpu_only_when_requested_and_present() {
+        let cuda = Some(WhisperBackend::Cuda);
+        let vulkan = Some(WhisperBackend::Vulkan);
+        assert_eq!(resolve_backend(true, cuda, true), WhisperBackend::Cuda);
+        assert_eq!(resolve_backend(true, vulkan, true), WhisperBackend::Vulkan);
+        assert_eq!(resolve_backend(false, vulkan, true), WhisperBackend::Cpu);
+        assert_eq!(resolve_backend(true, None, true), WhisperBackend::Cpu);
+        assert_eq!(resolve_backend(false, None, false), WhisperBackend::Cpu);
     }
 
     #[test]
     fn resolve_backend_falls_back_to_cpu_without_gpu_device() {
-        // CUDA build, GPU requested, but no usable NVIDIA device/driver.
-        assert_eq!(resolve_backend(true, true, false), WhisperBackend::Cpu);
+        // GPU build, GPU requested, but no usable device/driver.
+        assert_eq!(
+            resolve_backend(true, Some(WhisperBackend::Cuda), false),
+            WhisperBackend::Cpu
+        );
+        assert_eq!(
+            resolve_backend(true, Some(WhisperBackend::Vulkan), false),
+            WhisperBackend::Cpu
+        );
+    }
+
+    #[test]
+    fn resolve_backend_never_returns_cpu_as_a_gpu() {
+        assert_eq!(
+            resolve_backend(true, Some(WhisperBackend::Cpu), true),
+            WhisperBackend::Cpu
+        );
     }
 
     #[test]
     fn backend_labels_are_user_facing() {
         assert_eq!(WhisperBackend::Cuda.label(), "GPU (CUDA)");
+        assert_eq!(WhisperBackend::Vulkan.label(), "GPU (Vulkan)");
         assert_eq!(WhisperBackend::Cpu.label(), "CPU");
+    }
+
+    #[test]
+    fn active_backend_round_trips_every_backend() {
+        for backend in [
+            WhisperBackend::Cpu,
+            WhisperBackend::Cuda,
+            WhisperBackend::Vulkan,
+        ] {
+            assert_eq!(WhisperBackend::from_code(backend.code()), backend);
+        }
+        assert_eq!(WhisperBackend::from_code(255), WhisperBackend::Cpu);
+    }
+
+    #[test]
+    fn gpu_backends_report_is_gpu() {
+        assert!(WhisperBackend::Cuda.is_gpu());
+        assert!(WhisperBackend::Vulkan.is_gpu());
+        assert!(!WhisperBackend::Cpu.is_gpu());
     }
 
     #[test]
