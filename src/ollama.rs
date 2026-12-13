@@ -9,10 +9,70 @@
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
-use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
-const OLLAMA_BASE: &str = "http://localhost:11434";
+use crate::notebook::llm::{check_endpoint, is_cloud_model, private_agent};
+
+/// Host used when the settings leave it empty.
+pub const DEFAULT_HOST: &str = "localhost";
+/// Port used when the settings leave it at 0.
+pub const DEFAULT_PORT: u16 = 11434;
+
+/// Host and port every request uses, taken from the settings (`set_endpoint`).
+static ENDPOINT: RwLock<Option<(String, u16)>> = RwLock::new(None);
+
+/// The person enabled a provider outside this computer (Ajustes → IA local).
+static REMOTE_ALLOWED: AtomicBool = AtomicBool::new(false);
+
+/// Allows (or forbids) a non-loopback Ollama host.
+pub fn set_remote_allowed(allowed: bool) {
+    REMOTE_ALLOWED.store(allowed, Ordering::SeqCst);
+}
+
+pub fn remote_allowed() -> bool {
+    REMOTE_ALLOWED.load(Ordering::SeqCst)
+}
+
+/// Cleans a user-typed host and port: trims, drops a leading `http://` / `https://` and
+/// a trailing `/`, and falls back to `localhost:11434` for empty values.
+pub fn normalize_endpoint(host: &str, port: u16) -> (String, u16) {
+    let host = host.trim();
+    let host = host
+        .strip_prefix("http://")
+        .or_else(|| host.strip_prefix("https://"))
+        .unwrap_or(host)
+        .trim_end_matches('/')
+        .trim();
+    let host = if host.is_empty() { DEFAULT_HOST } else { host };
+    let port = if port == 0 { DEFAULT_PORT } else { port };
+    (host.to_string(), port)
+}
+
+/// Makes every Ollama request use `host:port` (call it when settings load or change).
+pub fn set_endpoint(host: &str, port: u16) {
+    let endpoint = normalize_endpoint(host, port);
+    let mut guard = ENDPOINT.write().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(endpoint);
+}
+
+/// Current host and port (defaults until `set_endpoint` is called).
+pub fn endpoint() -> (String, u16) {
+    let guard = ENDPOINT.read().unwrap_or_else(|e| e.into_inner());
+    guard
+        .clone()
+        .unwrap_or_else(|| (DEFAULT_HOST.to_string(), DEFAULT_PORT))
+}
+
+/// Base URL of the configured server after the privacy checks: only loopback unless a
+/// remote provider was enabled. These legacy helpers never send text to a remote
+/// provider (that goes through `notebook::llm`, which asks first).
+fn base_url() -> Result<String> {
+    let (host, port) = endpoint();
+    let endpoint = check_endpoint(&host, port, false).map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(endpoint.base_url())
+}
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -52,20 +112,34 @@ impl OllamaClient {
         }
     }
 
-    /// Create a client with default localhost:11434
+    /// Client for the host and port configured in the settings (see [`set_endpoint`]).
     pub fn default_client() -> Self {
-        Self::new("localhost", 11434)
+        let (host, port) = endpoint();
+        Self::new(&host, port)
     }
 
-    /// Get the base URL for Ollama requests
-    fn base_url(&self) -> String {
-        format!("http://{}:{}", self.host, self.port)
+    /// Base URL for metadata requests (allowed for an enabled remote provider: they
+    /// carry no meeting text).
+    fn base_url(&self) -> Option<String> {
+        check_endpoint(&self.host, self.port, remote_allowed())
+            .ok()
+            .map(|e| e.base_url())
+    }
+
+    /// Base URL for requests that carry text: loopback only.
+    fn local_url(&self) -> Result<String> {
+        check_endpoint(&self.host, self.port, false)
+            .map(|e| e.base_url())
+            .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
     /// Check if Ollama is available
     pub fn is_available(&self) -> bool {
-        ureq::get(&format!("{}/api/tags", self.base_url()))
-            .timeout(std::time::Duration::from_secs(2))
+        let Some(base) = self.base_url() else {
+            return false;
+        };
+        private_agent(Duration::from_secs(2))
+            .get(&format!("{base}/api/tags"))
             .call()
             .map(|r| r.status() == 200)
             .unwrap_or(false)
@@ -80,12 +154,9 @@ impl OllamaClient {
 
     /// Generate non-streaming response
     pub fn generate_non_streaming(&self, prompt: &str, model: &str) -> Result<String> {
-        eprintln!(
-            "[ollama] Generating with model: {} (prompt length: {} chars)",
-            model,
-            prompt.len()
-        );
-
+        if is_cloud_model(model) {
+            anyhow::bail!("cloud models are not used");
+        }
         let body = serde_json::json!({
             "model": model,
             "stream": false,
@@ -98,17 +169,10 @@ impl OllamaClient {
             }
         });
 
-        eprintln!(
-            "[ollama] Sending request to {}/api/generate",
-            self.base_url()
-        );
-
-        let response = ureq::post(&format!("{}/api/generate", self.base_url()))
-            .timeout(std::time::Duration::from_secs(300))
+        let response = private_agent(Duration::from_secs(300))
+            .post(&format!("{}/api/generate", self.local_url()?))
             .send_json(body)
             .context("Failed to connect to Ollama")?;
-
-        eprintln!("[ollama] Response received, parsing...");
 
         #[derive(Deserialize)]
         struct GenerateResponse {
@@ -119,33 +183,32 @@ impl OllamaClient {
             .into_json()
             .context("Invalid response from Ollama")?;
 
-        let resp_len = gen_response.response.len();
-        eprintln!("[ollama] Response parsed successfully: {} chars", resp_len);
-
-        if resp_len == 0 {
+        if gen_response.response.is_empty() {
             return Err(anyhow::anyhow!("Ollama returned empty response"));
         }
-
-        // Log first 200 chars for debugging
-        let preview: String = gen_response.response.chars().take(200).collect();
-        eprintln!(
-            "[ollama] Response preview: '{}'",
-            preview.replace('\n', " ")
-        );
-
         Ok(gen_response.response)
     }
 
-    /// List available models
+    /// List available models. In local mode Ollama's cloud models are left out: they
+    /// would send the text outside this computer.
     pub fn list_models(&self) -> Vec<String> {
-        let resp = ureq::get(&format!("{}/api/tags", self.base_url()))
-            .timeout(std::time::Duration::from_secs(5))
+        let Some(base) = self.base_url() else {
+            return Vec::new();
+        };
+        let resp = private_agent(Duration::from_secs(5))
+            .get(&format!("{base}/api/tags"))
             .call();
-
+        let remote = self.local_url().is_err();
         match resp {
             Ok(r) => r
                 .into_json::<ModelsResponse>()
-                .map(|m| m.models.into_iter().map(|e| e.name).collect())
+                .map(|m| {
+                    m.models
+                        .into_iter()
+                        .map(|e| e.name)
+                        .filter(|name| remote || !is_cloud_model(name))
+                        .collect()
+                })
                 .unwrap_or_default(),
             Err(_) => Vec::new(),
         }
@@ -196,6 +259,7 @@ where
 {
     let system_prompt = build_system_prompt(custom_prompt);
     let user_prompt = format!(
+        // AI prompt (owned by the prompt texts, not the interface). i18n-ignore
         "Texto a corregir:\n---\n{}\n---\n\nTexto corregido:",
         raw_text
     );
@@ -231,14 +295,24 @@ where
         }
     });
 
-    let response = ureq::post(&format!("{}/api/chat", OLLAMA_BASE))
-        .timeout(std::time::Duration::from_secs(180))
+    if is_cloud_model(model) {
+        anyhow::bail!(crate::tr!(
+            es: "Los modelos en la nube no se usan.",
+            en: "Cloud models are not used."
+        ));
+    }
+    let response = private_agent(Duration::from_secs(180))
+        .post(&format!("{}/api/chat", base_url()?))
         .send_json(body)
-        .context("No se pudo conectar con Ollama")?;
+        .context(crate::tr!(
+            es: "No se pudo conectar con Ollama",
+            en: "Could not connect to Ollama"
+        ))?;
 
-    let chat: ChatResponse = response
-        .into_json()
-        .context("Respuesta de Ollama inválida")?;
+    let chat: ChatResponse = response.into_json().context(crate::tr!(
+        es: "Respuesta de Ollama inválida",
+        en: "Invalid response from Ollama"
+    ))?;
 
     done_flag.store(1, Ordering::SeqCst);
     progress_cb(100);
@@ -249,11 +323,6 @@ where
         return Ok(raw_text.to_string());
     }
 
-    eprintln!(
-        "[ollama] {} chars → {} chars",
-        raw_text.len(),
-        cleaned.len()
-    );
     Ok(cleaned)
 }
 
@@ -293,14 +362,24 @@ where
         }
     });
 
-    let response = ureq::post(&format!("{}/api/chat", OLLAMA_BASE))
-        .timeout(std::time::Duration::from_secs(60))
+    if is_cloud_model(model) {
+        anyhow::bail!(crate::tr!(
+            es: "Los modelos en la nube no se usan.",
+            en: "Cloud models are not used."
+        ));
+    }
+    let response = private_agent(Duration::from_secs(60))
+        .post(&format!("{}/api/chat", base_url()?))
         .send_json(body)
-        .context("No se pudo conectar con Ollama")?;
+        .context(crate::tr!(
+            es: "No se pudo conectar con Ollama",
+            en: "Could not connect to Ollama"
+        ))?;
 
-    let chat: ChatResponse = response
-        .into_json()
-        .context("Respuesta de Ollama inválida")?;
+    let chat: ChatResponse = response.into_json().context(crate::tr!(
+        es: "Respuesta de Ollama inválida",
+        en: "Invalid response from Ollama"
+    ))?;
 
     done_flag.store(1, Ordering::SeqCst);
     progress_cb(100);
@@ -309,8 +388,8 @@ where
 
     // Clean up common prefixes/suffixes that models might add
     let cleaned = cleaned
-        .trim_start_matches("Título: ")
-        .trim_start_matches("título: ")
+        .trim_start_matches("Título: ") // i18n-ignore
+        .trim_start_matches("título: ") // i18n-ignore
         .trim_start_matches("Tags: ")
         .trim_start_matches("tags: ")
         .trim()
@@ -320,13 +399,13 @@ where
         return Err(anyhow::anyhow!("Ollama returned empty response"));
     }
 
-    eprintln!("[ollama] Generated text: {} chars", cleaned.len());
     Ok(cleaned)
 }
 
 // ── Prompt ────────────────────────────────────────────────────────────────────
 
 fn build_system_prompt(custom_prompt: Option<&str>) -> String {
+    // AI prompt (not interface text). i18n-ignore
     let mut base = "Eres un corrector experto de transcripciones automáticas de audio generadas por Whisper. \
      Tu única tarea es mejorar el texto transcrito siguiendo estas reglas:\n\
      1. Corrige errores ortográficos y tipográficos obvios producto del reconocimiento de voz.\n\
@@ -340,7 +419,7 @@ fn build_system_prompt(custom_prompt: Option<&str>) -> String {
 
     if let Some(custom) = custom_prompt {
         if !custom.trim().is_empty() {
-            base.push_str("\n\nInstrucciones adicionales:\n");
+            base.push_str("\n\nInstrucciones adicionales:\n"); // i18n-ignore
             base.push_str(custom);
         }
     }
@@ -353,6 +432,22 @@ fn build_system_prompt(custom_prompt: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalize_endpoint_cleans_user_input() {
+        assert_eq!(
+            normalize_endpoint("  http://192.168.1.20/ ", 8080),
+            ("192.168.1.20".to_string(), 8080)
+        );
+        assert_eq!(
+            normalize_endpoint("https://ollama.local", 0),
+            ("ollama.local".to_string(), DEFAULT_PORT)
+        );
+        assert_eq!(
+            normalize_endpoint("", 11434),
+            (DEFAULT_HOST.to_string(), 11434)
+        );
+    }
 
     #[test]
     #[ignore = "requires running Ollama instance"]
@@ -374,6 +469,5 @@ mod tests {
         assert!(result.is_ok());
         let text = result.unwrap();
         assert!(!text.is_empty());
-        eprintln!("Improved: {}", text);
     }
 }

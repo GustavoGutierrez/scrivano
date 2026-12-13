@@ -28,10 +28,10 @@ This reserves the name "scrivano" in the Snap Store. You only need to do this on
 
 The snap configuration is in `snap/snapcraft.yaml`. Key features:
 
-- **Models**: Whisper models are bundled in the snap and copied to `$SNAP_USER_DATA/models` on first run
+- **Models**: No model is bundled. The app downloads the one the person chooses into `$SNAP_USER_COMMON/models` (shared by all revisions, so refreshes never copy it); models left by older versions in `$SNAP_USER_DATA/models` are still used in place
 - **Version**: Automatically synced with Cargo.toml version
 - **Confinement**: Uses `strict` for store compatibility without manual Canonical approval
-- **Icon**: Located at `snap/gui/icon.png` (256x256 PNG)
+- **Icon**: Located at `snap/gui/icon.svg` (vector, generated from `assets/Scrivano.svg`)
 - **Screenshots**: Located at `screenshots/` directory
 
 ## Building the Snap
@@ -152,14 +152,11 @@ Screenshots are uploaded separately through the Snap Store dashboard:
 
 ## Model Handling Behavior
 
-The snap uses a wrapper script (`snap/bin/scrivano-wrapper`) that:
-
-1. Creates `$SNAP_USER_DATA/models/` directory
-2. Copies bundled models on first run:
-   - `ggml-tiny.bin` (77 MB)
-   - `ggml-small-q5_1.bin` (190 MB)
-3. Reuses existing models if they are already present
-4. Launches the main application
+Models are not part of the snap. On first run the assistant offers the model
+recommended for the machine (Large v3 Turbo, 574 MB) and downloads it over HTTPS from
+Hugging Face, pinned to a commit, resumable and checked against its SHA-256. Files go to
+`$SNAP_USER_COMMON/models` (`~/snap/scrivano/common/models`). A model copied by older
+versions to `$SNAP_USER_DATA/models` keeps working where it is.
 
 ## Snap Configuration Details
 
@@ -208,8 +205,9 @@ snapcraft
 ### Model Availability Issues
 
 If models are missing:
-- Check bundled files inside snap: `unsquashfs -l snap/scrivano_1.1.8_amd64.snap | grep models/`
-- Check user models path: `ls -la $HOME/snap/scrivano/current/models/`
+- Download them from the app: Ajustes > Transcripción
+- Check the shared models path: `ls -la $HOME/snap/scrivano/common/models/`
+- Older installs: `ls -la $HOME/snap/scrivano/current/models/`
 
 ### Runtime Issues
 

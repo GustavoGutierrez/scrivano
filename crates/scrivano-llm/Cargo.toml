@@ -1,0 +1,34 @@
+[package]
+name = "scrivano-llm"
+version = "2.0.0"
+license = "MIT"
+edition = "2021"
+description = "Scrivano's embedded language model: llama.cpp in a sidecar process, driven over stdin/stdout."
+publish = false
+
+[[bin]]
+name = "scrivano-llm"
+path = "src/main.rs"
+
+[dependencies]
+scrivano-llm-protocol = { path = "../scrivano-llm-protocol" }
+# llama.cpp bindings. `common` gives json_schema_to_grammar; OpenMP is left out so the
+# binary only needs libc/libstdc++ (ggml falls back to its own thread pool).
+llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["common"] }
+serde_json = "1"
+# Only for constants of the C API (same version as llama-cpp-2 pins).
+llama-cpp-sys-2 = { version = "=0.1.161", default-features = false, features = ["common"] }
+# Renders the GGUF's own Jinja chat template (llama.cpp's built-in engine cannot pass
+# `enable_thinking = false` to Qwen 3.5's template).
+minijinja = { version = "3", features = ["json", "loop_controls", "serde"] }
+minijinja-contrib = { version = "3", features = ["pycompat"] }
+
+[features]
+default = []
+# GPU offload through the system Vulkan driver (NVIDIA, AMD, Intel). Needs the Vulkan
+# SDK (glslc) at build time.
+vulkan = ["llama-cpp-2/vulkan"]
+# GPU offload on macOS (Apple Silicon). Not built or tested on Linux.
+metal = ["llama-cpp-2/metal"]
+# Backends as runtime-loaded modules (ggml-vulkan, best ggml-cpu variant for the CPU).
+dynamic-backends = ["llama-cpp-2/dynamic-backends"]

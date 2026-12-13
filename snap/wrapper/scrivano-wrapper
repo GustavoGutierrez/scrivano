@@ -21,6 +21,28 @@ export LIBGL_ALWAYS_SOFTWARE="1"
 export MESA_LOADER_DRIVER_OVERRIDE="swrast"
 export GTK_THEME="Adwaita"
 
+# GPU transcription through Vulkan: snapd exposes the host's Vulkan driver
+# manifests and libraries (e.g. NVIDIA) under /var/lib/snapd/lib via the
+# opengl plug. Without them Whisper falls back to the CPU automatically.
+if [ -d /var/lib/snapd/lib/vulkan/icd.d ] && [ -z "${VK_ICD_FILENAMES:-}" ]; then
+    ICD_FILES="$(find /var/lib/snapd/lib/vulkan/icd.d -maxdepth 1 -name '*.json' 2>/dev/null | paste -sd: -)"
+    if [ -n "$ICD_FILES" ]; then
+        export VK_ICD_FILENAMES="$ICD_FILES"
+    fi
+fi
+if [ -d /var/lib/snapd/lib/gl ]; then
+    export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/var/lib/snapd/lib/gl"
+fi
+
+# Cursor themes from the gtk-common-themes content snap (icon-themes plug).
+# Without them X11/Wayland fall back to the plain arrow instead of the hand.
+if [ -d "$SNAP/data-dir/icons" ]; then
+    export XCURSOR_PATH="$SNAP/data-dir/icons${XCURSOR_PATH:+:$XCURSOR_PATH}"
+    if [ -z "${XCURSOR_THEME:-}" ] && [ -d "$SNAP/data-dir/icons/Yaru/cursors" ]; then
+        export XCURSOR_THEME="Yaru"
+    fi
+fi
+
 if [ -d "$SNAP/xkb" ]; then
     export XKB_CONFIG_ROOT="$SNAP/xkb"
 elif [ -d "$SNAP/usr/share/X11/xkb" ]; then
@@ -64,38 +86,14 @@ if [ -x "$SNAP/usr/bin/pactl" ]; then
     export SCRIVANO_PACTL_PATH="$SNAP/usr/bin/pactl"
 fi
 
-MODELS_DIR="${SNAP_USER_DATA:-$HOME/.local/share/scrivano}/models"
-BUNDLED_MODELS_DIR="$SNAP/models"
-
-mkdir -p "$MODELS_DIR"
-
-ensure_model() {
-    local model_name="$1"
-    local bundled_path="$BUNDLED_MODELS_DIR/$model_name"
-    local user_path="$MODELS_DIR/$model_name"
-
-    if [ -f "$user_path" ]; then
-        echo "Model already present: $model_name"
-        return 0
-    fi
-
-    if [ -f "$bundled_path" ]; then
-        echo "Copying bundled model: $model_name"
-        cp "$bundled_path" "$user_path"
-        echo "Model ready: $model_name"
-        return 0
-    fi
-
-    echo "Missing bundled model: $model_name"
-    echo "Expected at: $bundled_path"
-    return 1
-}
-
-ensure_model "ggml-medium-q5_0.bin" || true
+# Models are downloaded by the app into $SNAP_USER_COMMON/models (shared by all
+# revisions). Older installs kept a copy in $SNAP_USER_DATA/models: it is still
+# found and used in place.
 
 if [ "${SCRIVANO_SELFTEST:-0}" = "1" ]; then
     echo "SNAP=${SNAP:-}"
     echo "SNAP_USER_DATA=${SNAP_USER_DATA:-}"
+    echo "SNAP_USER_COMMON=${SNAP_USER_COMMON:-}"
     echo "PULSE_SERVER=${PULSE_SERVER:-}"
     echo "XKB_CONFIG_ROOT=${XKB_CONFIG_ROOT:-}"
     echo "XLOCALEDIR=${XLOCALEDIR:-}"

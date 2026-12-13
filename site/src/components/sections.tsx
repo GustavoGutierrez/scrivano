@@ -1,0 +1,308 @@
+import type { Locale } from "@/i18n/config";
+import type { Dictionary } from "@/i18n";
+import { fmt } from "@/i18n";
+import { CONNECT_COMMANDS, INSTALL_COMMAND, LINKS, withBase } from "@/lib/site";
+import { CopyCommand } from "./CopyCommand";
+import { ExternalLink } from "./ExternalLink";
+import { GitHubMark, Icon, type IconName } from "./icons";
+import { LangSwitch } from "./LangSwitch";
+import { MobileMenu } from "./MobileMenu";
+import { Reveal } from "./Motion";
+import { HeroShot } from "./Shot";
+import { ThemeToggle } from "./ThemeToggle";
+
+interface Props {
+  locale: Locale;
+  t: Dictionary;
+}
+
+const other = (locale: Locale): Locale => (locale === "es" ? "en" : "es");
+
+function Logo({ alt, size = 36, className = "" }: { alt: string; size?: number; className?: string }) {
+  return (
+    <img
+      src={withBase("/img/icons/logo.svg")}
+      alt={alt}
+      width={size}
+      height={size}
+      className={`shrink-0 ${className}`}
+      decoding="async"
+    />
+  );
+}
+
+export function Nav({ locale, t }: Props) {
+  const links: [string, string][] = [
+    ["#demo", t.nav.demo],
+    ["#features", t.nav.features],
+    ["#privacy", t.nav.privacy],
+    ["#gallery", t.nav.gallery],
+    ["#faq", t.nav.faq],
+  ];
+  return (
+    <header className="fixed inset-x-0 top-3 z-40 px-3">
+      <nav
+        aria-label={t.a11y.mainNav}
+        className="relative mx-auto flex max-w-6xl items-center gap-2 rounded-full border border-line bg-surface/85 py-1.5 pr-1.5 pl-3 shadow-lg shadow-greenblack/5 backdrop-blur-md"
+      >
+        <a href="#top" className="mr-auto flex items-center gap-2 rounded-full pr-1 font-display text-lg font-bold md:gap-2.5 md:pr-2 md:text-xl">
+          <Logo alt="" size={44} className="size-10 md:size-11" />
+          Scrivano
+        </a>
+        <ul className="hidden items-center gap-1 md:flex">
+          {links.map(([href, label]) => (
+            <li key={href}>
+              <a href={href} className="inline-flex min-h-11 items-center rounded-full px-3 text-sm font-medium hover:bg-surface-2">
+                {label}
+              </a>
+            </li>
+          ))}
+        </ul>
+        <LangSwitch
+          target={other(locale)}
+          label={t.a11y.langSwitch}
+          className="hidden min-h-11 items-center gap-1 rounded-full px-3 text-sm font-medium hover:bg-surface-2 md:inline-flex"
+        />
+        <ThemeToggle toLight={t.a11y.themeToLight} toDark={t.a11y.themeToDark} />
+        <a href="#download" aria-label={t.nav.install} className="btn btn-primary min-h-11 min-w-11 px-3 text-sm min-[400px]:px-4">
+          <Icon name="download" size={16} />
+          <span className="hidden min-[400px]:inline">{t.nav.install}</span>
+        </a>
+        <MobileMenu
+          links={links}
+          openLabel={t.a11y.openMenu}
+          closeLabel={t.a11y.closeMenu}
+          langTarget={other(locale)}
+          langLabel={t.a11y.langSwitch}
+        />
+      </nav>
+    </header>
+  );
+}
+
+export function Hero({ locale, t }: Props) {
+  const h = t.hero;
+  return (
+    <section id="top" aria-labelledby="hero-title" className="relative overflow-hidden pt-32 pb-16 sm:pt-40 sm:pb-24">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 -z-10 bg-[radial-gradient(60%_50%_at_15%_10%,rgb(155_223_89/0.22),transparent_70%),radial-gradient(50%_45%_at_90%_20%,rgb(69_227_160/0.18),transparent_70%)]"
+      />
+      <div className="container-page">
+        <div className="mx-auto max-w-4xl text-center">
+          <p className="kicker">{h.eyebrow}</p>
+          <h1 id="hero-title" className="mt-4 text-5xl leading-[1.04] font-extrabold sm:text-6xl lg:text-7xl">
+            <span className="block">{h.titleA}</span>
+            <span className="block text-accent">{h.titleB}</span>
+          </h1>
+          <p className="mx-auto mt-6 max-w-2xl text-lg text-muted sm:text-xl">{h.lead}</p>
+          <div className="mt-8 flex flex-wrap justify-center gap-3">
+            <ExternalLink href={LINKS.snap} className="btn btn-primary" newTabLabel={t.a11y.externalSuffix}>
+              <Icon name="package" size={18} />
+              {h.ctaPrimary}
+            </ExternalLink>
+            <ExternalLink href={LINKS.repo} className="btn btn-secondary" newTabLabel={t.a11y.externalSuffix}>
+              <GitHubMark size={18} />
+              {h.ctaSecondary}
+            </ExternalLink>
+          </div>
+          <ul className="mt-6 flex flex-wrap justify-center gap-x-5 gap-y-2 text-sm text-muted">
+            {h.facts.map((fact) => (
+              <li key={fact} className="flex items-center gap-2">
+                <Icon name="check" size={16} className="text-accent" />
+                {fact}
+              </li>
+            ))}
+          </ul>
+        </div>
+        <div className="relative mx-auto mt-14 max-w-5xl">
+          <div aria-hidden="true" className="absolute -inset-6 -z-10 rounded-[2.5rem] bg-gradient-to-br from-lime/35 via-mint/15 to-transparent blur-2xl" />
+          <div className="shot-frame">
+            <HeroShot
+              locale={locale}
+              id="01-library-summary"
+              alt={h.shotAlt}
+              sizes="(min-width: 1088px) 1024px, 94vw"
+            />
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+const FEATURE_LAYOUT: { key: keyof Dictionary["features"]["items"]; icon: IconName; span: string }[] = [
+  { key: "whisper", icon: "wave", span: "lg:col-span-4 lg:row-span-2" },
+  { key: "dual", icon: "mic", span: "lg:col-span-2" },
+  { key: "models", icon: "shield", span: "lg:col-span-2" },
+  { key: "evidence", icon: "list", span: "lg:col-span-2" },
+  { key: "ai", icon: "cpu", span: "lg:col-span-2" },
+  { key: "ask", icon: "chat", span: "lg:col-span-2" },
+  { key: "search", icon: "search", span: "lg:col-span-3" },
+  { key: "export", icon: "file", span: "lg:col-span-3" },
+  { key: "comfort", icon: "keyboard", span: "lg:col-span-6" },
+];
+
+export function Features({ t }: { t: Dictionary["features"] }) {
+  return (
+    <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-6">
+      {FEATURE_LAYOUT.map(({ key, icon, span }, i) => {
+        const item = t.items[key];
+        const isWhisper = key === "whisper";
+        return (
+          <li key={key} className={`${span} ${isWhisper ? "sm:col-span-2" : ""}`}>
+            <Reveal delay={Math.min(i, 4) * 0.05} className="h-full">
+              <article
+                className={`card flex h-full flex-col gap-3 p-6 ${
+                  isWhisper ? "justify-between bg-gradient-to-br from-surface to-surface-2 sm:p-8" : ""
+                }`}
+              >
+                <div>
+                  <span className="inline-flex size-11 items-center justify-center rounded-2xl bg-surface-2 text-accent">
+                    <Icon name={icon} size={22} />
+                  </span>
+                  <h3 className={`mt-4 font-bold ${isWhisper ? "text-2xl sm:text-3xl" : "text-xl"}`}>{item.title}</h3>
+                  <p className="mt-2 text-muted">{item.body}</p>
+                </div>
+                {"stat" in item && (
+                  <figure className="mt-6 rounded-2xl border border-line bg-bg p-5">
+                    <p className="font-display text-3xl font-extrabold text-accent sm:text-4xl">{item.stat}</p>
+                    <figcaption className="mt-2 text-sm text-muted">{item.statNote}</figcaption>
+                  </figure>
+                )}
+              </article>
+            </Reveal>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+const PRIVACY_ICONS: IconName[] = ["lock", "download", "cpu", "eyeOff"];
+
+export function Privacy({ t }: { t: Dictionary["privacy"] }) {
+  return (
+    <ul className="grid gap-4 md:grid-cols-2">
+      {t.points.map((point, i) => (
+        <li key={point.title}>
+          <Reveal delay={i * 0.05} className="h-full">
+            <div className="h-full rounded-3xl border border-line bg-surface p-6 sm:p-8">
+              <span className="inline-flex size-11 items-center justify-center rounded-2xl bg-surface-2 text-accent">
+                <Icon name={PRIVACY_ICONS[i]} size={22} />
+              </span>
+              <h3 className="mt-4 text-xl font-bold">{point.title}</h3>
+              <p className="mt-2 text-muted">{point.body}</p>
+            </div>
+          </Reveal>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function Download({ t }: Props) {
+  const d = t.download;
+  return (
+    <div className="grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
+      <div className="card min-w-0 p-6 sm:p-8">
+        <div className="flex flex-wrap gap-3">
+          <ExternalLink href={LINKS.snap} className="btn btn-primary" newTabLabel={t.a11y.externalSuffix}>
+            <Icon name="package" size={18} />
+            {d.snap}
+          </ExternalLink>
+          <ExternalLink href={LINKS.releases} className="btn btn-secondary" newTabLabel={t.a11y.externalSuffix}>
+            <GitHubMark size={18} />
+            {d.releases}
+          </ExternalLink>
+        </div>
+        <h3 className="mt-8 flex items-center gap-2 font-semibold">
+          <Icon name="terminal" size={18} className="text-accent" />
+          {d.commandLabel}
+        </h3>
+        <div className="mt-3">
+          <CopyCommand
+            command={INSTALL_COMMAND}
+            copy={d.copy}
+            copied={d.copied}
+            failed={d.copyFailed}
+            label={fmt(d.copyLabel, { command: INSTALL_COMMAND })}
+          />
+        </div>
+        <p className="mt-6 text-sm text-muted">{d.connectNote}</p>
+        <div className="mt-3 grid grid-cols-1 gap-2">
+          {CONNECT_COMMANDS.map((command) => (
+            <CopyCommand
+              key={command}
+              command={command}
+              copy={d.copy}
+              copied={d.copied}
+              failed={d.copyFailed}
+              label={fmt(d.copyLabel, { command })}
+            />
+          ))}
+        </div>
+      </div>
+      <div className="rounded-3xl border border-line bg-surface-2 p-6 sm:p-8">
+        <h3 className="text-xl font-bold">{d.requirementsTitle}</h3>
+        <ul className="mt-4 grid gap-3">
+          {d.requirements.map((req) => (
+            <li key={req} className="flex gap-3 text-muted">
+              <Icon name="check" size={18} className="mt-0.5 shrink-0 text-accent" />
+              <span>{req}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
+export function Footer({ locale, t }: Props) {
+  const f = t.footer;
+  const links: [string, string, IconName | "github"][] = [
+    [LINKS.repo, f.github, "github"],
+    [LINKS.snap, f.snap, "package"],
+    [LINKS.releases, f.releases, "download"],
+    [LINKS.kofi, f.kofi, "coffee"],
+  ];
+  return (
+    <footer className="border-t border-line py-12">
+      <div className="container-page grid gap-8 md:grid-cols-[minmax(0,1fr)_auto] md:items-start">
+        <div>
+          <p className="flex items-center gap-2 font-display text-lg font-bold">
+            <Logo alt="" size={32} />
+            Scrivano
+          </p>
+          <p className="mt-3 max-w-md text-muted">{f.tagline}</p>
+          <p className="mt-4 text-sm text-muted">
+            {f.license} · {f.copyright} · {f.data}
+          </p>
+        </div>
+        <nav aria-label={t.a11y.footerNav}>
+          <ul className="grid gap-1 sm:grid-cols-2">
+            {links.map(([href, label, icon]) => (
+              <li key={href}>
+                <ExternalLink
+                  href={href}
+                  newTabLabel={t.a11y.externalSuffix}
+                  className="inline-flex min-h-11 items-center gap-2 rounded-full px-3 font-medium hover:bg-surface-2"
+                >
+                  {icon === "github" ? <GitHubMark size={18} /> : <Icon name={icon} size={18} />}
+                  {label}
+                </ExternalLink>
+              </li>
+            ))}
+            <li>
+              <LangSwitch
+                target={other(locale)}
+                label={t.a11y.langSwitch}
+                className="inline-flex min-h-11 items-center gap-2 rounded-full px-3 font-medium hover:bg-surface-2"
+              />
+            </li>
+          </ul>
+        </nav>
+      </div>
+    </footer>
+  );
+}

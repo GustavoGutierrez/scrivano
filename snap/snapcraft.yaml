@@ -1,5 +1,5 @@
 name: scrivano
-version: '1.5.0'
+version: '2.0.0'
 title: Scrivano
 summary: Privacy-first audio recorder and transcriber for Linux
 description: |
@@ -14,8 +14,9 @@ description: |
   
   📝 **Local Transcription**
   - Powered by Whisper AI (runs completely offline)
-  - Multiple model sizes: tiny for speed, small for accuracy
-  - Bundled Whisper models available on first run
+  - Large v3 Turbo by default, with lighter and higher-quality options
+  - Models are downloaded once on first run (verified, resumable) and shared by
+    every snap revision; nothing is sent anywhere
   
   🤖 **AI Enhancement**
   - Optional Ollama integration for transcript improvements
@@ -28,25 +29,27 @@ description: |
   - Search and filter recordings
   
   🎨 **User Experience**
-  - Modern dark theme UI
+  - Light, dark and system themes
   - System tray integration
   - Audio playback with waveform visualization
   - Minimal resource usage
   
   **Privacy First:**
   - All processing happens locally
-  - No internet connection required
+  - No internet connection required after the one-time model download
   - No telemetry or tracking
   - Your recordings stay private
 
   **After Installation:**
-  Once installed from the Snap Store, grant audio permissions by running:
+  Open Scrivano: a short assistant checks the microphone and sound permissions and opens
+  the system permission page for you (Settings > Applications > Scrivano). Advanced users
+  can also run:
   ```
   sudo snap connect scrivano:audio-record
   sudo snap connect scrivano:pulseaudio
   ```
 
-icon: gui/icon.png
+icon: gui/icon.svg
 
 license: MIT
 contact: https://www.linkedin.com/in/gustavo-gutierrez-mercado
@@ -67,6 +70,11 @@ layout:
     symlink: $SNAP/usr/share/alsa
 
 parts:
+  # Mount point for the icon-themes content plug.
+  data-dir:
+    plugin: nil
+    override-build: |
+      mkdir -p "$SNAPCRAFT_PART_INSTALL/data-dir/icons"
   # X11 y XKB data (keyboard layouts)
   xkb-data-part:
     plugin: nil
@@ -103,14 +111,8 @@ parts:
     prime:
       - x11-locale/
 
-  models:
-    plugin: dump
-    source: models/
-    source-type: local
-    organize:
-      ggml-medium-q5_0.bin: models/ggml-medium-q5_0.bin
-    prime:
-      - models/ggml-medium-q5_0.bin
+  # Model weights are never bundled: the app downloads them on demand into
+  # $SNAP_USER_COMMON/models (shared by all revisions).
 
   # Librerías principales de Scrivano
   scrivano:
@@ -118,6 +120,9 @@ parts:
     source: dist-bin/
     source-type: local
     stage-packages:
+      # Vulkan loader for GPU transcription; the GPU driver itself comes from
+      # the host through the opengl interface (/var/lib/snapd/lib).
+      - libvulkan1
       # Audio - Playback (rodio/alsa) y Capture (pulseaudio)
       - libasound2
       - libasound2-data
@@ -126,6 +131,8 @@ parts:
       - libpulse0
       - libpulse-mainloop-glib0
       - pulseaudio-utils
+      # gdbus: opens Settings > Applications > Scrivano from the permission assistant
+      - libglib2.0-bin
       - libsndfile1
       - libogg0
       - libvorbis0a
@@ -262,10 +269,13 @@ parts:
       usr/lib/x86_64-linux-gnu/alsa-lib/: lib/x86_64-linux-gnu/alsa-lib/
     prime:
       - scrivano
+      # Integrated AI engine (llama.cpp sidecar); the app finds it next to itself.
+      - scrivano-llm
       - lib/
       - usr/bin/pactl
       - usr/bin/pacat
       - usr/bin/paplay
+      - usr/bin/gdbus
       - usr/share/alsa/
       - lib/x86_64-linux-gnu/alsa-lib/
 
@@ -286,7 +296,7 @@ parts:
     source: gui/
     source-type: local
     organize:
-      icon.png: gui/icon.png
+      icon.svg: gui/icon.svg
       '*': gui/
     prime:
       - gui/
@@ -332,6 +342,19 @@ apps:
       - wayland
       - unity7
       - opengl
+      - icon-themes
+      # API keys of remote AI providers in the desktop keyring (Secret Service).
+      # Not auto-connected: `snap connect scrivano:password-manager-service`.
+      # Without it keys go to a 0600 file in the config folder (see "Estado y ayuda").
+      - password-manager-service
+
+# Cursor and icon themes (e.g. the pointing-hand cursor) come from the shared
+# gtk-common-themes snap; a strict snap cannot see the host's /usr/share/icons.
+plugs:
+  icon-themes:
+    interface: content
+    target: $SNAP/data-dir/icons
+    default-provider: gtk-common-themes
 
 architectures:
   - arm64

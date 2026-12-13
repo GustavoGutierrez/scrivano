@@ -1,3 +1,7 @@
+> **SUPERSEDED.** Historical reference for the retired Nebula Dark system. Do not apply it.
+> The current system is `.agents/rules/design-system.md` and
+> `PRPs/prp-design-system-meeting-notebook.md`.
+
 # Nebula Dark — Visual Design Specification
 
 > Reference document for the Scrivano UI redesign.

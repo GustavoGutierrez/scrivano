@@ -12,19 +12,37 @@ echo "========================================="
 # Step 1: Build release binary
 echo ""
 echo "[1/4] Building release binary..."
-cargo build --release --features "audio-playback tray-icon"
+# GPU transcription uses Vulkan, which needs the LunarG Vulkan SDK (glslc and
+# headers) at build time. Point VULKAN_SDK at it, e.g.
+#   source ~/vulkan-sdk/1.4.363.1/setup-env.sh
+if [ -z "${VULKAN_SDK:-}" ]; then
+  echo "ERROR: VULKAN_SDK is not set. Install the LunarG Vulkan SDK and source its setup-env.sh." >&2
+  exit 1
+fi
+# The SDK no longer ships the loader; link against the system libvulkan.so.1.
+VK_LINK_DIR="$(mktemp -d)"
+trap 'rm -rf "$VK_LINK_DIR"' EXIT
+ln -s /usr/lib/x86_64-linux-gnu/libvulkan.so.1 "$VK_LINK_DIR/libvulkan.so"
+# LIBRARY_PATH (unlike RUSTFLAGS) keeps the rustflags from .cargo/config.toml.
+export LIBRARY_PATH="$VK_LINK_DIR${LIBRARY_PATH:+:$LIBRARY_PATH}"
+# Variables like GGML_* or LLAMA_* change how whisper.cpp / llama.cpp are configured;
+# the release build never inherits them.
+for v in $(env | grep -oE '^(GGML|LLAMA|CMAKE|CUDA|OMP|KMP)[A-Za-z0-9_]*'); do unset "$v"; done
+cargo build --release --features "audio-playback tray-icon vulkan"
+# The integrated AI runs llama.cpp in its own process (scrivano-llm), so the app never
+# links a second copy of ggml. Vulkan with automatic CPU fallback.
+cargo build --release -p scrivano-llm --features vulkan
 
 # Step 2: Prepare snap directory
 echo ""
 echo "[2/4] Preparing snap directory..."
 mkdir -p snap/dist-bin
-mkdir -p snap/models
 mkdir -p snap/wrapper
 cp target/release/scrivano snap/dist-bin/
+# The app looks for the AI engine next to its own executable.
+cp target/release/scrivano-llm snap/dist-bin/
 chmod +x snap/wrapper/scrivano-wrapper
-for model in models/*.bin; do
-  [ -f "$model" ] && cp "$model" snap/models/ || true
-done
+# Model weights are not bundled: the app downloads them on demand.
 
 # Step 3: Build snap in destructive mode (builds on host)
 echo ""

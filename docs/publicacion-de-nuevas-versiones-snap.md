@@ -29,7 +29,7 @@ snapcraft register scrivano
   - `models/ggml-small-q5_1.bin`
 
 - Icono del snap presente en:
-  - `snap/gui/icon.png`
+  - `snap/gui/icon.svg`
 
 ---
 
@@ -151,10 +151,10 @@ Subir manualmente en:
 
 Imágenes recomendadas del proyecto:
 
-- `screenshots/1.png`
-- `screenshots/2.png`
-- `screenshots/3.png`
-- `screenshots/4.png`
+- `screenshots/en/light/01-library-summary.png`
+- `screenshots/en/light/02-recording.png`
+- `screenshots/en/light/04-tasks.png`
+- `screenshots/en/light/05-ask-this-meeting.png`
 
 ---
 

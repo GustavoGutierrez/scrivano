@@ -45,10 +45,10 @@ Este comando:
 1. Ve a: https://dashboard.snapcraft.io/snaps/scrivano/
 2. Click en la pestaña **"Listing"**
 3. Sube las 4 screenshots desde `screenshots/`:
-   - `screenshots/1.png`
-   - `screenshots/2.png`
-   - `screenshots/3.png`
-   - `screenshots/4.png`
+   - `screenshots/en/light/01-library-summary.png`
+   - `screenshots/en/light/02-recording.png`
+   - `screenshots/en/light/04-tasks.png`
+   - `screenshots/en/light/05-ask-this-meeting.png`
 4. Click en **"Save changes"**
 
 ### Paso 5: Agregar Metadatos Adicionales (Opcional)

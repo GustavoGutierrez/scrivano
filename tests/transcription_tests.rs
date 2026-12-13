@@ -16,7 +16,8 @@ const LONG_BENCHMARK_STATUS: &str = "post-release/performance-lab only";
 #[test]
 #[ignore = "requiere modelo Whisper en models/ggml-small.bin"]
 fn integration_transcribe_silence() {
-    let ctx = init_whisper("models/ggml-small.bin");
+    let (ctx, _backend) =
+        init_whisper("models/ggml-small.bin", false).expect("Whisper model must load");
     let silence = vec![0.0_f32; 16_000 * 3];
     let result = transcribe(&ctx, &silence, |_| {});
     assert!(result.is_ok());
@@ -25,7 +26,8 @@ fn integration_transcribe_silence() {
 #[test]
 #[ignore = "requiere modelo Whisper en models/ggml-small.bin"]
 fn integration_transcribe_short_audio() {
-    let ctx = init_whisper("models/ggml-small.bin");
+    let (ctx, _backend) =
+        init_whisper("models/ggml-small.bin", false).expect("Whisper model must load");
     // ~2 segundos de audio con señal sederhana (sin silencios)
     let audio: Vec<f32> = (0..32_000)
         .map(|i| ((i as f32 * 0.05).sin() * 0.3).abs())
@@ -51,7 +53,7 @@ fn integration_real_bounded_benchmark_writes_report() {
         "missing model file: {model_path}"
     );
 
-    let ctx = init_whisper(model_path);
+    let (ctx, _backend) = init_whisper(model_path, false).expect("Whisper model must load");
     let durations_sec = bounded_release_gate_durations();
     let mut rows = Vec::new();
 
@@ -105,7 +107,7 @@ fn integration_real_10_30_60_post_stop_benchmark_writes_report() {
         "missing model file: {model_path}"
     );
 
-    let ctx = init_whisper(model_path);
+    let (ctx, _backend) = init_whisper(model_path, false).expect("Whisper model must load");
     let durations_min = [10_u32, 30_u32, 60_u32];
     let chunk_backlog_sec = 30_u32;
     let mut rows = Vec::new();
@@ -277,7 +279,12 @@ mod language_tests {
 
     #[test]
     fn test_unknown_language_returns_none() {
-        assert_eq!(TranscriptionLanguage::from_code("fr"), None);
+        // French is offered since Ajustes → Transcripción lists more languages.
+        assert_eq!(
+            TranscriptionLanguage::from_code("fr"),
+            Some(TranscriptionLanguage::French)
+        );
+        assert_eq!(TranscriptionLanguage::from_code("xx"), None);
         assert_eq!(TranscriptionLanguage::from_code("invalid"), None);
     }
 }

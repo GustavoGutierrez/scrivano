@@ -52,27 +52,18 @@ where
     // Check Ollama availability
     let client = ollama::OllamaClient::default_client();
     if !client.is_available() {
-        eprintln!("[ollama_block] Ollama no disponible, devolviendo transcript original");
         progress_cb(0, 1, 100);
         return Ok(transcript.to_string());
     }
 
     // Short transcript: delegate to single-shot
     if transcript.len() <= 2000 {
-        eprintln!(
-            "[ollama_block] Transcript corto ({} chars), usando single-shot",
-            transcript.len()
-        );
         return ollama::improve_transcript(model, transcript, |_| {}, custom_prompt);
     }
 
     // Split into blocks
     let blocks = split_into_blocks(transcript, segments, block_minutes);
     let total_blocks = blocks.len();
-    eprintln!(
-        "[ollama_block] Transcript dividido en {} bloques (~{} min c/u)",
-        total_blocks, block_minutes
-    );
 
     if total_blocks == 0 {
         progress_cb(0, 1, 100);
@@ -84,13 +75,6 @@ where
     let mut previous_context: Option<String> = None;
 
     for (idx, block_text) in blocks.iter().enumerate() {
-        eprintln!(
-            "[ollama_block] Procesando bloque {}/{} ({} chars)",
-            idx + 1,
-            total_blocks,
-            block_text.len()
-        );
-
         // Report progress: block start
         progress_cb(idx, total_blocks, 0);
 
@@ -129,21 +113,7 @@ where
     let final_text = merge_corrected_blocks(&blocks, &results);
     let all_failed = results.iter().all(|r| r.corrected_text.is_none());
 
-    eprintln!(
-        "[ollama_block] Corrección completada: {} blocks, {} corregidos, {} fallidos",
-        total_blocks,
-        results
-            .iter()
-            .filter(|r| r.corrected_text.is_some())
-            .count(),
-        results
-            .iter()
-            .filter(|r| r.corrected_text.is_none())
-            .count(),
-    );
-
     if all_failed {
-        eprintln!("[ollama_block] Todos los bloques fallaron, devolviendo original");
         return Ok(transcript.to_string());
     }
 
@@ -158,35 +128,41 @@ fn try_correct_block(
     prompt: &str,
 ) -> (Option<String>, Option<String>) {
     // First attempt
-    match client.generate_non_streaming(prompt, model) {
-        Ok(text) => {
-            let cleaned = text.trim().to_string();
-            if cleaned.is_empty() {
-                return (None, Some("Respuesta vacía".to_string()));
-            }
-            return (Some(cleaned), None);
-        }
-        Err(e) => {
-            eprintln!(
-                "[ollama_block] Primer intento falló: {}. Reintentando...",
-                e
+    if let Ok(text) = client.generate_non_streaming(prompt, model) {
+        let cleaned = text.trim().to_string();
+        if cleaned.is_empty() {
+            return (
+                None,
+                Some(crate::tr!(es: "Respuesta vacía", en: "Empty response").to_string()),
             );
         }
+        return (Some(cleaned), None);
     }
 
     // Retry after 1 second
     std::thread::sleep(std::time::Duration::from_secs(1));
-    eprintln!("[ollama_block] Reintentando bloque...");
 
     match client.generate_non_streaming(prompt, model) {
         Ok(text) => {
             let cleaned = text.trim().to_string();
             if cleaned.is_empty() {
-                return (None, Some("Respuesta vacía en reintento".to_string()));
+                return (
+                    None,
+                    Some(
+                        crate::tr!(
+                            es: "Respuesta vacía en reintento",
+                            en: "Empty response on retry"
+                        )
+                        .to_string(),
+                    ),
+                );
             }
             (Some(cleaned), None)
         }
-        Err(e) => (None, Some(format!("Falló tras reintento: {}", e))),
+        Err(e) => (
+            None,
+            Some(crate::trf!(es: "Falló tras reintento: {e}", en: "Failed after retry: {e}")),
+        ),
     }
 }
 
@@ -236,21 +212,22 @@ pub fn split_into_blocks(
     blocks
 }
 
-/// Cap block text at 4096 characters to respect model context limits.
+/// Maximum characters of one block (model context limit).
+const BLOCK_MAX_CHARS: usize = 4096;
+
+/// Caps block text at [`BLOCK_MAX_CHARS`] characters, cutting at the last space when
+/// there is one. Counts characters, never bytes, so accented text never splits a
+/// character (byte slicing used to panic on Spanish text).
 fn cap_block_text(text: &str) -> String {
-    if text.len() <= 4096 {
-        text.to_string()
-    } else {
-        // Truncate at last word boundary before 4096
-        let mut end = 4096;
-        while end > 0 && text.as_bytes().get(end).is_some_and(|&b| b != b' ') {
-            end -= 1;
-        }
-        if end == 0 {
-            end = 4096; // No word boundary found, cut at 4096
-        }
-        text[..end].trim_end().to_string()
-    }
+    let Some((limit, _)) = text.char_indices().nth(BLOCK_MAX_CHARS) else {
+        return text.to_string();
+    };
+    let head = &text[..limit];
+    let end = match head.rfind(' ') {
+        Some(space) if space > 0 => space,
+        _ => limit,
+    };
+    head[..end].trim_end().to_string()
 }
 
 // ── Block merging ─────────────────────────────────────────────────────────────
@@ -285,6 +262,7 @@ pub fn merge_corrected_blocks(original_blocks: &[String], results: &[BlockResult
 /// `previous_context` is the last ~200 chars of the previous block (for continuity).
 pub fn build_block_prompt(block_text: &str, previous_context: Option<&str>) -> String {
     let mut prompt = String::from(
+        // AI prompt (not interface text). i18n-ignore
         "Eres un corrector de transcripciones de audio. Corrige SOLO el siguiente fragmento.\n\
          Reglas:\n\
          1. Corrige errores ortográficos y gramaticales.\n\
@@ -297,14 +275,15 @@ pub fn build_block_prompt(block_text: &str, previous_context: Option<&str>) -> S
 
     if let Some(ctx) = previous_context {
         if !ctx.trim().is_empty() {
+            // i18n-ignore
             prompt.push_str("\n\n[Contexto previo (solo referencia, NO incluir en salida):]\n");
             prompt.push_str(ctx);
         }
     }
 
-    prompt.push_str("\n\n[Fragmento a corregir:]\n");
+    prompt.push_str("\n\n[Fragmento a corregir:]\n"); // i18n-ignore
     prompt.push_str(block_text);
-    prompt.push_str("\n\nTexto corregido:");
+    prompt.push_str("\n\nTexto corregido:"); // i18n-ignore
 
     prompt
 }
@@ -322,6 +301,19 @@ mod tests {
             end_sec: end,
             text: text.to_string(),
         }
+    }
+
+    #[test]
+    fn cap_block_text_counts_characters_not_bytes() {
+        // Accented text: byte 4096 falls inside a two-byte character.
+        let text = format!("a{}", "é".repeat(5000));
+        let capped = cap_block_text(&text);
+        assert_eq!(capped.chars().count(), 4096);
+        let words = "acción ".repeat(1000);
+        let capped = cap_block_text(&words);
+        assert!(capped.chars().count() <= 4096);
+        assert!(capped.ends_with("acción"), "cut at a word boundary");
+        assert_eq!(cap_block_text("corto"), "corto");
     }
 
     // ── 1.2: split_into_blocks tests ─────────────────────────────────────────

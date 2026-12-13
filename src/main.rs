@@ -1,25 +1,10 @@
+use std::sync::Arc;
+
 use scrivano::audio_devices::AppSettings;
-use scrivano::transcription::init_whisper;
-use scrivano::ui::App;
-
-#[cfg(feature = "tray-icon")]
-use tray_icon::{Icon, TrayIconBuilder};
-
-#[cfg(feature = "tray-icon")]
-fn create_tray_icon() -> tray_icon::TrayIcon {
-    use image::{ImageBuffer, Rgba};
-    let mut img = ImageBuffer::<Rgba<u8>, Vec<u8>>::new(16, 16);
-    for pixel in img.pixels_mut() {
-        pixel.0 = [30, 180, 60, 255];
-    }
-    let icon = Icon::from_rgba(img.into_raw(), 16, 16).expect("Failed to create tray icon");
-
-    TrayIconBuilder::new()
-        .with_icon(icon)
-        .with_tooltip("Scrivano")
-        .build()
-        .expect("Failed to build tray icon")
-}
+use scrivano::coordinator::Command;
+use scrivano::recording_control::{ControlHub, Origin};
+use scrivano::single_instance::{self, Role};
+use scrivano::ui::{App, LOGO_PNG};
 
 fn main() -> eframe::Result<()> {
     if std::env::args()
@@ -30,21 +15,74 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    // A second launch brings the running window to the front and exits. Problems with
+    // the lock or the socket never prevent opening Scrivano.
+    let instance = match single_instance::acquire(&single_instance::default_dir()) {
+        Ok(Role::Primary(primary)) => Some(primary),
+        Ok(Role::Delivered) => {
+            eprintln!("[main] Scrivano ya está abierto: se muestra su ventana.");
+            return Ok(());
+        }
+        Ok(Role::Unreachable(e)) => {
+            eprintln!("[main] Scrivano ya está abierto pero no responde ({e}).");
+            return Ok(());
+        }
+        Err(e) => {
+            eprintln!("[main] Sin control de instancia única: {e}");
+            None
+        }
+    };
+
     let settings = AppSettings::load();
-    let model_path = settings.whisper_model.clone();
+    // Before any window text (tray menu, notifications) is built.
+    scrivano::i18n::set_lang(settings.ui_language.resolve());
+    scrivano::capture::loudness::set_voice_clarity(settings.voice_clarity);
+    let hub = Arc::new(ControlHub::new(settings.tray_icon_mode));
+    if let Some(primary) = instance {
+        let hub = hub.clone();
+        if let Err(e) = primary.serve(move |_show| {
+            hub.dispatch(Command::Show, Origin::Instance);
+        }) {
+            eprintln!("[main] Sin control de instancia única: {e}");
+        }
+    }
 
-    eprintln!("[main] Cargando modelo: {}", model_path);
-    let ctx = init_whisper(&model_path);
+    // The speech model is loaded when there is something to transcribe (and released
+    // after a quiet minute), so the window opens at once. Without a model the app
+    // still records; "Estado y ayuda" and the assistant offer the download.
+    eprintln!("[main] Modelo de transcripción: {}", settings.whisper_model);
 
-    #[cfg(feature = "tray-icon")]
-    let _tray = create_tray_icon();
+    // The tray runs on its own thread and only talks to the hub; without it, recording
+    // works the same (the window minimizes instead of hiding).
+    #[cfg(all(target_os = "linux", feature = "tray-icon"))]
+    let tray = scrivano::tray::spawn(hub.clone());
+    #[cfg(not(all(target_os = "linux", feature = "tray-icon")))]
+    eprintln!("[main] Bandeja del sistema deshabilitada (compila con la feature 'tray-icon')");
 
-    #[cfg(not(feature = "tray-icon"))]
-    eprintln!("[main] Tray icon deshabilitado (compila sin feature 'tray-icon')");
+    let mut viewport = eframe::egui::ViewportBuilder::default()
+        .with_title("Scrivano")
+        .with_app_id("scrivano")
+        .with_inner_size([1280.0, 820.0])
+        .with_min_inner_size([640.0, 480.0]);
+    match eframe::icon_data::from_png_bytes(LOGO_PNG) {
+        Ok(icon) => viewport = viewport.with_icon(icon),
+        Err(e) => eprintln!("[main] No se pudo cargar el icono de la ventana: {}", e),
+    }
+    let options = eframe::NativeOptions {
+        viewport,
+        // Let eframe report the OS theme where winit knows it; the app also asks the
+        // desktop (gsettings) and applies its own palette (see ui::shell::sync_theme).
+        follow_system_theme: true,
+        default_theme: eframe::Theme::Dark,
+        ..Default::default()
+    };
 
-    eframe::run_native(
+    let result = eframe::run_native(
         "Scrivano",
-        eframe::NativeOptions::default(),
-        Box::new(move |_cc| Box::new(App::new(ctx, settings))),
-    )
+        options,
+        Box::new(move |cc| Box::new(App::new(cc, settings, hub))),
+    );
+    #[cfg(all(target_os = "linux", feature = "tray-icon"))]
+    drop(tray);
+    result
 }

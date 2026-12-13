@@ -1,14 +1,23 @@
+[workspace]
+# The embedded LLM runs in its own binary (`scrivano-llm`): whisper-rs and llama-cpp-2
+# each vendor ggml, so linking both into one binary would duplicate its symbols.
+# `cargo build` at the root builds only the app; `--workspace` builds the sidecar too.
+members = [".", "crates/scrivano-llm-protocol", "crates/scrivano-llm"]
+resolver = "2"
+
 [package]
 name = "scrivano"
-version = "1.5.0"
+version = "2.0.0"
+license = "MIT"
 edition = "2021"
 
 [dependencies]
 libpulse-binding = "2"
 whisper-rs = "0.15"
+# Only used (with `cuda`) to query ggml GPU devices; must match whisper-rs's sys crate.
+whisper-rs-sys = { version = "0.14", optional = true }
 egui = "0.27"
 eframe = "0.27"
-tray-icon = { version = "0.15", optional = true }
 anyhow = "1"
 image = "0.25"
 thiserror = "1"
@@ -17,10 +26,34 @@ toml = "0.8"
 serde = { version = "1", features = ["derive"] }
 ureq = { version = "2", features = ["json"] }
 serde_json = "1"
+# Messages exchanged with the embedded LLM sidecar (serde only, no llama.cpp).
+scrivano-llm-protocol = { path = "crates/scrivano-llm-protocol" }
+# SHA-256 of downloaded models (already built for rustls, so it adds nothing).
+ring = "0.17"
 rusqlite = { version = "0.31", features = ["bundled"] }
 hound = "3.5"
+# Live spectrum of the capture tracks (spec §5).
+rustfft = "6.4"
 rodio = { version = "0.19", optional = true }
-egui-phosphor = "0.5.0"
+egui-phosphor = { version = "0.5.0", features = ["regular", "fill"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# Raising a minimized window from another thread (eframe stops `update` while minimized).
+x11rb = "0.13"
+raw-window-handle = "0.6"
+# Checking base URLs of remote AI providers (already used by ureq).
+url = "2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# System tray over D-Bus (StatusNotifierItem through ksni): no GTK main loop needed.
+tray-icon = { version = "0.28", optional = true, default-features = false, features = ["ksni"] }
+# Checking that a tray host really shows the icon (StatusNotifierWatcher over D-Bus).
+zbus = { version = "5", optional = true, default-features = false, features = ["async-io", "blocking-api"] }
+# Native folder chooser through the XDG Desktop Portal (works inside strict snaps via
+# the `desktop` plug; no GTK). Driven by a blocking async-io executor on a worker thread.
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "file_chooser"] }
+async-io = "2"
+# API keys and sign-in tokens in the desktop keyring (Secret Service over D-Bus, pure Rust).
+keyring = { version = "3.6", default-features = false, features = ["async-secret-service", "async-io", "crypto-rust"] }
 
 [dev-dependencies]
 tempfile = "3"
@@ -28,7 +61,13 @@ tempfile = "3"
 [features]
 default = ["audio-playback"]
 audio-playback = ["dep:rodio"]
-tray-icon = ["dep:tray-icon"]
+tray-icon = ["dep:tray-icon", "dep:zbus"]
+# NVIDIA GPU acceleration for Whisper. Requires the CUDA toolkit at build time
+# and an NVIDIA driver at runtime. Not enabled by default (the snap is CPU-only).
+cuda = ["whisper-rs/cuda", "dep:whisper-rs-sys"]
+# Vendor-neutral GPU acceleration (NVIDIA, AMD, Intel) through the system's
+# Vulkan driver. Used by the snap. Building needs the Vulkan SDK (glslc).
+vulkan = ["whisper-rs/vulkan", "dep:whisper-rs-sys"]
 
 [lib]
 name = "scrivano"

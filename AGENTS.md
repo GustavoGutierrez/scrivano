@@ -47,15 +47,13 @@ Some features require system libraries:
 - **Audio capture**: Requires `libpulse-dev` (PulseAudio) or PipeWire development headers
 - **Whisper compilation**: Requires `libclang-dev`
 - **Audio playback (rodio)**: Requires `libasound2-dev` (ALSA)
-- **Whisper models**: Download ggml-small.bin or ggml-medium.bin to `models/` directory
+- **Whisper models**: Not bundled. The app downloads them on demand (catalog in `src/models/catalog.rs`, pinned to a Hugging Face commit and verified by SHA-256) into `~/.local/share/scrivano/models` (`$SNAP_USER_COMMON/models` inside the snap). Files in an older `models/` folder are still found.
 
 ```bash
 # On Debian/Ubuntu - Full dependencies for all features
 sudo apt install libpulse-dev libasound2-dev libclang-dev
 
-# Download Whisper model
-mkdir -p models
-# Copy ggml-small.bin or ggml-medium.bin from whisper.cpp to models/
+# Whisper models: download them from the app (assistant or Ajustes > Transcripción)
 ```
 
 #### Feature Flags
@@ -245,25 +243,31 @@ pub struct AppState {
 ## Project Structure
 
 ```
-Scrivano/
-├── Cargo.toml
-├── models/
-│   └── ggml-small.bin        # Whisper model (user-provided)
+scrivano/
+├── Cargo.toml                # Workspace: the app + the LLM sidecar crates
+├── crates/
+│   ├── scrivano-llm/         # Sidecar binary with llama.cpp (integrated AI)
+│   └── scrivano-llm-protocol/# Messages between the app and the sidecar
 ├── src/
 │   ├── main.rs               # Entry point
-│   ├── audio.rs              # Audio capture (PulseAudio/PipeWire)
+│   ├── i18n.rs               # Interface language (es/en): tr!/trf!/trn!, dates
+│   ├── capture/              # Dual-track capture (PulseAudio/PipeWire), meters, spectrum
+│   ├── models/               # Model catalog, verified downloads, machine profile
+│   ├── notebook/             # AI notes: prompts, extraction, validation, ask, voices
+│   ├── ui/                   # egui screens and components (see design-system rules)
 │   ├── transcription.rs      # Whisper integration
-│   ├── ui.rs                 # egui UI
-│   ├── ollama.rs             # Ollama client
 │   ├── database.rs           # SQLite persistence
-│   └── export.rs             # Export functionality
-├── assets/
-│   ├── favicons/             # App icons
-│   └── logo.png              # App logo
+│   ├── export.rs             # Export (MD, TXT, SRT, VTT, JSON, CSV)
+│   └── health.rs             # "Status & help" checks
+├── tests/                    # Integration tests (incl. i18n_audit.rs)
+├── assets/                   # Logo (Scrivano.svg), favicons, banner
 ├── PRPs/                     # Product Requirement Documents
 ├── openspec/                 # SDD specifications
 └── AGENTS.md                 # This file
 ```
+
+Whisper models are downloaded on demand by the app (Ajustes → Transcripción / the
+first-run assistant) into `~/.local/share/scrivano/models`.
 
 ---
 
@@ -271,12 +275,24 @@ Scrivano/
 
 | Crate | Version | Purpose |
 |-------|---------|---------|
-| egui / eframe | 0.27+ | UI framework |
-| whisper-rs | 0.15+ | Whisper transcription |
-| tray-icon | 0.15+ | System tray |
+| egui / eframe | 0.27 | UI framework |
+| whisper-rs | 0.15 | Whisper transcription |
+| llama-cpp-2 (sidecar) | see `crates/scrivano-llm` | Integrated local AI |
+| tray-icon | 0.28 (feature `tray-icon`) | System tray (StatusNotifierItem) |
 | libpulse-binding | 2 | Audio capture |
 | rusqlite | 0.31 | SQLite database |
-| anyhow | 1.0 | Error handling |
+| chrono | 0.4 | Dates |
+| anyhow / thiserror | 1 | Error handling |
+
+---
+
+## Interface language
+
+The UI is bilingual (Spanish and English). Every user-facing string uses
+`tr!(es: "…", en: "…")`, `trf!` (templates) or `trn!` (plurals) from `src/i18n.rs`;
+`tests/i18n_audit.rs` fails on missing/untranslated pairs and on Spanish literals that
+bypass the macros. Mark data that only looks like copy (stored values, parse tokens, AI
+prompts) with `// i18n-ignore`.
 
 ---
 
@@ -389,6 +405,6 @@ This project includes specialized skills for common workflows:
 | `security-release-gate` | "push main", "release", "publish", "snap upload", "tag release" | Mandatory security gate for publication workflows; blocks on critical findings |
 | `prp-writer` | " PRP", "product requirements", "create PRP" | Generate Product Requirements Prompts for new features |
 | `rust-engineer` | Rust development, ownership/borrowing, async/tokio | Idiomatic Rust patterns, memory safety, async applications |
-| `ui-redesign-scrivano` | "rediseñar UI", "implementar diseño", "componentes visuales", "tema nebula", "crear componente", "nueva funcionalidad UI", "modificar interfaz" | Implements and enforces the Nebula Dark design system for ALL UI work — new features, modifications, and visual fixes |
+| `ui-redesign-scrivano` | "rediseñar UI", "implementar diseño", "componentes visuales", "tema claro", "tema oscuro", "crear componente", "nueva funcionalidad UI", "modificar interfaz" | Implements and enforces the light/dark meeting-notebook design system for ALL UI work — new features, modifications, and visual fixes |
 
 **Loading skills**: Use the `skill` tool with the skill name when a matching task is identified.

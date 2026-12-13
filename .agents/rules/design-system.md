@@ -1,242 +1,199 @@
 # Scrivano Design System — MANDATORY Rules
 
 > **ENFORCEMENT LEVEL: ABSOLUTE**
-> These rules apply to ALL UI changes in any file under `src/ui/`.
-> No agent, subagent, or human may override these without explicit approval
-> documented in a PRP. Violations are bugs, not style preferences.
+> These rules apply to ALL UI changes in any file under `src/ui/` and `src/ui.rs`.
+> No agent, subagent, or human may override them without approval documented in a PRP.
+> Violations are bugs, not style preferences.
+>
+> Source of truth: `PRPs/prp-design-system-meeting-notebook.md` ("meeting notebook" system,
+> light and dark). It supersedes the former "Nebula Dark" system.
 
 ---
 
-## Rule 1: Color Palette is IMMUTABLE
+## Rule 1: Colours come ONLY from the palette
 
-### Background Hierarchy (deepest → surface)
+`src/ui/theme.rs` defines `Palette::LIGHT` and `Palette::DARK`. Code reads the active palette
+at runtime:
 
-```
-BG_VOID           #090A0F   Root window background
-BG_NEBULA         #131620   Panels, sidebar
-BG_STARDUST       #1A1F2E   Cards, content surfaces
-BG_STARDUST_HOVER #202637   Card/row hover state
-BG_ECLIPSE        #2A3045   Borders, separators, strokes
-```
-
-### Accent Colors (semantic roles)
-
-```
-ACCENT_CYAN          #00D4FF   Primary: actions, selection, focus
-ACCENT_CYAN_HOVER    #33DEFF   Primary hover
-ACCENT_CYAN_DIM      #00A0C8   Primary pressed/disabled
-ACCENT_PURPLE        #A855F7   Secondary: AI features, magic, highlights
-ACCENT_PURPLE_HOVER  #BC73FA   Secondary hover
-ACCENT_PURPLE_DIM    #823CD2   Secondary pressed
-ACCENT_EMERALD       #10B981   Success: recording active, confirmed
-ACCENT_EMERALD_HOVER #34D399   Success hover
-ACCENT_AMBER         #F59E0B   Warning: pending, attention
-ACCENT_CRIMSON       #EF4444   Danger: stop, delete, error
-ACCENT_CRIMSON_HOVER #F86464   Danger hover
+```rust
+let p = palette(ui);            // resolved from ui.visuals().dark_mode
+ui.label(RichText::new("…").color(p.text_secondary));
 ```
 
-### Text Colors (verified WCAG AA)
+| Token | Role | Light | Dark |
+|---|---|---|---|
+| `bg` | Window and panel background | #F3F6F8 | #101417 |
+| `surface` | Cards, sidebar, inputs, popups | #FFFFFF | #191F23 |
+| `surface_hover` | Hovered rows and controls | #E8EEF1 | #232B31 |
+| `surface_pressed` | Pressed rows and controls | #D9E2E7 | #2D373E |
+| `border` | Card borders, separators | #D5DDE2 | #2E383F |
+| `border_strong` | Control borders (inputs, secondary buttons) | #7A8995 | #6C7B86 |
+| `text` | Body and headings | #16232A | #F3F6F7 |
+| `text_secondary` | Metadata, hints | #495866 | #B1BEC7 |
+| `action` / `_hover` / `_pressed` | Primary action, accent text, links | #006643 / #005538 / #00442D | #45E3A0 / #6CEBB6 / #2FC486 |
+| `on_action` | Text on `action` | #FFFFFF | #09241B |
+| `selection` | Selected row or nav item | #DDF3E8 | #153F33 |
+| `text_selection` | Selected-text highlight (translucent, painted over the glyphs by egui) | `action` at 60 % | `action` at 30 % |
+| `highlight` | Search matches behind text (transcript) | #FBE6A2 | #5C4600 |
+| `focus` | Keyboard focus ring | #006643 | #63EDB3 |
+| `info` | System and informational states | #11689B | #68C4FF |
+| `destructive` / `_hover` / `_pressed` | Delete and discard | #B52233 / #9C1B2B / #821523 | #FF8187 / #FF9CA1 / #E86A71 |
+| `on_destructive` | Text on `destructive` | #FFFFFF | #2B080B |
+| `warning` | Warnings, favourite star | #8A5A00 | #F5B83D |
+| `track_mic` / `track_system` | Audio tracks, spectrum | #008758 / #11689B | #45E3A0 / #68C4FF |
+
+- NEVER write `Color32::from_rgb`, `from_gray` or hex values outside `src/ui/theme.rs`.
+- To add a token, add it to BOTH palettes, to this table and to the contrast tests, all in
+  the same change.
+- State is never conveyed by colour alone. Pair it with an icon or text.
+
+## Rule 2: Contrast is tested, not eyeballed
+
+Tests in `src/ui/theme.rs` must keep passing:
+
+- `text` and `text_secondary` ≥ **4.5:1** on `bg`, `surface` and `surface_hover`.
+- `on_action` on every `action*` state, and `on_destructive` on every `destructive*` state,
+  ≥ **4.5:1**.
+- `action`, `destructive`, `info` and `warning` used as text ≥ **4.5:1** on `bg` and `surface`.
+- `focus`, `border_strong` and the track colours ≥ **3:1** (non-text UI, WCAG 1.4.11).
+
+## Rule 3: Type, spacing and shape come from constants
+
+| Group | Constants |
+|---|---|
+| Type | `FONT_TITLE` 26, `FONT_SECTION` 18, `FONT_BODY` 15, `FONT_META` 13, `ICON_SIZE` 18, `ICON_SIZE_LARGE` 40 |
+| Spacing | `SPACE_4`, `SPACE_8`, `SPACE_12`, `SPACE_16`, `SPACE_24`, `SPACE_32` |
+| Shape | `RADIUS` 8, `RADIUS_PILL` 12, `BORDER_WIDTH` 1, `FOCUS_WIDTH` 2 |
+| Targets | `MIN_TARGET` 36 (minimum height of every interactive control), `ROW_HEIGHT` 64 |
+| Layout | `SIDEBAR_DEFAULT/MIN/MAX_WIDTH` 300/240/380, `NARROW_WINDOW_WIDTH` 960, `CONTENT_MAX_WIDTH` 880, `FIELD_MAX_WIDTH` 420, `MENU_WIDTH`, `HELP_TIP_WIDTH` 320, `ONBOARDING_WIDTH` 640, `DIALOG_WIDTH` 600, `SPECTRUM_HEIGHT`, `LOGO_SIZE` |
+| Live tracks | `WAVEFORM_HEIGHT` 44, `LEVEL_METER_WIDTH` 112, `LEVEL_METER_HEIGHT` 16, `LEVEL_METER_SEGMENTS` 14, `LEVEL_READOUT_WIDTH` 72, `VIZ_BAR_FILL` 0.68 |
+
+- Text helpers: `title`, `section`, `body`, `body_secondary(ui, …)`, `meta(ui, …)`, `icon(glyph)`.
+- NEVER use a font size below **12**, and never write literal sizes in `.size(N)`,
+  `add_space(N)` or `rounding(N)`.
+- Icons are Phosphor (`egui_phosphor::regular`; filled glyphs use `PHOSPHOR_FILL_FAMILY`).
+  No emoji, and no Unicode arrows or symbols the font may lack (for example "→").
+- egui has no bold weight. Emphasise with size or colour.
+
+## Rule 4: Every clickable shows the cursor and all four states
+
+Every interactive element MUST have:
+
+1. **The pointing-hand cursor** on hover. `ActionButton` and the wrappers already do this.
+   Any other egui widget (`TextEdit` excluded) must go through `components::clickable(resp)`.
+2. **A visible hover state** (`surface_hover`, or `action_hover` / `destructive_hover`).
+3. **A visible pressed state**, different from hover (`surface_pressed`, `*_pressed`, or a
+   stronger stroke).
+4. **A visible keyboard focus state**: a 2 pt `focus` ring (`paint_focus_ring`). Enter or
+   Space activates it.
+5. **A disabled state**: muted colours, no pointer cursor, tooltip still shown.
+6. **An accessible label.** Icon-only controls pass a tooltip, which also becomes their
+   `widget_info` label.
+
+The pure function `button_colors(palette, kind, state)` defines these colours and is
+unit-tested. Change it there, never per call site.
+
+## Rule 5: Use the component helpers (`src/ui/components.rs`)
+
+| Need | Helper |
+|---|---|
+| Main action of a screen (one per view) | `primary_button(ui, Some(icon), label)` |
+| Other actions | `secondary_button`, `ghost_button`, `ghost_icon_button(ui, icon, tooltip)` |
+| Destructive action | `danger_button`; in menus `danger_menu_item` |
+| Custom button (width, stretch, disabled, fill icon) | `ActionButton::new(kind, label).icon().tooltip().min_width().stretch().full_width().enabled().icon_family().icon_color()` |
+| Side navigation | `nav_item(ui, icon, label, selected)` |
+| Popup menu | `menu_button(ui, icon, label, tooltip, \|ui\| …)` + `menu_item` |
+| Borderless "⋯" row menu | `ghost_menu_button(ui, icon, tooltip, \|ui\| …)` → `(Response, open)` |
+| Escape closes a menu / context menu | `close_menu_on_escape(ui)` at the top of the menu body (built into `menu_button`) |
+| Icon + text (labels, metadata, status lines) | `icon_text(ui, icon, text, IconTextStyle::body/meta/section(..))`; separators `icon_text_separator` |
+| Tabs | `tab_bar(ui, &mut value, &[(v, icon, "Label")])` |
+| Search box with clear button | `search_field(ui, id, &mut query, hint, trailing)` |
+| Inline notice (info / warning / error, optional action) | `notice_banner(ui, NoticeKind, text, action)` → `NoticeResponse` |
+| Non-dismissable message inside a card | `callout(ui, NoticeKind, text)` |
+| Contextual help ("?" with tooltip + click popover) | `help_tip(ui, text)`; with a label `field_label_help(ui, label, help)`, with a card title `card_title_help(ui, icon, title, help)` |
+| Live level bar (no percentage) | `level_meter(ui, percent, color, accessible_label)` |
+| Capture track row (icon + name + device, state in words, waveform or spectrum, segmented meter, dBFS readout; numbers only with reduced motion; cleared while paused) | `recording::track_row(ui, &TrackMeterView, RowStyle)` — track colours `track_mic` / `track_system` |
+| Live waveform / spectrum bars (mirrored from the centre or from the bottom; silence draws only the baseline) | `viz::draw_bars(ui, values, color, mirrored, accessible)` |
+| Segmented level meter (RMS segments + held peak segment; top segments `warning` / `destructive`, always next to a number) | `viz::segmented_meter(ui, rms_dbfs, peak_dbfs, color, accessible)` + `viz::format_dbfs` |
+| Exclusive choice (2–4 options) | `segmented(ui, &mut value, &[(v, "Label")])` |
+| Exclusive choice with a one-line description per option | `radio_option(ui, selected, title, description)` |
+| Wrapping text beside a 36 pt control (time link, row button): first line centred on the control | `label_beside_target(ui, job)` (padding from `first_line_padding`) |
+| Text field | `text_input(ui, &mut text, width)` |
+| Dropdown | `combo_box(ui, id, text, width, \|ui\| …)` + `combo_option` |
+| Checkbox / collapsible / chip | `checkbox`, `collapsible`, `chip` |
+| Card / screen header / card title | `card_frame(ui).show(…)`, `screen_header`, `card_title` |
+| Field label and width | `field_label`, `field_width` |
+| Status, progress, empty state | `status_badge`, `progress_bar`, `empty_state` |
+| Single-line clipped painted text | `paint_text_clipped` |
+
+**Icon + text pairs: use `icon_text` (or a helper built on `icon_text_job`, such as
+`ActionButton`). Never place an icon and its text as two separate labels.** Separate labels
+of different sizes are centred by their boxes, not by their ink, which left Phosphor glyphs
+2–3.5 px below the text's cap-height centre. `icon_text_job` puts both into ONE layout job
+with `valign: Center`, which measured within ±1 px at 13/15/18 pt (light and dark). The
+Phosphor `FontTweak` is therefore left at its default (`y_offset_factor = 0`); a global
+offset would misalign every widget that is already correct.
+
+If a helper is missing, compose existing ones. Only when that is impossible, add a new
+helper to `components.rs`, using theme constants only, and list it here.
+
+## Rule 6: The theme is applied in ONE place
+
+- `components::apply_theme(ctx, ResolvedTheme)` sets visuals, text styles and spacing.
+  Only `App::sync_theme` (`src/ui/shell.rs`) calls it, and only when the key
+  `(resolved theme, eframe system theme)` changes. Never call it every frame.
+- `ThemeMode {System, Light, Dark}` (`src/appearance.rs`) persists as `theme_mode` in
+  `settings.toml`. System resolves from `gsettings`, then the eframe/winit theme, then Dark,
+  and re-checks when the window regains focus.
+- Fonts (Phosphor regular and fill) are installed once in `App::new`.
+
+## Rule 7: Layout and structure
+
+- Panel order in `update`: bottom recording strip, then the library `SidePanel`, then the
+  `CentralPanel`.
+- The sidebar collapses below `NARROW_WINDOW_WIDTH`. Content columns use
+  `CONTENT_MAX_WIDTH.min(ui.available_width())`.
+- Modules: `health.rs` ("Estado y ayuda": checks, permission guide, FAQ, sidebar health
+  indicator), `onboarding.rs` (first-run assistant), `shell.rs` (frame, theme sync, dialogs, shortcuts, notices), `library.rs`
+  (sidebar, virtualized list, row menus, selection, settings nav), `detail.rs` (header and
+  tabs), `transcript.rs` (transcript tab), `player.rs` (bottom audio player), `trash.rs`
+  (Papelera and purge dialog), `window.rs` (window policy while recording: hide or
+  minimize, show requests from the tray or a second launch, close dialog), `recording.rs`, `settings.rs`, `about.rs`, `viz.rs` (live waveform, spectrum and meters),
+  `actions.rs` / `lifecycle.rs` (side effects), `components.rs`, `theme.rs`.
+- Pure logic (search, grouping, selection, virtual rows, dates, theme resolution,
+  transcript timestamps and matches, waveform peaks, keyboard shortcuts, environment
+  checks, permission-opening strategies) lives outside `src/ui/` (`library_index.rs`,
+  `appearance.rs`, `transcript_view.rs`, `waveform.rs`, `shortcuts.rs`, `health.rs`,
+  `system_open.rs`) and is unit-tested. External programs run through
+  `process_util::run_with_timeout` (never block the UI thread).
+- Below `COMPACT_WIDTH` the detail header moves its metadata to a second line and the
+  player switches to its two-row layout; recording controls stay visible.
+- Mutating the database while rendering goes through a deferred action enum, for example
+  `RecordingAction`.
+
+## Rule 8: Copy
+
+- The UI is bilingual (Ajustes → Sistema → "Idioma de la interfaz": System / Español /
+  English). Every user-facing string goes through `tr!` / `trf!` / `trn!` (`src/i18n.rs`)
+  with both languages; counts always use `trn!` (singular only for exactly 1). The audit in
+  `tests/i18n_audit.rs` fails on empty or untranslated pairs and on Spanish literals that
+  bypass the macros (mark data, not copy, with `// i18n-ignore`).
+- Spanish copy is plain and neutral; English copy is natural and concise for
+  non-technical users (sentence case, not a literal translation). English is often
+  longer: check buttons, tabs and segmented controls at 1024×700 in both languages.
+- Dates and numbers follow the language (`i18n::format_date`, `format_decimal`).
+- Code, comments and tests are in English.
+- Confirmation dialogs name the object and the consequences (for example, the files that
+  get deleted). Escape cancels.
+
+## Enforcement checklist (before review)
 
 ```
-TEXT_STARLIGHT  #F1F5F9   Body text, headings (contrast ≥ 14:1)
-TEXT_MOON       #94A3B8   Secondary labels (contrast ≥ 5.5:1)
-TEXT_DUST       #64748B   Hints, placeholders (contrast ≥ 4.6:1)
-TEXT_WHITE      #FFFFFF   Text on accent button fills only
+□ No colour, font size, spacing or radius literals outside theme.rs
+□ All clickables: pointer, hover, pressed, focus, disabled, accessible label
+□ Helpers from components.rs used; new helpers documented in Rule 5
+□ Icon + text pairs go through icon_text / icon_text_job (no separate icon label)
+□ New colour pairs added to the contrast tests
+□ Checked in BOTH light and dark themes
+□ cargo fmt --check && cargo clippy --all-targets && cargo test
 ```
-
-### FORBIDDEN
-
-- Hardcoding `Color32::from_rgb(...)` values directly in UI code
-- Using colors outside this palette without documented justification
-- Changing semantic meaning of any color (e.g., cyan for danger, crimson for success)
-- Using different shades for the same semantic purpose across components
-
-If a new semantic state needs a color, add it to the palette WITH justification.
-
----
-
-## Rule 2: Typography Scale is IMMUTABLE
-
-| Level | Size | Weight | Purpose |
-|-------|------|--------|---------|
-| H1    | 28px | Bold   | Tab titles, section headers |
-| H2    | 20px | Bold   | Card titles, subsection headers |
-| H3    | 16px | Medium | Field labels, group headers |
-| Body  | 14px | Regular| General content, descriptions |
-| Caption| 12px | Regular| Auxiliary, timestamps, hints |
-
-### FORBIDDEN
-
-- Text below 12px — **ABSOLUTELY NEVER**. This is an accessibility violation.
-- More than 3 font sizes visible on screen simultaneously
-- Using `Strong` on Body or Caption to simulate a heading level
-- Skipping hierarchy levels (e.g., Body text directly under H1 without H2/H3)
-
-### REQUIRED
-
-- Every visible text element must use EXACTLY ONE of the 5 levels above
-- Font sizes are defined as constants `FONT_H1`, `FONT_H2`, etc. in `src/ui/theme.rs`
-- Use `RichText::new(text).size(FONT_*)` — never raw floats
-
----
-
-## Rule 3: Spacing System is IMMUTABLE
-
-| Token | Value | Usage |
-|-------|-------|-------|
-| `SPACING_SECTION` | 24px | Between major content sections |
-| `SPACING_CARD_PAD` | 20px | Internal card padding (horizontal) |
-| `SPACING_ELEMENT` | 12px | Between related UI elements |
-| `SPACING_TIGHT` | 8px | Between compact/inline elements |
-| `SPACING_MICRO` | 4px | Between icon+text, tiny gaps |
-
-### REQUIRED
-
-- Use spacing constants. Never hardcode `ui.add_space(7.0)` or similar.
-- Gaps between unrelated sections: `SPACING_SECTION`
-- Padding inside cards: `SPACING_CARD_PAD` (horizontal), 4px less for vertical
-- Gaps between siblings: `SPACING_ELEMENT`
-- Gaps between inline items: `SPACING_TIGHT`
-
----
-
-## Rule 4: Border Radii
-
-```
-ROUNDING_CARD    12px   Content cards, frames
-ROUNDING_BUTTON  10px   Action buttons
-ROUNDING_SMALL    6px   Badges, inputs, small items
-ROUNDING_PILL    20px   Status pills, tags
-```
-
-### REQUIRED
-
-- All cards and grouped frames use `ROUNDING_CARD`
-- Primary action buttons use `ROUNDING_BUTTON`
-- Never use `0.0` rounding on interactive elements
-
----
-
-## Rule 5: Component Patterns are MANDATORY
-
-### When creating or modifying UI, use the helper functions from `src/ui/components.rs`:
-
-| Need | Use |
-|------|-----|
-| Card container | `card_frame(ui)` |
-| Section title | `section_header(ui, icon, title, subtitle)` |
-| Accent button | `accent_button(ui, label, color, hover, size)` |
-| Status pill | `status_badge(ui, text, color)` |
-| Progress bar | `progress_bar(ui, pct, color, label)` |
-| Divider | `divider(ui)` |
-| Tech label | `tech_badge(ui, label, color)` |
-| Apply theme | `apply_nebula_theme(ctx)` in `update()` |
-
-### FORBIDDEN
-
-- Copy-pasting card layout code. Use `card_frame()`.
-- Manual progress bar painting. Use `progress_bar()`.
-- Custom color mixing for status. Use `status_badge()`.
-
----
-
-## Rule 6: Contrast — WCAG AA MANDATORY
-
-### Verified pairs (all others must be verified before use)
-
-| Foreground | Background | Ratio | Status |
-|------------|-----------|-------|--------|
-| TEXT_STARLIGHT | BG_VOID | 18.5:1 | AAA ✓ |
-| TEXT_STARLIGHT | BG_STARDUST | 14.2:1 | AAA ✓ |
-| TEXT_MOON | BG_VOID | 7.2:1 | AA ✓ |
-| TEXT_MOON | BG_STARDUST | 5.5:1 | AA ✓ |
-| TEXT_DUST | BG_VOID | 4.6:1 | AA ✓ |
-| TEXT_WHITE | ACCENT_CYAN | 1.5:1 | ⚠ Large bold only |
-| TEXT_WHITE | ACCENT_CRIMSON | 3.8:1 | ⚠ Large bold only |
-
-### RULES
-
-- Body text (14px) must have contrast ≥ 4.5:1
-- Large text (≥ 18px bold) must have contrast ≥ 3:1
-- TEXT_WHITE on accent backgrounds: only allowed on buttons with H3 (16px bold) or larger
-- TEXT_DUST on BG_STARDUST: ≥ 3.7:1 — only for large text, NOT for body text
-
----
-
-## Rule 7: Spectrum Visualizer — Do Not Degrade
-
-The audio spectrum is a core identity element. Changes must preserve:
-
-- 48 vertical bars, mirrored above/below centerline
-- 5-stop gradient: cyan → blue → purple → magenta → rose
-- Smooth animation: lerp factor 0.35 at 60fps, peak hold decay 0.92
-- Max bar height: 35px per side
-- Center reference line (subtle, BG_ECLIPSE)
-- Rounded bar tops using `ROUNDING_SMALL`
-
----
-
-## Rule 8: Layout Constraints
-
-| Constraint | Value |
-|------------|-------|
-| Settings content max width | 760px |
-| Settings field max width | 420px |
-| Settings sidebar width | 172px |
-| Main action button size | 320×56px |
-| Transcript max height (collapsed) | 150px |
-| Spectrum height | 90px |
-
----
-
-## Rule 9: Structure Rules
-
-### Module organization (REQUIRED)
-
-```
-src/ui/
-├── mod.rs          # Re-exports, module declarations
-├── theme.rs        # Color palette, typography, spacing constants
-├── components.rs   # Reusable widget helpers
-├── spectrum.rs     # Audio visualizer
-├── recording.rs    # Recording tab
-├── settings.rs     # Settings tab
-├── about.rs        # About tab
-└── app.rs          # App struct, eframe::App impl, tab routing
-```
-
-### FORBIDDEN
-
-- Single monolithic `ui.rs` file. UI code MUST be split into modules.
-- Mixing business logic with UI rendering. UI functions only consume data, never compute it.
-- Hardcoding layout values. Use constants from `theme.rs`.
-
----
-
-## Rule 10: Change Protocol
-
-Before ANY UI change:
-
-1. **Read** `.agents/rules/design-system.md` (this file)
-2. **Verify** the change doesn't violate any rule above
-3. **Use** existing component helpers — do not write raw painting unless no helper exists
-4. **Check** contrast if adding new color combinations
-5. **Run** `cargo fmt --check && cargo clippy --all-targets`
-6. **Test** visually: run the app and verify all states (normal, hover, active, disabled)
-
-If you need to ADD a color, spacing, or component pattern not covered by these rules:
-1. Propose it in the change description
-2. Add it to this rules file
-3. Add the constant to `src/ui/theme.rs`
-4. Document the rationale
-
----
-
-## Related Files
-
-- `src/ui/theme.rs` — Implementation of Rule 1-4 constants
-- `src/ui/components.rs` — Implementation of Rule 5 helpers
-- `src/ui/spectrum.rs` — Implementation of Rule 7 visualizer
-- `.agents/skills/ui-redesign-scrivano/SKILL.md` — Skill for UI development workflows
-- `PRPs/prp-ui-redesign.md` — Original redesign specification
-- `.agents/skills/ui-redesign-scrivano/references/design-spec.md` — Visual design reference

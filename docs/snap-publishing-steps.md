@@ -39,7 +39,7 @@ Este comando:
 2. Click en la pestaña **"Listing"**
 3. Sube las screenshots:
    - Click en **"Add screenshot"**
-   - Selecciona `screenshots/1.png`
+   - Selecciona `screenshots/en/light/01-library-summary.png`
    - Repite para las 4 screenshots
 4. Click en **"Save changes"**
 
