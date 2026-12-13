@@ -55,6 +55,10 @@ async-io = "2"
 # API keys and sign-in tokens in the desktop keyring (Secret Service over D-Bus, pure Rust).
 keyring = { version = "3.6", default-features = false, features = ["async-secret-service", "async-io", "crypto-rust"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# API keys and sign-in tokens in the macOS Keychain.
+keyring = { version = "3.6", default-features = false, features = ["apple-native"] }
+
 [dev-dependencies]
 tempfile = "3"
 
