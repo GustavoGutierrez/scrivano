@@ -577,19 +577,44 @@ pub fn revoke(endpoints: &Endpoints, session: &Session) -> Result<(), ChatGptErr
 
 // ── Models and inference ─────────────────────────────────────────────────────
 
-/// `slug`s of a `/v1/models` reply of this flow (entries with `visibility == "list"`).
+/// Model ids of a `/v1/models` reply of this flow: the documented `models[].slug`
+/// (without the ones whose `visibility` is not `list`), or the usual `data[].id`.
 pub fn plan_models(list: &Value) -> Vec<String> {
-    list.get("models")
+    if let Some(models) = list.get("models").and_then(Value::as_array) {
+        return models
+            .iter()
+            .filter(|m| {
+                m.get("visibility")
+                    .and_then(Value::as_str)
+                    .is_none_or(|v| v == "list")
+            })
+            .filter_map(|m| m.get("slug").and_then(Value::as_str))
+            .map(str::to_string)
+            .collect();
+    }
+    list.get("data")
         .and_then(Value::as_array)
-        .map(|models| {
-            models
-                .iter()
-                .filter(|m| m.get("visibility").and_then(Value::as_str) == Some("list"))
-                .filter_map(|m| m.get("slug").and_then(Value::as_str))
+        .map(|data| {
+            data.iter()
+                .filter_map(|m| m.get("id").and_then(Value::as_str))
                 .map(str::to_string)
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// What a model-list reply looked like, for the log (keys and counts, never values).
+fn describe_models_reply(list: &Value) -> String {
+    let keys: Vec<&str> = list
+        .as_object()
+        .map(|o| o.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    let count = |key: &str| list.get(key).and_then(Value::as_array).map_or(0, Vec::len);
+    format!(
+        "keys={keys:?} models={} data={}",
+        count("models"),
+        count("data")
+    )
 }
 
 /// Models the plan offers. Sends no meeting text.
@@ -602,9 +627,16 @@ pub fn list_models(endpoints: &Endpoints, session: &Session) -> Result<Vec<Strin
         .set("Authorization", &format!("Bearer {}", session.access_token))
         .call();
     match reply {
-        Ok(r) => Ok(plan_models(
-            &r.into_json().map_err(|_| LlmError::BadResponse)?,
-        )),
+        Ok(r) => {
+            let list: Value = r.into_json().map_err(|_| LlmError::BadResponse)?;
+            let models = plan_models(&list);
+            eprintln!(
+                "[chatgpt] model list: {} usable ({})",
+                models.len(),
+                describe_models_reply(&list)
+            );
+            Ok(models)
+        }
         Err(ureq::Error::Status(code, _)) => Err(remote_status_error(code)),
         Err(ureq::Error::Transport(_)) => Err(LlmError::RemoteUnreachable),
     }
@@ -1131,6 +1163,18 @@ mod tests {
         ]});
         assert_eq!(plan_models(&list), ["gpt-5"]);
         assert!(plan_models(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn model_lists_without_visibility_or_in_the_standard_shape_are_kept() {
+        // Entries without `visibility` are meant to be shown.
+        let list =
+            json!({"models": [{"slug": "gpt-6.2-sol"}, {"slug": "x", "visibility": "hide"}]});
+        assert_eq!(plan_models(&list), ["gpt-6.2-sol"]);
+        // The usual `/v1/models` shape (`data[].id`).
+        let standard =
+            json!({"object": "list", "data": [{"id": "gpt-6.1-sol"}, {"id": "gpt-6.2-sol"}]});
+        assert_eq!(plan_models(&standard), ["gpt-6.1-sol", "gpt-6.2-sol"]);
     }
 
     /// Serves canned responses, one per connection, and returns what was received.

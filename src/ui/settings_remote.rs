@@ -567,10 +567,36 @@ impl App {
                 ui.spinner();
             }
         });
-        if let Some((for_provider, Err(reason))) = &self.sx.remote.models_result {
-            if *for_provider == provider {
+        match &self.sx.remote.models_result {
+            Some((for_provider, Err(reason))) if *for_provider == provider => {
                 components::callout(ui, NoticeKind::Error, reason);
             }
+            Some((for_provider, Ok(models))) if *for_provider == provider => {
+                if models.is_empty() {
+                    components::callout(
+                        ui,
+                        NoticeKind::Warning,
+                        tr!(
+                            es: "El servicio respondió, pero sin modelos que se puedan usar con \
+                                 esta cuenta. Escribe el nombre del modelo a mano o vuelve a \
+                                 iniciar sesión.",
+                            en: "The service answered, but with no models this account can use. \
+                                 Type the model name or sign in again."
+                        ),
+                    );
+                } else {
+                    let count = models.len();
+                    ui.label(meta(
+                        ui,
+                        trn!(
+                            count,
+                            es: ["{count} modelo disponible.", "{count} modelos disponibles."],
+                            en: ["{count} model available.", "{count} models available."]
+                        ),
+                    ));
+                }
+            }
+            _ => {}
         }
         if !clicked {
             return;
