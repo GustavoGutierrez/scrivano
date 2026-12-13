@@ -786,7 +786,9 @@ pub fn search_field(
         .fill(p.surface)
         .stroke(stroke)
         .rounding(RADIUS)
-        .inner_margin(egui::Margin::symmetric(SPACE_8, SPACE_4))
+        // Same vertical padding as ActionButton, so a search field and the buttons
+        // beside it are equally tall.
+        .inner_margin(egui::Margin::symmetric(SPACE_8, SPACE_8))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(icon(egui_phosphor::regular::MAGNIFYING_GLASS).color(p.text_secondary));
@@ -1193,6 +1195,37 @@ pub fn apply_theme(ctx: &egui::Context, theme: ResolvedTheme) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_search_field_is_as_tall_as_a_button_beside_it() {
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+        ctx.set_fonts(fonts);
+        let mut heights = (0.0, 0.0);
+        // Fonts are loaded on the first frame: measure on the second.
+        for _ in 0..2 {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        let button = ui.add(
+                            ActionButton::new(ButtonKind::Secondary, "Copiar texto")
+                                .icon(egui_phosphor::regular::COPY),
+                        );
+                        let mut text = String::new();
+                        let field = ui
+                            .scope(|ui| {
+                                search_field(ui, egui::Id::new("s"), &mut text, "Buscar", |_, _| {})
+                            })
+                            .response;
+                        heights = (button.rect.height(), field.rect.height());
+                    });
+                });
+            });
+        }
+        assert!(heights.0 >= MIN_TARGET);
+        assert_eq!(heights.1, heights.0, "button vs search field: {heights:?}");
+    }
 
     #[test]
     fn icon_text_job_centres_both_sections_with_a_fixed_gap() {
