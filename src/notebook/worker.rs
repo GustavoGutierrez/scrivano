@@ -23,7 +23,8 @@ use super::model::ArtifactKind;
 use super::prompts::{PromptStore, PromptText};
 use super::text::stable_hash;
 use super::voices::{self, VoiceNames};
-use crate::capture::assemble::read_track_16k;
+use crate::capture::assemble::{read_track_16k, WhisperInput};
+use crate::capture::loudness::prepare_for_whisper;
 use crate::database::{Database, NewSegment, TranscriptSegment};
 use crate::processing::{merge_segments, tracks_of_recording, TrackSegment, SILENT_TRACK_PEAK};
 use crate::transcript_view::format_offset;
@@ -496,7 +497,7 @@ fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), 
             .into_iter()
             .find(|p| p.extension().is_some_and(|e| e == "wav"))
             .unwrap_or_else(|| PathBuf::from(&entry.filepath));
-        let samples = read_wav_mono_16k(&wav).map_err(|e| {
+        let mut samples = read_wav_mono_16k(&wav).map_err(|e| {
             eprintln!("[worker] no se pudo leer el audio: {e:#}");
             StageError::Failed {
                 message: "No se pudo leer el audio de esta grabación.".into(),
@@ -504,6 +505,7 @@ fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), 
             }
         })?;
         if !samples.is_empty() {
+            prepare_for_whisper(&mut samples, 16_000);
             legacy = whisper(&ctx, &samples, language, env, &|pct| progress(0, 1, pct))?;
             snap_starts_to_speech(&mut legacy, &samples, 16_000);
         }
@@ -523,13 +525,13 @@ fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), 
             if cancelled(env) {
                 return Err(StageError::Cancelled);
             }
-            if input.peak < SILENT_TRACK_PEAK || input.samples.is_empty() {
+            let Some(samples) = whisper_samples(input) else {
                 continue;
-            }
-            let mut segments = whisper(&ctx, &input.samples, language, env, &|pct| {
+            };
+            let mut segments = whisper(&ctx, &samples, language, env, &|pct| {
                 progress(i, steps, pct)
             })?;
-            snap_starts_to_speech(&mut segments, &input.samples, 16_000);
+            snap_starts_to_speech(&mut segments, &samples, 16_000);
             found.extend(segments.into_iter().map(|s| TrackSegment {
                 track: track.track,
                 start_sec: s.start_sec,
@@ -616,6 +618,17 @@ fn whisper(
 }
 
 /// Reads any PCM WAV as 16 kHz mono (linear resampling; legacy single-file recordings).
+/// What Whisper gets from a track: nothing for a silent track (judged on the raw peak),
+/// otherwise the samples with rumble removed and the speech brought to the target level.
+pub fn whisper_samples(input: WhisperInput) -> Option<Vec<f32>> {
+    if input.peak < SILENT_TRACK_PEAK || input.samples.is_empty() {
+        return None;
+    }
+    let mut samples = input.samples;
+    prepare_for_whisper(&mut samples, 16_000);
+    Some(samples)
+}
+
 pub fn read_wav_mono_16k(path: &Path) -> anyhow::Result<Vec<f32>> {
     let mut reader = hound::WavReader::open(path).context("abrir WAV")?;
     let spec = reader.spec();
@@ -1092,6 +1105,32 @@ pub fn job_overview(
 mod tests {
     use super::*;
     use crate::database::NewRecording;
+
+    #[test]
+    fn whisper_gets_quiet_speech_at_the_target_level_and_skips_silent_tracks() {
+        use crate::capture::level::{amplitude_to_dbfs, peak_and_rms};
+        use crate::capture::loudness::TARGET_DBFS;
+        // The user's microphone: speech around −44 dBFS RMS.
+        let amp = 10f32.powf(-44.0 / 20.0) * std::f32::consts::SQRT_2;
+        let quiet: Vec<f32> = (0..48_000)
+            .map(|i| amp * (2.0 * std::f32::consts::PI * 300.0 * i as f32 / 16_000.0).sin())
+            .collect();
+        let peak = quiet.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        let samples = whisper_samples(WhisperInput {
+            samples: quiet,
+            peak,
+        })
+        .expect("speech is transcribed");
+        let (_, rms) = peak_and_rms(&samples[16_000..]);
+        assert!((amplitude_to_dbfs(rms) - TARGET_DBFS).abs() < 1.0);
+        assert_eq!(
+            whisper_samples(WhisperInput {
+                samples: vec![0.001; 16_000],
+                peak: 0.001,
+            }),
+            None
+        );
+    }
     use crate::notebook::llm::ScriptedBackend;
     use crate::notebook::model::Tasks;
 

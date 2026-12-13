@@ -233,6 +233,7 @@ impl App {
         ui.add_space(SPACE_12);
         self.capture_device_pickers(ui, "precheck");
         ui.add_space(SPACE_12);
+        self.mic_gain_notice(ui);
 
         if let Some(free) = self.free_space() {
             let style = IconTextStyle::meta(palette(ui).text_secondary)
@@ -492,6 +493,11 @@ impl App {
         });
         ui.add_space(SPACE_12);
         self.capture_warnings(ui);
+        self.feed_live_voice_check();
+        if self.mic_gain.live.is_quiet() {
+            components::callout(ui, NoticeKind::Warning, crate::mic_gain::LIVE_QUIET_TEXT);
+            ui.add_space(SPACE_8);
+        }
 
         self.live_view_picker(ui);
         if let Some(capture) = self.capture.as_ref() {
@@ -604,6 +610,92 @@ impl App {
             components::callout(ui, kind, &text);
             ui.add_space(SPACE_8);
         }
+    }
+
+    /// Feeds the live "Voz baja" check with the microphone's level (not while paused or
+    /// while the person muted their own track).
+    fn feed_live_voice_check(&mut self) {
+        let Some(capture) = self.capture.as_ref() else {
+            return;
+        };
+        let silenced = capture.paused() || capture.metered.engine.mic_muted();
+        let level = (!silenced)
+            .then(|| {
+                self.track_views()
+                    .into_iter()
+                    .find(|v| v.track == TrackKind::Mic)
+                    .map(|v| v.rms_dbfs)
+            })
+            .flatten();
+        self.mic_gain.feed_live(level, std::time::Instant::now());
+    }
+
+    /// Low microphone warning of Ajustes > Audio and the pre-check: the volume read from
+    /// the audio server (or a quiet "Probar 10 segundos"), the button that raises it to
+    /// 100 % and the outcome, read back afterwards. Nothing is changed without the button.
+    pub(super) fn mic_gain_notice(&mut self, ui: &mut egui::Ui) {
+        use crate::mic_gain::{can_raise, help_text, result_text, warning_text};
+        if self.is_recording() {
+            return;
+        }
+        self.refresh_mic_volume(ui.ctx());
+        let Some(source) = self.mic_volume_source() else {
+            return;
+        };
+        let volume = self.mic_gain.volume_of(&source);
+        let test = self.test_voice();
+        if self.mic_gain.raising() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(body("Subiendo el volumen del micrófono…"));
+            });
+            ui.add_space(SPACE_12);
+            return;
+        }
+        let result = self
+            .mic_gain
+            .result
+            .as_ref()
+            .filter(|(s, _)| *s == source)
+            .map(|(_, outcome)| result_text(outcome));
+        if let Some((ok, text)) = &result {
+            let kind = if *ok {
+                NoticeKind::Info
+            } else {
+                NoticeKind::Error
+            };
+            components::callout(ui, kind, text);
+            ui.add_space(SPACE_8);
+        }
+        let Some(text) = warning_text(volume.as_ref(), test.as_ref()) else {
+            if result.is_some() {
+                ui.add_space(SPACE_4);
+            }
+            return;
+        };
+        let key = (source.clone(), volume.map(|v| v.percent));
+        if self.mic_gain.dismissed.as_ref() == Some(&key) {
+            return;
+        }
+        let action = can_raise(volume.as_ref())
+            .then_some((icons::SPEAKER_HIGH, "Subir volumen del micrófono"));
+        match components::notice_banner(ui, NoticeKind::Warning, &text, action) {
+            components::NoticeResponse::Action => self.raise_mic_volume(),
+            components::NoticeResponse::Dismissed => self.mic_gain.dismissed = Some(key),
+            components::NoticeResponse::None => {}
+        }
+        ui.add_space(SPACE_4);
+        ui.horizontal(|ui| {
+            ui.label(meta(
+                ui,
+                format!(
+                    "Es lo mismo que subirlo en {}.",
+                    crate::mic_gain::SYSTEM_SETTINGS_PATH
+                ),
+            ));
+            components::help_tip(ui, &help_text());
+        });
+        ui.add_space(SPACE_12);
     }
 
     /// "Onda / Espectro" (saved at once), or a note when motion is reduced.

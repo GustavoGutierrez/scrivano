@@ -34,6 +34,7 @@ pub mod backoff;
 pub mod clock;
 pub mod engine;
 pub mod level;
+pub mod loudness;
 pub mod manifest;
 pub mod mix;
 pub mod parts;

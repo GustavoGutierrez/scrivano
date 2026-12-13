@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use hound::{WavReader, WavWriter};
 
-use super::mix::{from_pcm16, mix_tracks, to_pcm16};
+use super::loudness::{self, LevelMeter, PeakLimiter};
+use super::mix::{from_pcm16, sum_with_gains, to_pcm16};
 use super::resample::{Decimator, FACTOR, TAPS};
 use super::wavfile::ExpectedFormat;
 use super::{TrackKind, SAMPLE_RATE};
@@ -150,15 +151,35 @@ pub fn session_format() -> ExpectedFormat {
     }
 }
 
+/// Normalizing gain of a track (one streaming pass over its parts).
+pub fn measure_track_gain(source: &TrackSource) -> io::Result<f32> {
+    let mut reader = TrackReader::new(source);
+    let mut meter = LevelMeter::new(SAMPLE_RATE);
+    let mut buf = vec![0.0f32; 48_000];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        meter.push(&buf[..n]);
+    }
+    Ok(loudness::gain_for(meter.active_level_dbfs()))
+}
+
 /// Writes the listening mix of `tracks` to `out_path` (via a temporary file, fsynced and
-/// renamed). With a single track the mix is that track at full level. Returns the number
-/// of samples written.
+/// renamed). Each track is brought to the same speech level, the tracks are summed and the
+/// sum is peak-limited at −1 dBFS ([`loudness`]); a single track gets the same treatment.
+/// The parts themselves are only read. Returns the number of samples written.
 pub fn write_mix(tracks: &[TrackSource], out_path: &Path) -> io::Result<u64> {
     let total = tracks
         .iter()
         .map(TrackSource::end_sample)
         .max()
         .unwrap_or(0);
+    let gains = tracks
+        .iter()
+        .map(measure_track_gain)
+        .collect::<io::Result<Vec<f32>>>()?;
     let tmp = out_path.with_extension("wav.tmp");
     let file = File::create(&tmp)?;
     let sync = file.try_clone()?;
@@ -166,34 +187,45 @@ pub fn write_mix(tracks: &[TrackSource], out_path: &Path) -> io::Result<u64> {
         .map_err(io::Error::other)?;
     let mut readers: Vec<TrackReader> = tracks.iter().map(TrackReader::new).collect();
     const CHUNK: usize = 48_000;
-    let mut a = vec![0.0f32; CHUNK];
-    let mut b = vec![0.0f32; CHUNK];
-    let mut mixed = Vec::with_capacity(CHUNK);
+    let mut bufs = vec![vec![0.0f32; CHUNK]; readers.len()];
+    let mut summed = Vec::with_capacity(CHUNK);
+    let mut limited = Vec::with_capacity(CHUNK);
+    let mut limiter = PeakLimiter::new(SAMPLE_RATE);
+    // The limiter's look-ahead delays its output: drop that many leading samples and
+    // flush them at the end so the mix stays aligned with the tracks.
+    let mut skip = limiter.latency();
+    let mut read = 0u64;
     let mut written = 0u64;
-    while written < total {
-        let want = CHUNK.min((total - written) as usize);
-        a[..want].fill(0.0);
-        b[..want].fill(0.0);
-        match readers.as_mut_slice() {
-            [one] => {
-                one.read(&mut a[..want])?;
-                mixed.clear();
-                mixed.extend_from_slice(&a[..want]);
+    let mut write = |samples: &[f32], written: &mut u64| -> io::Result<()> {
+        for s in samples {
+            if *written >= total {
+                break;
             }
-            [first, second, ..] => {
-                first.read(&mut a[..want])?;
-                second.read(&mut b[..want])?;
-                mix_tracks(&a[..want], &b[..want], &mut mixed);
-            }
-            [] => break,
-        }
-        for s in &mixed {
             writer
                 .write_sample(to_pcm16(*s))
                 .map_err(io::Error::other)?;
+            *written += 1;
         }
-        written += want as u64;
+        Ok(())
+    };
+    while read < total && !readers.is_empty() {
+        let want = CHUNK.min((total - read) as usize);
+        for (reader, buf) in readers.iter_mut().zip(bufs.iter_mut()) {
+            buf[..want].fill(0.0);
+            reader.read(&mut buf[..want])?;
+        }
+        let views: Vec<&[f32]> = bufs.iter().map(|b| &b[..want]).collect();
+        sum_with_gains(&views, &gains, &mut summed);
+        limited.clear();
+        limiter.process(&summed, &mut limited);
+        let dropped = skip.min(limited.len());
+        skip -= dropped;
+        write(&limited[dropped..], &mut written)?;
+        read += want as u64;
     }
+    limited.clear();
+    limiter.flush(&mut limited);
+    write(&limited, &mut written)?;
     writer.finalize().map_err(io::Error::other)?;
     sync.sync_all()?;
     std::fs::rename(&tmp, out_path)?;
@@ -201,12 +233,19 @@ pub fn write_mix(tracks: &[TrackSource], out_path: &Path) -> io::Result<u64> {
 }
 
 /// Listening copy of a single track, next to its parts (built on demand by the player
-/// for "Micrófono" / "Sistema"; deleted with the recording).
+/// for "Micrófono" / "Sistema"; deleted with the recording). Level-normalized since 2.0.1,
+/// hence the new name: copies made before (`pista_<track>.wav`) are never reused.
 pub fn isolated_track_path(session_dir: &Path, track: TrackKind) -> PathBuf {
+    session_dir.join(format!("escucha_{}.wav", track.key()))
+}
+
+/// Name of the full-level copies written by 2.0.0 (still deleted with the recording).
+pub fn legacy_isolated_track_path(session_dir: &Path, track: TrackKind) -> PathBuf {
     session_dir.join(format!("pista_{}.wav", track.key()))
 }
 
-/// Writes one track alone (full level, gaps as silence) as a listenable WAV.
+/// Writes one track alone (brought to the target level, gaps as silence) as a listenable
+/// WAV.
 pub fn write_isolated_track(source: &TrackSource, out_path: &Path) -> io::Result<u64> {
     write_mix(std::slice::from_ref(source), out_path)
 }
@@ -277,6 +316,33 @@ mod tests {
         }
     }
 
+    fn part_of(dir: &Path, name: &str, start: u64, samples: &[f32]) -> PartRef {
+        let path = dir.join(name);
+        let mut w = WavWriter::create(&path, session_format().spec()).expect("create");
+        for s in samples {
+            w.write_sample(to_pcm16(*s)).expect("write");
+        }
+        w.finalize().expect("finalize");
+        PartRef {
+            path,
+            start_sample: start,
+            length: samples.len() as u64,
+        }
+    }
+
+    /// A tone at `dbfs` RMS.
+    fn tone(dbfs: f32, secs: f32) -> Vec<f32> {
+        let amp = 10f32.powf(dbfs / 20.0) * std::f32::consts::SQRT_2;
+        (0..(secs * SAMPLE_RATE as f32) as usize)
+            .map(|i| amp * (2.0 * std::f32::consts::PI * 220.0 * i as f32 / 48_000.0).sin())
+            .collect()
+    }
+
+    fn rms_dbfs(samples: &[f32]) -> f32 {
+        let (_, rms) = super::super::level::peak_and_rms(samples);
+        super::super::level::amplitude_to_dbfs(rms)
+    }
+
     fn read_all(path: &Path) -> Vec<f32> {
         WavReader::open(path)
             .expect("open")
@@ -286,26 +352,30 @@ mod tests {
     }
 
     #[test]
-    fn isolated_track_is_the_track_alone_at_full_level() {
+    fn isolated_track_is_the_track_alone_brought_to_the_target_level() {
         let dir = tempfile::tempdir().expect("tempdir");
+        let quiet = tone(-42.0, 1.0);
         let source = TrackSource {
             track: TrackKind::System,
             parts: vec![
-                part(dir.path(), "system_0000.wav", 0, 0.5, 100),
-                part(dir.path(), "system_0001.wav", 150, -0.25, 50),
+                part_of(dir.path(), "system_0000.wav", 0, &quiet),
+                part_of(dir.path(), "system_0001.wav", 72_000, &quiet),
             ],
         };
         let session = session_dir_of(&source).expect("dir");
         assert_eq!(session, dir.path());
         let out = isolated_track_path(&session, TrackKind::System);
-        assert_eq!(out, dir.path().join("pista_system.wav"));
-        assert_eq!(write_isolated_track(&source, &out).expect("write"), 200);
+        assert_eq!(out, dir.path().join("escucha_system.wav"));
+        assert_eq!(write_isolated_track(&source, &out).expect("write"), 120_000);
         let samples = read_all(&out);
-        assert_eq!(samples.len(), 200);
-        assert!((samples[0] - 0.5).abs() < 1e-3, "not halved like the mix");
-        assert_eq!(samples[120], 0.0, "gap is silence");
-        assert!((samples[199] + 0.25).abs() < 1e-3);
-        assert!(!dir.path().join("pista_system.wav.tmp").exists());
+        assert_eq!(samples.len(), 120_000);
+        let level = rms_dbfs(&samples[1_000..47_000]);
+        assert!((level - loudness::TARGET_DBFS).abs() < 1.0, "level {level}");
+        assert!(
+            samples[50_000..70_000].iter().all(|s| *s == 0.0),
+            "gap is silence"
+        );
+        assert!(!dir.path().join("escucha_system.wav.tmp").exists());
         assert_eq!(
             session_dir_of(&TrackSource {
                 track: TrackKind::Mic,
@@ -313,6 +383,20 @@ mod tests {
             }),
             None
         );
+    }
+
+    #[test]
+    fn raw_parts_are_never_changed_by_the_mix() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let quiet = tone(-42.0, 1.0);
+        let mic = TrackSource {
+            track: TrackKind::Mic,
+            parts: vec![part_of(dir.path(), "mic_0000.wav", 0, &quiet)],
+        };
+        let before = std::fs::read(dir.path().join("mic_0000.wav")).expect("read");
+        write_mix(&[mic], &dir.path().join("mix.wav")).expect("mix");
+        let after = std::fs::read(dir.path().join("mic_0000.wav")).expect("read");
+        assert_eq!(before, after);
     }
 
     #[test]
@@ -346,36 +430,76 @@ mod tests {
     }
 
     #[test]
-    fn mix_halves_both_tracks_and_keeps_the_longest_length() {
+    fn quiet_mic_and_loud_system_both_reach_the_target_and_keep_the_longest_length() {
         let dir = tempfile::tempdir().expect("tempdir");
+        // Measured on a real session: mic speech ~ −42 dBFS, system ~ −14 dBFS.
         let mic = TrackSource {
             track: TrackKind::Mic,
-            parts: vec![part(dir.path(), "m.wav", 0, 0.4, 1_000)],
+            parts: vec![part_of(dir.path(), "m.wav", 0, &tone(-42.0, 1.0))],
         };
         let system = TrackSource {
             track: TrackKind::System,
-            parts: vec![part(dir.path(), "s.wav", 500, 0.8, 1_000)],
+            parts: vec![part_of(dir.path(), "s.wav", 72_000, &tone(-14.0, 1.0))],
         };
         let out = dir.path().join("grabacion_1.wav");
-        assert_eq!(write_mix(&[mic, system], &out).expect("mix"), 1_500);
+        assert_eq!(write_mix(&[mic, system], &out).expect("mix"), 120_000);
         let samples = read_all(&out);
-        assert_eq!(samples.len(), 1_500);
-        assert!((samples[0] - 0.2).abs() < 1e-3, "mic only");
-        assert!((samples[700] - 0.6).abs() < 1e-3, "both");
-        assert!((samples[1_400] - 0.4).abs() < 1e-3, "system only");
+        assert_eq!(samples.len(), 120_000);
+        let mic_level = rms_dbfs(&samples[1_000..47_000]);
+        let system_level = rms_dbfs(&samples[73_000..119_000]);
+        assert!(
+            (mic_level - loudness::TARGET_DBFS).abs() < 3.0,
+            "mic {mic_level}"
+        );
+        assert!(
+            (system_level - loudness::TARGET_DBFS).abs() < 3.0,
+            "system {system_level}"
+        );
+        assert!(samples[50_000..70_000].iter().all(|s| *s == 0.0));
         assert!(!dir.path().join("grabacion_1.wav.tmp").exists());
     }
 
     #[test]
-    fn single_track_mix_keeps_full_level() {
+    fn mix_peaks_never_exceed_the_limiter_ceiling() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Both tracks loud at the same time: the sum would clip without the limiter.
+        let mic = TrackSource {
+            track: TrackKind::Mic,
+            parts: vec![part_of(dir.path(), "m.wav", 0, &tone(-3.0, 1.0))],
+        };
+        let system = TrackSource {
+            track: TrackKind::System,
+            parts: vec![part_of(dir.path(), "s.wav", 0, &tone(-3.0, 1.0))],
+        };
+        let out = dir.path().join("mix.wav");
+        write_mix(&[mic, system], &out).expect("mix");
+        let peak = read_all(&out).iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(peak <= loudness::ceiling() + 1e-3, "peak {peak}");
+    }
+
+    #[test]
+    fn single_track_mix_is_normalized_too() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mic = TrackSource {
             track: TrackKind::Mic,
-            parts: vec![part(dir.path(), "m.wav", 0, 0.4, 100)],
+            parts: vec![part_of(dir.path(), "m.wav", 0, &tone(-40.0, 1.0))],
         };
         let out = dir.path().join("mix.wav");
         write_mix(&[mic], &out).expect("mix");
-        assert!((read_all(&out)[50] - 0.4).abs() < 1e-3);
+        let level = rms_dbfs(&read_all(&out)[1_000..47_000]);
+        assert!((level - loudness::TARGET_DBFS).abs() < 1.0, "level {level}");
+    }
+
+    #[test]
+    fn a_silent_track_is_not_amplified() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mic = TrackSource {
+            track: TrackKind::Mic,
+            parts: vec![part(dir.path(), "m.wav", 0, 0.0005, 48_000)],
+        };
+        let out = dir.path().join("mix.wav");
+        write_mix(&[mic], &out).expect("mix");
+        assert!(read_all(&out).iter().all(|s| s.abs() < 0.001));
     }
 
     #[test]

@@ -261,6 +261,8 @@ pub struct App {
     preview: Option<capture::Metered>,
     preview_wanted: bool,
     audio_test: Option<capture::AudioTest>,
+    /// Volume of the chosen microphone and the "Subir volumen" action.
+    mic_gain: capture::MicGain,
     free_space: Arc<Mutex<Option<u64>>>,
     free_space_checked: Option<Instant>,
     // ── Database & library ────────────────────────────────────────────────────
@@ -492,6 +494,7 @@ impl App {
             preview: None,
             preview_wanted: false,
             audio_test: None,
+            mic_gain: capture::MicGain::default(),
             free_space: Arc::new(Mutex::new(None)),
             free_space_checked: None,
             db,

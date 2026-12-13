@@ -697,6 +697,7 @@ impl App {
                 self.capture_device_pickers(ui, "settings");
             });
             ui.add_space(SPACE_16);
+            self.mic_gain_notice(ui);
             if let Some(preview) = self.preview.as_ref() {
                 if let Some(needs) = self.viz_needs() {
                     preview.watch(needs);

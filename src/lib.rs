@@ -12,6 +12,7 @@ pub mod export;
 pub mod folder_picker;
 pub mod health;
 pub mod library_index;
+pub mod mic_gain;
 pub mod model_catalog;
 pub mod notebook;
 pub mod ollama;

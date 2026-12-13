@@ -782,6 +782,9 @@ impl Database {
             for dir in session_dirs {
                 for track in crate::capture::TrackKind::ALL {
                     files.push(crate::capture::assemble::isolated_track_path(&dir, track));
+                    files.push(crate::capture::assemble::legacy_isolated_track_path(
+                        &dir, track,
+                    ));
                 }
             }
         }
@@ -1645,6 +1648,9 @@ mod tests {
         assert!(files.contains(&PathBuf::from("/rec/sessions/s2/mic_0000.wav")));
         assert!(files.contains(&PathBuf::from("/rec/grabacion_2.wav")));
         // The player's single-track copies go too.
+        assert!(files.contains(&PathBuf::from("/rec/sessions/s2/escucha_mic.wav")));
+        assert!(files.contains(&PathBuf::from("/rec/sessions/s2/escucha_system.wav")));
+        // And the full-level copies written by 2.0.0.
         assert!(files.contains(&PathBuf::from("/rec/sessions/s2/pista_mic.wav")));
         assert!(files.contains(&PathBuf::from("/rec/sessions/s2/pista_system.wav")));
         assert!(db.list_track_parts("s2").expect("list").is_empty());

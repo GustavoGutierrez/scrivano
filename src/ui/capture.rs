@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -23,6 +24,7 @@ use crate::capture::{CaptureMode, TrackKind, SAMPLE_RATE};
 use crate::coordinator::{Action, Command, Phase, SessionId};
 use crate::database::Database;
 use crate::library_index::local_now_string;
+use crate::mic_gain::{LiveVoiceCheck, SourceVolume, TestVoice};
 use crate::processing::{self, Job, SaveDetails, Stage};
 use crate::recording_control::{ControlHub, Origin, Outcome, RecorderControl};
 use crate::settings_store::TranscribeWhen;
@@ -264,12 +266,117 @@ pub(super) enum AudioTest {
     Ready {
         files: Vec<TestFile>,
         dir: PathBuf,
+        /// How loud the voice was on the microphone track (`None` without that track).
+        voice: Option<TestVoice>,
     },
     Failed(String),
 }
 
+/// What the background writer leaves: the files and the microphone measurement.
+pub(super) type TestOutput = (Vec<TestFile>, Option<TestVoice>);
+
 /// Where the background writer leaves the test files.
-pub(super) type TestSlot = Arc<Mutex<Option<Result<Vec<TestFile>, String>>>>;
+pub(super) type TestSlot = Arc<Mutex<Option<Result<TestOutput, String>>>>;
+
+/// How often the volume of the chosen microphone is read again while it is on screen
+/// (catches changes made in the system settings).
+const MIC_VOLUME_REFRESH: Duration = Duration::from_secs(3);
+
+/// Answer of a background volume read or change, for the source it was about.
+type VolumeReply = (String, Result<SourceVolume, String>);
+
+/// Volume of the chosen microphone and the "Subir volumen del micrófono" action
+/// (Ajustes > Audio and the pre-check), plus the live "Voz baja" check.
+#[derive(Default)]
+pub(super) struct MicGain {
+    /// Last reading, for the source it was about.
+    reading: Option<(String, SourceVolume)>,
+    read_at: Option<Instant>,
+    /// Source of the last read started.
+    read_for: Option<String>,
+    pending_read: Option<Receiver<VolumeReply>>,
+    pending_raise: Option<Receiver<VolumeReply>>,
+    /// Outcome of the last press of the button.
+    pub result: Option<VolumeReply>,
+    /// Warning closed by the person: (source, volume it showed).
+    pub dismissed: Option<(String, Option<u32>)>,
+    /// Live check of the recording card, and when it was last fed.
+    pub live: LiveVoiceCheck,
+    live_fed: Option<Instant>,
+}
+
+impl MicGain {
+    /// Volume last read for `source`.
+    pub fn volume_of(&self, source: &str) -> Option<SourceVolume> {
+        self.reading
+            .as_ref()
+            .filter(|(s, _)| s == source)
+            .map(|(_, v)| *v)
+    }
+
+    pub fn raising(&self) -> bool {
+        self.pending_raise.is_some()
+    }
+
+    /// Collects finished reads and changes; `true` while one is still running.
+    fn poll(&mut self) -> bool {
+        if let Some(rx) = &self.pending_read {
+            match rx.try_recv() {
+                Ok((source, Ok(volume))) => {
+                    self.reading = Some((source, volume));
+                    self.pending_read = None;
+                }
+                Ok((source, Err(e))) => {
+                    eprintln!("[mic-gain] no se pudo leer el volumen de {source}: {e}");
+                    self.reading = None;
+                    self.pending_read = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.pending_read = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(rx) = &self.pending_raise {
+            match rx.try_recv() {
+                Ok((source, outcome)) => {
+                    if let Err(e) = &outcome {
+                        eprintln!("[mic-gain] no se pudo subir el volumen de {source}: {e}");
+                    }
+                    if let Ok(volume) = &outcome {
+                        self.reading = Some((source.clone(), *volume));
+                        self.read_at = Some(Instant::now());
+                    }
+                    self.result = Some((source, outcome));
+                    self.pending_raise = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.pending_raise = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        self.pending_read.is_some() || self.pending_raise.is_some()
+    }
+
+    /// Feeds the live check with the microphone's current level.
+    pub fn feed_live(&mut self, rms_dbfs: Option<f32>, now: Instant) {
+        let dt = self
+            .live_fed
+            .map(|t| now.duration_since(t).as_secs_f64())
+            .unwrap_or(0.0);
+        self.live_fed = Some(now);
+        match rms_dbfs {
+            // Long gaps (window hidden) are not counted as speech.
+            Some(level) if dt <= 0.5 => self.live.push(level, dt),
+            Some(_) => {}
+            None => self.live_fed = None,
+        }
+    }
+
+    pub fn reset_live(&mut self) {
+        self.live.clear();
+        self.live_fed = None;
+    }
+}
 
 /// One listenable file of the test.
 #[derive(Debug, Clone)]
@@ -284,7 +391,11 @@ fn test_dir() -> PathBuf {
 }
 
 /// Writes the test samples as 48 kHz WAV files: one per track plus the mix.
-fn write_test_files(tracks: Vec<(TrackKind, Vec<f32>)>) -> Result<Vec<TestFile>, String> {
+fn write_test_files(tracks: Vec<(TrackKind, Vec<f32>)>) -> Result<TestOutput, String> {
+    let voice = tracks
+        .iter()
+        .find(|(t, _)| *t == TrackKind::Mic)
+        .map(|(_, samples)| TestVoice::measure(samples, SAMPLE_RATE));
     let dir = test_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let spec = hound::WavSpec {
@@ -312,8 +423,9 @@ fn write_test_files(tracks: Vec<(TrackKind, Vec<f32>)>) -> Result<Vec<TestFile>,
         });
     }
     if tracks.len() == 2 {
-        let mut mixed = Vec::new();
-        crate::capture::mix::mix_tracks(&tracks[0].1, &tracks[1].1, &mut mixed);
+        // Same normalized mix as the saved recordings.
+        let mixed =
+            crate::capture::loudness::mix_normalized(&[&tracks[0].1, &tracks[1].1], SAMPLE_RATE);
         let path = dir.join("mezcla.wav");
         write(&path, &mixed)?;
         files.push(TestFile {
@@ -321,7 +433,7 @@ fn write_test_files(tracks: Vec<(TrackKind, Vec<f32>)>) -> Result<Vec<TestFile>,
             path,
         });
     }
-    Ok(files)
+    Ok((files, voice))
 }
 
 /// What a background job starts from.
@@ -533,6 +645,7 @@ impl App {
         if self.capture.is_some() {
             return;
         }
+        self.mic_gain.reset_live();
         if !matches!(self.hub.snapshot().phase, Phase::Idle | Phase::Failed) {
             self.show_info("Espera un momento: se está guardando la grabación anterior.");
             return;
@@ -1093,6 +1206,68 @@ impl App {
         self.preview_wanted = false;
     }
 
+    // ── Microphone volume ───────────────────────────────────────────────────
+
+    /// Input whose volume matters now: the chosen microphone, when the mode records it.
+    pub(super) fn mic_volume_source(&self) -> Option<String> {
+        if !self.settings.capture_mode.includes(TrackKind::Mic) {
+            return None;
+        }
+        self.mic_source().map(|(id, _)| id)
+    }
+
+    /// Reads the chosen microphone's volume in the background when it changed or the
+    /// last reading is old. Never changes anything.
+    pub(super) fn refresh_mic_volume(&mut self, ctx: &egui::Context) {
+        let busy = self.mic_gain.poll();
+        let Some(source) = self.mic_volume_source() else {
+            return;
+        };
+        let changed = self.mic_gain.read_for.as_deref() != Some(source.as_str());
+        let stale = self
+            .mic_gain
+            .read_at
+            .is_none_or(|t| t.elapsed() >= MIC_VOLUME_REFRESH);
+        if !busy && (stale || changed) {
+            self.mic_gain.read_for = Some(source.clone());
+            let (tx, rx) = std::sync::mpsc::channel();
+            let wanted = source.clone();
+            std::thread::spawn(move || {
+                let outcome = crate::capture::pulse::source_volume(&wanted);
+                let _ = tx.send((wanted, outcome));
+            });
+            self.mic_gain.pending_read = Some(rx);
+            self.mic_gain.read_at = Some(Instant::now());
+        }
+        ctx.request_repaint_after(Duration::from_millis(250));
+    }
+
+    /// "Subir volumen del micrófono": sets the chosen input to 100 % in the background
+    /// and reads it back. Only runs on that button.
+    pub(super) fn raise_mic_volume(&mut self) {
+        if self.mic_gain.raising() {
+            return;
+        }
+        let Some(source) = self.mic_volume_source() else {
+            return;
+        };
+        self.mic_gain.result = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let outcome = crate::capture::pulse::raise_source_volume(&source);
+            let _ = tx.send((source, outcome));
+        });
+        self.mic_gain.pending_raise = Some(rx);
+    }
+
+    /// Microphone measurement of the finished "Probar 10 segundos", if any.
+    pub(super) fn test_voice(&self) -> Option<TestVoice> {
+        match &self.audio_test {
+            Some(AudioTest::Ready { voice, .. }) => *voice,
+            _ => None,
+        }
+    }
+
     // ── "Probar 10 segundos" ────────────────────────────────────────────────
 
     pub(super) fn start_audio_test(&mut self) {
@@ -1167,9 +1342,10 @@ impl App {
             AudioTest::Saving(slot) => {
                 let done = lock(&slot).take();
                 match done {
-                    Some(Ok(files)) => AudioTest::Ready {
+                    Some(Ok((files, voice))) => AudioTest::Ready {
                         files,
                         dir: test_dir(),
+                        voice,
                     },
                     Some(Err(e)) => {
                         eprintln!("[audio-test] {e}");
@@ -1184,7 +1360,7 @@ impl App {
 
     /// Ends the test and deletes its temporary files.
     pub(super) fn discard_audio_test(&mut self) {
-        if let Some(AudioTest::Ready { dir, files }) = self.audio_test.take() {
+        if let Some(AudioTest::Ready { dir, files, .. }) = self.audio_test.take() {
             #[cfg(feature = "audio-playback")]
             if self.current_playing_id.is_none() {
                 if let Some(player) = self.audio_player.as_mut() {
@@ -1228,12 +1404,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_files_include_each_track_and_the_mix() {
-        let files = write_test_files(vec![
+    fn test_files_include_each_track_and_the_mix_and_measure_the_voice() {
+        let (files, voice) = write_test_files(vec![
             (TrackKind::Mic, vec![0.5; 480]),
             (TrackKind::System, vec![-0.5; 240]),
         ])
         .expect("files");
+        let voice = voice.expect("mic measured");
+        assert!((voice.peak_dbfs + 6.0).abs() < 0.1);
+        assert_eq!(voice.active_dbfs, None, "10 ms is not speech");
         let labels: Vec<&str> = files.iter().map(|f| f.label.as_str()).collect();
         assert_eq!(labels, vec!["Micrófono", "Sistema", "Mezcla"]);
         let mix = hound::WavReader::open(&files[2].path).expect("mix");
@@ -1243,6 +1422,26 @@ mod tests {
             let _ = std::fs::remove_file(&f.path);
         }
         let _ = std::fs::remove_dir(test_dir());
+    }
+
+    #[test]
+    fn live_voice_check_counts_only_steady_frames() {
+        let start = Instant::now();
+        let mut gain = MicGain::default();
+        let mut now = start;
+        // 11 s of quiet speech at 20 ms frames: "Voz baja".
+        for _ in 0..550 {
+            now += Duration::from_millis(20);
+            gain.feed_live(Some(-40.0), now);
+        }
+        assert!(gain.live.is_quiet());
+        gain.reset_live();
+        // A long gap (hidden window) is not counted as speech.
+        gain.feed_live(Some(-40.0), start);
+        gain.feed_live(Some(-40.0), start + Duration::from_secs(30));
+        assert!(!gain.live.is_quiet());
+        assert_eq!(gain.volume_of("testmic"), None);
+        assert!(!gain.raising());
     }
 
     #[test]

@@ -24,6 +24,7 @@ use pa::def::BufferAttr;
 use pa::mainloop::standard::{IterateResult, Mainloop};
 use pa::sample::{Format, Spec};
 use pa::stream::{FlagSet as StreamFlags, Latency, PeekResult, State as StreamState, Stream};
+use pa::volume::{ChannelVolumes, Volume};
 
 use super::align::{estimate_first_sample_time, TrackTimeline};
 use super::backoff::retry_delay;
@@ -32,6 +33,7 @@ use super::engine::{lock, EngineShared, StatusCell, TrackChannels, TrackPhase, T
 use super::level::peak_and_rms;
 use super::{AudioBlock, EventKind, TrackKind, VizFrame, SAMPLE_RATE};
 use crate::audio_devices::{descriptive_name, AudioDevice, AudioProbe};
+use crate::mic_gain::{source_query_name, volume_percent, SourceVolume, TARGET_VOLUME_PERCENT};
 
 /// Longest wait for the server to answer a connection or a query.
 const SERVER_TIMEOUT: Duration = Duration::from_secs(3);
@@ -172,6 +174,106 @@ pub fn discover_devices() -> Result<AudioProbe, String> {
     let mut context = context;
     context.disconnect();
     Ok(probe)
+}
+
+/// Runs `mainloop` until `done` holds a value, or fails after [`SERVER_TIMEOUT`].
+fn wait_for<T: Clone>(mainloop: &mut Mainloop, done: &Rc<RefCell<Option<T>>>) -> Result<T, String> {
+    let deadline = Instant::now() + SERVER_TIMEOUT;
+    loop {
+        if let Some(value) = done.borrow().clone() {
+            return Ok(value);
+        }
+        if let IterateResult::Err(e) = mainloop.iterate(false) {
+            return Err(format!("mainloop: {e}"));
+        }
+        if Instant::now() >= deadline {
+            return Err("el servidor de sonido no respondió a tiempo".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn query_source_volume(
+    mainloop: &mut Mainloop,
+    context: &Context,
+    name: &str,
+) -> Result<SourceVolume, String> {
+    let found: Rc<RefCell<Option<Option<SourceVolume>>>> = Rc::new(RefCell::new(None));
+    let seen = Rc::new(RefCell::new(None::<SourceVolume>));
+    {
+        let found = found.clone();
+        context
+            .introspect()
+            .get_source_info_by_name(name, move |result| match result {
+                ListResult::Item(info) => {
+                    *seen.borrow_mut() = Some(SourceVolume {
+                        percent: volume_percent(info.volume.avg().0, Volume::NORMAL.0),
+                        channels: info.volume.len(),
+                        muted: info.mute,
+                    });
+                }
+                ListResult::End | ListResult::Error => {
+                    *found.borrow_mut() = Some(*seen.borrow());
+                }
+            });
+    }
+    wait_for(mainloop, &found)?.ok_or_else(|| format!("no existe la entrada {name}"))
+}
+
+/// Volume of the input `source` (its id in the device list), read by introspection.
+pub fn source_volume(source: &str) -> Result<SourceVolume, String> {
+    let name = source_query_name(source).ok_or("nombre de entrada no válido")?;
+    let (mut mainloop, context) = connect_context("Scrivano-volume")?;
+    let result = query_source_volume(&mut mainloop, &context, name);
+    let mut context = context;
+    context.disconnect();
+    result
+}
+
+/// Sets the input `source` to [`TARGET_VOLUME_PERCENT`] on all its channels (the channel
+/// count is kept), unmutes it, and returns the volume read back afterwards. Only called
+/// when the person presses "Subir volumen del micrófono".
+pub fn raise_source_volume(source: &str) -> Result<SourceVolume, String> {
+    let name = source_query_name(source).ok_or("nombre de entrada no válido")?;
+    let (mut mainloop, context) = connect_context("Scrivano-volume")?;
+    let result = (|| {
+        let before = query_source_volume(&mut mainloop, &context, name)?;
+        let target =
+            Volume((u64::from(Volume::NORMAL.0) * u64::from(TARGET_VOLUME_PERCENT) / 100) as u32);
+        let mut volumes = ChannelVolumes::default();
+        volumes.set(before.channels.max(1), target);
+        let mut introspect = context.introspect();
+        let set_done: Rc<RefCell<Option<bool>>> = Rc::new(RefCell::new(None));
+        {
+            let set_done = set_done.clone();
+            introspect.set_source_volume_by_name(
+                name,
+                &volumes,
+                Some(Box::new(move |ok| *set_done.borrow_mut() = Some(ok))),
+            );
+        }
+        if !wait_for(&mut mainloop, &set_done)? {
+            return Err("el servidor de sonido no aceptó el cambio de volumen".to_string());
+        }
+        if before.muted {
+            let mute_done: Rc<RefCell<Option<bool>>> = Rc::new(RefCell::new(None));
+            {
+                let mute_done = mute_done.clone();
+                introspect.set_source_mute_by_name(
+                    name,
+                    false,
+                    Some(Box::new(move |ok| *mute_done.borrow_mut() = Some(ok))),
+                );
+            }
+            if !wait_for(&mut mainloop, &mute_done)? {
+                return Err("el servidor de sonido no quitó el silencio".to_string());
+            }
+        }
+        query_source_volume(&mut mainloop, &context, name)
+    })();
+    let mut context = context;
+    context.disconnect();
+    result
 }
 
 /// An open record stream with its own mainloop and context.
@@ -779,6 +881,36 @@ mod tests {
 mod real_hardware {
     use super::*;
     use crate::capture::engine::{CaptureEngine, ConsumerOutput, OpenState, Sink};
+
+    /// Run against a PRIVATE server only, never the desktop's, e.g.:
+    /// `pulseaudio -n --daemonize=no --exit-idle-time=-1 -L "module-native-protocol-unix
+    /// socket=$DIR/pa.sock" -L "module-null-source source_name=testmic channels=2"`, then
+    /// `PULSE_SERVER=unix:$DIR/pa.sock SCRIVANO_TEST_SOURCE=testmic cargo test -- --ignored
+    /// raise_volume_on_a_private_server`.
+    #[test]
+    #[ignore = "needs a private sound server (PULSE_SERVER + SCRIVANO_TEST_SOURCE)"]
+    fn raise_volume_on_a_private_server() {
+        let (Ok(server), Ok(source)) = (
+            std::env::var("PULSE_SERVER"),
+            std::env::var("SCRIVANO_TEST_SOURCE"),
+        ) else {
+            panic!("set PULSE_SERVER to a private server and SCRIVANO_TEST_SOURCE");
+        };
+        assert!(server.starts_with("unix:"), "private socket only");
+        let before = source_volume(&source).expect("read");
+        eprintln!("before: {before:?}");
+        assert!(
+            before.is_low(),
+            "start the test with the source low or muted"
+        );
+        let after = raise_source_volume(&source).expect("raise");
+        eprintln!("after: {after:?}");
+        assert_eq!(after.percent, TARGET_VOLUME_PERCENT);
+        assert_eq!(after.channels, before.channels);
+        assert!(!after.muted);
+        assert_eq!(source_volume(&source).expect("re-read"), after);
+        assert!(source_volume("no_such_source").is_err());
+    }
 
     #[test]
     #[ignore = "needs a running sound server"]
