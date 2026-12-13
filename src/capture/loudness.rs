@@ -224,18 +224,27 @@ pub fn track_gain(samples: &[f32], rate: u32) -> f32 {
     gain_for(meter.active_level_dbfs())
 }
 
-/// Normalized sum of in-memory tracks: each track brought to the target level, summed and
-/// limited (the shorter tracks count as silence past their end).
+/// Normalized sum of in-memory tracks: each track conditioned ([`TrackConditioner`]: brought
+/// to the target level, cleaned up when boosted), summed and limited (the shorter tracks count as silence past their end).
 pub fn mix_normalized(tracks: &[&[f32]], rate: u32) -> Vec<f32> {
-    let gains: Vec<f32> = tracks.iter().map(|t| track_gain(t, rate)).collect();
     let len = tracks.iter().map(|t| t.len()).max().unwrap_or(0);
     let mut sum = vec![0.0f32; len];
-    for (track, gain) in tracks.iter().zip(&gains) {
-        for (acc, s) in sum.iter_mut().zip(track.iter()) {
-            *acc += s * gain;
+    for track in tracks {
+        let mut conditioner = TrackConditioner::new(track_level(track, rate), rate);
+        let mut conditioned = track.to_vec();
+        conditioner.process(&mut conditioned);
+        for (acc, s) in sum.iter_mut().zip(&conditioned) {
+            *acc += s;
         }
     }
     limit(&sum, rate)
+}
+
+/// Active speech level of an in-memory track (see [`LevelMeter`]).
+pub fn track_level(samples: &[f32], rate: u32) -> Option<f32> {
+    let mut meter = LevelMeter::new(rate);
+    meter.push(samples);
+    meter.active_level_dbfs()
 }
 
 /// Second-order Butterworth high-pass (direct form I).
@@ -274,6 +283,127 @@ impl HighPass {
             self.x = [x, self.x[0]];
             self.y = [y, self.y[0]];
             *s = y;
+        }
+    }
+}
+
+/// A track is "boosted" (and cleaned up) when its gain is above this (dB). A track only a
+/// few dB under the target (e.g. system audio) keeps its bass and quiet passages.
+pub const CLEANUP_MIN_BOOST_DB: f32 = 6.0;
+/// Corner of the 4th-order high-pass applied to boosted tracks (Hz): removes mains hum
+/// (50/60 Hz) and rumble that the boost would otherwise make audible.
+pub const CLEANUP_HIGH_PASS_HZ: f32 = 100.0;
+/// The expander acts below this many dB under the track's active speech level.
+pub const EXPANDER_BELOW_DB: f32 = 22.0;
+/// Downward expansion ratio below the threshold.
+pub const EXPANDER_RATIO: f32 = 3.0;
+/// Most the expander turns a pause down (dB).
+pub const EXPANDER_MAX_CUT_DB: f32 = 18.0;
+/// Time constant of the expander's level envelope (s).
+const EXPANDER_ENVELOPE_SECS: f32 = 0.010;
+/// How fast the expander opens when speech starts (s).
+const EXPANDER_OPEN_SECS: f32 = 0.002;
+/// How slowly it closes after speech ends (s): no chopped word endings.
+const EXPANDER_CLOSE_SECS: f32 = 0.080;
+
+/// Per-track processing before the tracks are summed: the normalizing gain and, for a
+/// boosted (quiet) track, a clean-up so the boost raises the voice but not the noise:
+///
+/// * a 4th-order high-pass at [`CLEANUP_HIGH_PASS_HZ`] (hum and rumble), and
+/// * a gentle downward expander keyed on the track's own speech level: in pauses (more
+///   than [`EXPANDER_BELOW_DB`] under the speech level) the hiss is turned down by up to
+///   [`EXPANDER_MAX_CUT_DB`]; speech is untouched.
+///
+/// A track whose level is unknown passes unchanged; a track that is not boosted only
+/// gets its gain (a loud system track keeps its bass and its quiet passages).
+/// Stateful: feed the track in order, in any block size.
+#[derive(Debug, Clone)]
+pub struct TrackConditioner {
+    gain: f32,
+    high_pass: Option<[HighPass; 2]>,
+    expander: Option<Expander>,
+}
+
+impl TrackConditioner {
+    /// Conditioner for a track whose active speech level is `level_dbfs`.
+    pub fn new(level_dbfs: Option<f32>, rate: u32) -> Self {
+        let gain = gain_for(level_dbfs);
+        let boosted = level_dbfs
+            .filter(|l| l.is_finite())
+            .filter(|_| 20.0 * gain.log10() > CLEANUP_MIN_BOOST_DB);
+        Self {
+            gain,
+            high_pass: boosted.map(|_| {
+                [
+                    HighPass::new(CLEANUP_HIGH_PASS_HZ, rate),
+                    HighPass::new(CLEANUP_HIGH_PASS_HZ, rate),
+                ]
+            }),
+            expander: boosted.map(|level| Expander::new(level - EXPANDER_BELOW_DB, rate)),
+        }
+    }
+
+    /// Processes `samples` in place.
+    pub fn process(&mut self, samples: &mut [f32]) {
+        if let Some(filters) = &mut self.high_pass {
+            for filter in filters.iter_mut() {
+                filter.process(samples);
+            }
+        }
+        if let Some(expander) = &mut self.expander {
+            expander.process(samples);
+        }
+        if self.gain != 1.0 {
+            for s in samples.iter_mut() {
+                *s *= self.gain;
+            }
+        }
+    }
+}
+
+/// Downward expander (see [`TrackConditioner`]).
+#[derive(Debug, Clone)]
+struct Expander {
+    threshold_dbfs: f32,
+    envelope: f32,
+    envelope_k: f32,
+    gain: f32,
+    open_k: f32,
+    close_k: f32,
+}
+
+impl Expander {
+    fn new(threshold_dbfs: f32, rate: u32) -> Self {
+        let k = |secs: f32| 1.0 - (-1.0 / (rate as f32 * secs)).exp();
+        Self {
+            threshold_dbfs,
+            // Start "open" so the first syllable is never cut.
+            envelope: db_to_gain(threshold_dbfs).powi(2),
+            envelope_k: k(EXPANDER_ENVELOPE_SECS),
+            gain: 1.0,
+            open_k: k(EXPANDER_OPEN_SECS),
+            close_k: k(EXPANDER_CLOSE_SECS),
+        }
+    }
+
+    fn process(&mut self, samples: &mut [f32]) {
+        for s in samples.iter_mut() {
+            let x = if s.is_finite() { *s } else { 0.0 };
+            self.envelope += (x * x - self.envelope) * self.envelope_k;
+            let level_db = 10.0 * (self.envelope + 1e-20).log10();
+            let below = self.threshold_dbfs - level_db;
+            let target = if below > 0.0 {
+                db_to_gain(-(below * (EXPANDER_RATIO - 1.0)).min(EXPANDER_MAX_CUT_DB))
+            } else {
+                1.0
+            };
+            let k = if target > self.gain {
+                self.open_k
+            } else {
+                self.close_k
+            };
+            self.gain += (target - self.gain) * k;
+            *s = x * self.gain;
         }
     }
 }
@@ -328,6 +458,123 @@ mod tests {
 
     fn peak(samples: &[f32]) -> f32 {
         samples.iter().fold(0.0f32, |m, s| m.max(s.abs()))
+    }
+
+    /// A quiet mic: speech at −40 dBFS between pauses of 60 Hz hum + hiss at −70 dBFS.
+    fn quiet_mic_with_hum() -> (Vec<f32>, std::ops::Range<usize>, std::ops::Range<usize>) {
+        let pause = |secs| {
+            let hum = tone(-72.0, secs, 60.0, RATE);
+            let hiss = noise(-76.0, secs, RATE);
+            hum.iter()
+                .zip(&hiss)
+                .map(|(a, b)| a + b)
+                .collect::<Vec<f32>>()
+        };
+        let mut track = pause(2.0);
+        let speech_start = track.len();
+        track.extend(tone(-40.0, 2.0, 220.0, RATE));
+        let speech_end = track.len();
+        track.extend(pause(2.0));
+        let n = RATE as usize;
+        // Measure away from the edges (envelope and filter settling).
+        (
+            track,
+            (speech_start + n / 4)..(speech_end - n / 4),
+            (speech_end + n / 2)..(speech_end + 3 * n / 2),
+        )
+    }
+
+    fn conditioned(track: &[f32], block: usize) -> Vec<f32> {
+        let mut meter = LevelMeter::new(RATE);
+        meter.push(track);
+        let mut conditioner = TrackConditioner::new(meter.active_level_dbfs(), RATE);
+        let mut out = track.to_vec();
+        for chunk in out.chunks_mut(block) {
+            conditioner.process(chunk);
+        }
+        out
+    }
+
+    #[test]
+    fn boosted_track_keeps_speech_level_but_not_the_hum_and_hiss_of_its_pauses() {
+        let (track, speech, pause) = quiet_mic_with_hum();
+        let plain_gain = track_gain(&track, RATE);
+        let out = conditioned(&track, 4_801);
+        // Speech reaches the target as before.
+        let speech_db = rms_dbfs(&out[speech.clone()]);
+        assert!((speech_db - TARGET_DBFS).abs() < 1.0, "speech {speech_db}");
+        // The pause is far quieter than with a plain gain (which raised it by 20 dB).
+        let gained_pause: Vec<f32> = track[pause.clone()]
+            .iter()
+            .map(|s| s * plain_gain)
+            .collect();
+        let plain_db = rms_dbfs(&gained_pause);
+        let pause_db = rms_dbfs(&out[pause]);
+        assert!(
+            pause_db < plain_db - 15.0,
+            "pause {pause_db} vs gain only {plain_db}"
+        );
+        assert!(pause_db < -65.0, "pause {pause_db}");
+    }
+
+    #[test]
+    fn boosted_track_loses_its_mains_hum_even_while_speaking() {
+        let mut track = tone(-40.0, 3.0, 220.0, RATE);
+        let hum = tone(-50.0, 3.0, 60.0, RATE);
+        for (s, h) in track.iter_mut().zip(&hum) {
+            *s += h;
+        }
+        let out = conditioned(&track, 1_000);
+        let n = RATE as usize;
+        let gain = track_gain(&track, RATE);
+        let speech_db = rms_dbfs(&out[n..2 * n]);
+        // RMS at 60 Hz over exactly 60 cycles (I/Q, so the filter's phase shift is ignored;
+        // the 220 Hz tone is orthogonal over a whole second).
+        let hum_in_out = {
+            let w = 2.0 * std::f32::consts::PI * 60.0 / RATE as f32;
+            let (mut i, mut q) = (0.0f64, 0.0f64);
+            for (k, s) in out[n..2 * n].iter().enumerate() {
+                i += f64::from(s * (w * k as f32).cos());
+                q += f64::from(s * (w * k as f32).sin());
+            }
+            let amplitude = 2.0 * (i * i + q * q).sqrt() / n as f64;
+            amplitude_to_dbfs(amplitude as f32 / std::f32::consts::SQRT_2)
+        };
+        let hum_with_gain_only = -50.0 + 20.0 * gain.log10();
+        assert!(
+            hum_in_out < hum_with_gain_only - 15.0,
+            "hum {hum_in_out} vs {hum_with_gain_only}"
+        );
+        assert!((speech_db - TARGET_DBFS).abs() < 1.5, "speech {speech_db}");
+    }
+
+    #[test]
+    fn unboosted_track_keeps_its_bass_and_its_quiet_parts() {
+        // A loud system track (music with 60 Hz bass, quiet passage) is not filtered.
+        let mut track = tone(-20.0, 2.0, 60.0, RATE);
+        track.extend(tone(-38.0, 2.0, 220.0, RATE));
+        let out = conditioned(&track, 2_048);
+        let n = RATE as usize;
+        let bass = rms_dbfs(&out[n / 2..3 * n / 2]);
+        let gain_db = 20.0 * track_gain(&track, RATE).log10();
+        assert!((bass - (-20.0 + gain_db)).abs() < 1.0, "bass {bass}");
+    }
+
+    #[test]
+    fn conditioning_is_the_same_whatever_the_block_size() {
+        let (track, _, _) = quiet_mic_with_hum();
+        let a = conditioned(&track, 480);
+        let b = conditioned(&track, 48_000);
+        assert_eq!(a.len(), b.len());
+        assert!(a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-5));
+    }
+
+    #[test]
+    fn unknown_level_leaves_the_track_untouched() {
+        let hiss = noise(-60.0, 2.0, RATE);
+        let mut out = hiss.clone();
+        TrackConditioner::new(None, RATE).process(&mut out);
+        assert_eq!(out, hiss);
     }
 
     #[test]

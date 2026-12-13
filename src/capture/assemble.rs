@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use hound::{WavReader, WavWriter};
 
-use super::loudness::{self, LevelMeter, PeakLimiter};
+use super::loudness::{LevelMeter, PeakLimiter, TrackConditioner};
 use super::mix::{from_pcm16, sum_with_gains, to_pcm16};
 use super::resample::{Decimator, FACTOR, TAPS};
 use super::wavfile::ExpectedFormat;
@@ -151,8 +151,8 @@ pub fn session_format() -> ExpectedFormat {
     }
 }
 
-/// Normalizing gain of a track (one streaming pass over its parts).
-pub fn measure_track_gain(source: &TrackSource) -> io::Result<f32> {
+/// Active speech level of a track (one streaming pass over its parts).
+pub fn measure_track_level(source: &TrackSource) -> io::Result<Option<f32>> {
     let mut reader = TrackReader::new(source);
     let mut meter = LevelMeter::new(SAMPLE_RATE);
     let mut buf = vec![0.0f32; 48_000];
@@ -163,7 +163,7 @@ pub fn measure_track_gain(source: &TrackSource) -> io::Result<f32> {
         }
         meter.push(&buf[..n]);
     }
-    Ok(loudness::gain_for(meter.active_level_dbfs()))
+    Ok(meter.active_level_dbfs())
 }
 
 /// Writes the listening mix of `tracks` to `out_path` (via a temporary file, fsynced and
@@ -176,10 +176,11 @@ pub fn write_mix(tracks: &[TrackSource], out_path: &Path) -> io::Result<u64> {
         .map(TrackSource::end_sample)
         .max()
         .unwrap_or(0);
-    let gains = tracks
+    let mut conditioners = tracks
         .iter()
-        .map(measure_track_gain)
-        .collect::<io::Result<Vec<f32>>>()?;
+        .map(|t| measure_track_level(t).map(|l| TrackConditioner::new(l, SAMPLE_RATE)))
+        .collect::<io::Result<Vec<TrackConditioner>>>()?;
+    let gains = vec![1.0f32; tracks.len()];
     let tmp = out_path.with_extension("wav.tmp");
     let file = File::create(&tmp)?;
     let sync = file.try_clone()?;
@@ -213,6 +214,9 @@ pub fn write_mix(tracks: &[TrackSource], out_path: &Path) -> io::Result<u64> {
         for (reader, buf) in readers.iter_mut().zip(bufs.iter_mut()) {
             buf[..want].fill(0.0);
             reader.read(&mut buf[..want])?;
+        }
+        for (conditioner, buf) in conditioners.iter_mut().zip(bufs.iter_mut()) {
+            conditioner.process(&mut buf[..want]);
         }
         let views: Vec<&[f32]> = bufs.iter().map(|b| &b[..want]).collect();
         sum_with_gains(&views, &gains, &mut summed);
@@ -297,6 +301,7 @@ pub fn read_track_16k(source: &TrackSource, cancel: &AtomicBool) -> io::Result<W
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capture::loudness;
 
     fn wav(path: &Path, value: f32, len: usize) {
         let mut w = WavWriter::create(path, session_format().spec()).expect("create");
