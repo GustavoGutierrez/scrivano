@@ -1,158 +1,188 @@
 <p align="center">
-  <img src="assets/favicons/favicon-512x512.png" alt="Scrivano Logo" width="128" height="128">
+  <img src="assets/banner/scrivano-hero.png" alt="Scrivano: You talk. Scrivano takes notes." width="100%">
+</p>
+
+<p align="center">
+  <a href="https://snapcraft.io/scrivano"><img src="https://snapcraft.io/en/dark/install.svg" alt="Get it from the Snap Store"></a>
+</p>
+
+<p align="center">
+  <b>English</b> · <a href="README.es.md">Español</a>
 </p>
 
 # Scrivano
 
-[![Get it from the Snap Store](https://snapcraft.io/en/dark/install.svg)](https://snapcraft.io/scrivano)
+Scrivano records your meetings, classes and voice notes on Linux, turns them into text
+and writes the notes for you: a summary, the tasks with their owners and dates, and
+the decisions. All of it runs on your own computer. Your audio never leaves it.
 
-Scrivano es una app de escritorio en Rust para Linux que **graba audio del sistema** y lo **transcribe localmente con Whisper**, sin mandar audio a la nube.
+- **Records both sides of a call.** Your microphone and the computer's sound are saved
+  as two separate tracks, so you can tell who said what.
+- **Transcribes offline** with Whisper. Large v3 Turbo is the default; it uses your
+  graphics card through Vulkan when there is one.
+- **Writes the notes** with a local AI model: an executive summary, tasks, decisions and
+  Jira drafts. Every point links to the second of the recording it came from.
+- **Answers questions** about one meeting or a whole project, citing its sources.
+- **Speaks your language.** The interface is in English or Spanish, and the notes are
+  written in the language of each recording.
 
-Hoy está en una etapa madura: UI Nebula, historial persistente, exportación multi-formato, y mejoras opcionales con Ollama.
+## Screenshots
 
-## Quick start
-
-1. Instalá dependencias base:
-   ```bash
-   sudo apt install libpulse-dev libclang-dev
-   ```
-2. No hace falta copiar modelos: al abrir Scrivano, el asistente (o Ajustes > Transcripción) descarga el modelo recomendado (Large v3 Turbo, 574 MB) y lo comprueba. Se guarda en `~/.local/share/scrivano/models` (en el snap, `~/snap/scrivano/common/models`).
-3. Ejecutá:
-   ```bash
-   cargo run --release
-   ```
-4. Si usás Snap:
-   ```bash
-   sudo snap connect scrivano:audio-record
-   sudo snap connect scrivano:pulseaudio
-   ```
-
-## Estado actual
-
-| Área | Estado actual |
+| | |
 |---|---|
-| UI | ✅ Rediseño Nebula activo (sistema de diseño en `src/ui/theme.rs` + componentes reutilizables) |
-| Grabación/transcripción | ✅ Captura PulseAudio/PipeWire + Whisper local |
-| Flujo de stop | ✅ Detención robusta: countdown de UI + `join()` del thread + tail flush best-effort antes de transcribir |
-| Control de sesión en grabación | ✅ Pausar, reanudar y cancelar durante grabación (incluye limpieza/cancelación de sesión de chunks) |
-| Reproducción en historial | ✅ Toggle externo de play/pause/reanudar consistente por ítem (evita duplicación cuando la fila está expandida) |
-| Exportación | ✅ TXT, Markdown, JSON, SRT y WebVTT |
-| Historial | ✅ Persistencia SQLite + acciones desde UI |
-| Snap | ✅ Disponible en Snap Store (`strict confinement`) |
-| Releases GitHub | ✅ Versionadas en semver (Cargo + Snap alineados por proceso de release) |
+| ![Library and executive summary](screenshots/en/light/01-library-summary.png) | ![Recording in progress with two tracks](screenshots/en/light/02-recording.png) |
+| Library and executive summary | Recording: microphone and system sound on separate tracks |
+| ![Transcript search](screenshots/en/light/03-transcript-search.png) | ![Tasks with owners and dates](screenshots/en/light/04-tasks.png) |
+| Transcript search | Tasks with owners, dates and the quote they came from |
+| ![Ask this meeting](screenshots/en/light/05-ask-this-meeting.png) | ![Integrated AI settings](screenshots/en/light/07-settings-ai.png) |
+| Ask this meeting, with sources | Integrated AI: pick a model and download it once |
 
-### Baseline de validación
+More in [`screenshots/`](screenshots): every view in English and Spanish, light and
+dark themes. All the data shown is fictional.
 
-Estos comandos son la base mínima antes de publicar o mergear cambios relevantes:
+## Features in 2.0
+
+**Recording**
+- Microphone and system audio as two tracks, with live waveform or spectrum, level
+  meters and a "signal detected" check for each one.
+- Pause, add markers, mute your own track, or discard. You can close the window while
+  it records.
+- Optional *Clearer voice* equalizer and level boost for quiet microphones.
+- Recordings interrupted by a crash or a power cut are recovered on the next start.
+
+**Transcription**
+- Whisper running locally (whisper.cpp). Models are downloaded on demand from a pinned
+  Hugging Face commit and checked with SHA-256: Large v3 Turbo (574 MB, recommended),
+  Large v3 Turbo best quality (874 MB), Medium and Small.
+- GPU acceleration through Vulkan (NVIDIA, AMD, Intel), with a CPU fallback.
+- Voices: "Me" for your microphone, and names you choose for the other people.
+- Search the transcript, edit a segment, click any line to hear it.
+
+**AI notes**
+- Executive summary, full summary, tasks, decisions and Jira drafts. The AI suggests;
+  you confirm, edit or discard.
+- Each item keeps the quote and the timestamp it came from, and the app checks the
+  quote really is in the transcript.
+- *Ask this meeting*: questions about one recording or all the meetings of a category,
+  answered with links to the moments that back them up.
+- Project follow-up: pending tasks, changed decisions and open questions across the
+  meetings of a category.
+- Three ways to run the model, all local:
+  - **Integrated AI** (recommended): llama.cpp in a separate process, no extra install.
+    Models: Qwen 3.5 4B (2.7 GB), Gemma 4 E4B (5.0 GB), Qwen 3.5 2B (1.3 GB).
+  - **Ollama**, with the models you already have.
+  - **Any OpenAI-compatible server** on your computer (llama-server, LM Studio...).
+
+**Library**
+- Grouped by date, with categories, tags, favorites, search (Ctrl+K) and filters.
+- Export to Markdown, TXT, SRT, WebVTT and JSON; tasks and Jira drafts to CSV or JSON.
+- Trash that empties itself after the days you choose, and backups.
+
+**Everywhere**
+- English and Spanish interface, switchable live in Settings > System.
+- Light and dark themes, interface size, reduced motion, keyboard shortcuts you can
+  change, and an optional tray icon while recording.
+- *Status & help* checks sound, models and AI, and tells you how to fix what fails.
+
+## Performance
+
+Measured once, on one machine: Large v3 Turbo transcribed 51.6 seconds of Spanish
+speech in 0.78 seconds on an NVIDIA RTX 4070 Laptop GPU (Vulkan). Your numbers will
+depend on your hardware and model.
+
+## Install
 
 ```bash
-cargo fmt --check
-cargo clippy --all-targets --all-features
-cargo test
+sudo snap install scrivano
 ```
 
-## UI Nebula (estado real)
-
-El frontend ya NO es "una sola pantalla monolítica". Aunque `src/ui.rs` sigue siendo el shell principal, la UI está separada por dominios:
-
-- `src/ui/recording.rs`
-- `src/ui/settings.rs`
-- `src/ui/about.rs`
-- `src/ui/components.rs`
-- `src/ui/theme.rs`
-- `src/ui/spectrum.rs`
-
-Además, el proyecto impone reglas de diseño en `.agents/rules/design-system.md` para mantener coherencia visual, contraste y espaciado.
-
-## Arquitectura (resumen)
-
-| Capa | Responsabilidad | Archivos clave |
-|---|---|---|
-| Entrada/UI | Tabs, interacción de usuario, rendering egui | `src/ui.rs`, `src/ui/*` |
-| Captura audio | Captura sistema/mic, chunks y sesión | `src/audio.rs`, `src/audio_chunker.rs`, `src/recording_session.rs` |
-| Transcripción | Whisper local + segmentos | `src/transcription.rs` |
-| IA opcional | Mejora/resumen con Ollama | `src/ollama.rs`, `src/summarization.rs` |
-| Persistencia | Metadatos y consultas | `src/database.rs` |
-| Exportación | Salida TXT/MD/JSON/SRT/VTT | `src/export.rs` |
-
-## Build y ejecución
+If the snap cannot hear your microphone or the computer's sound, connect its audio
+interfaces:
 
 ```bash
-# Build release
+sudo snap connect scrivano:audio-record
+sudo snap connect scrivano:pulseaudio
+```
+
+On first start, an assistant checks your sound devices and downloads the recommended
+transcription model.
+
+### Requirements
+
+- Linux on x86_64 with PulseAudio or PipeWire (with its PulseAudio layer).
+- Optional: a graphics card with a Vulkan driver for faster transcription and AI notes.
+- The integrated AI needs a CPU with AVX2 (most CPUs from 2013 on).
+- Disk: about 0.6 GB for the recommended transcription model, plus 1.3 to 5 GB for an
+  AI model if you want notes.
+
+## Build from source
+
+```bash
+# Debian/Ubuntu
+sudo apt install build-essential cmake pkg-config libclang-dev libpulse-dev libasound2-dev
+
+# The app (CPU only)
 cargo build --release
-
-# Ejecutar binario
-./target/release/scrivano
-
-# Versión runtime (para gates de publicación)
-./target/release/scrivano --version
-./target/release/scrivano -V
-```
-
-También funciona con `cargo run`:
-
-```bash
-cargo run -- --version
-```
-
-### Features opcionales
-
-| Feature | Requisito | Uso |
-|---|---|---|
-| `audio-playback` (default) | `libasound2-dev` | Reproducir audio en la app |
-| `tray-icon` | `libxdo-dev` | Integración de bandeja |
-
-```bash
-cargo build --release --features "audio-playback tray-icon"
-```
-
-### IA integrada (`scrivano-llm`)
-
-La IA integrada ejecuta llama.cpp en un proceso aparte, `scrivano-llm` (miembro del
-workspace en `crates/scrivano-llm`), para que la app no enlace dos copias de ggml. La app lo
-busca junto a su propio ejecutable (después en `$SNAP` y `$SNAP/bin`); la variable
-`SCRIVANO_LLM_SIDECAR` permite indicar otra ruta. Los modelos nunca se incluyen: se
-descargan desde Ajustes → IA.
-
-```bash
-# Linux (Vulkan con caída automática al procesador; requiere el Vulkan SDK)
-cargo build --release -p scrivano-llm --features vulkan
-# Solo procesador (sin GPU)
+# The integrated AI sidecar (CPU only)
 cargo build --release -p scrivano-llm
+
+./target/release/scrivano
 ```
 
-- **Windows**: igual, con el Vulkan SDK de LunarG y MSVC; se genera
-  `scrivano-llm.exe`, que va en la misma carpeta que `scrivano.exe`.
-- **macOS**: `--features metal` en lugar de `vulkan` (sin probar todavía); el binario va
-  junto a `scrivano` dentro de `Contents/MacOS`.
-- La compilación de Vulkan usa instrucciones AVX2 en la parte de procesador (CPU de 2013
-  o posteriores). Para equipos más antiguos existe la feature `dynamic-backends`, que
-  elige el código del procesador al arrancar (necesita copiar sus módulos junto al
-  ejecutable en `scrivano-llm-backends/`).
-
-## Distribución
-
-- **Snap Store**: https://snapcraft.io/scrivano
-- **GitHub Releases**: https://github.com/GustavoGutierrez/scrivano/releases
-
-Para mantenimiento de publicación, ver skills del repo:
-
-- `.agents/skills/release-automation/SKILL.md`
-- `.agents/skills/snap-publish/SKILL.md`
-- `.agents/skills/security-release-gate/SKILL.md`
-
-## Contribuir
-
-Antes de abrir PR:
+**GPU (Vulkan).** Install the [Vulkan SDK](https://vulkan.lunarg.com/) (it provides
+`glslc`), or on Ubuntu `sudo apt install libvulkan-dev glslc`, then:
 
 ```bash
-cargo fmt --check && cargo clippy --all-targets --all-features && cargo test
+cargo build --release --features vulkan                  # Whisper on the GPU
+cargo build --release -p scrivano-llm --features vulkan  # AI notes on the GPU
 ```
 
-Guías completas para agentes y contribución técnica:
+The app looks for `scrivano-llm` next to its own executable, so keep both in the same
+folder (`target/release/` already does). `SCRIVANO_LLM_SIDECAR` points to another path.
+Optional features: `tray-icon` (needs `libxdo-dev`) and `audio-playback` (on by
+default, needs `libasound2-dev`).
 
-- `AGENTS.md`
+## Privacy
 
-## Licencia
+- Audio, transcripts and notes stay on your computer: recordings in the folder you
+  choose (`~/Scrivano/recordings` by default), the library in
+  `~/.config/Scrivano/recordings.db`. The snap keeps both under `~/snap/scrivano/`.
+- The only downloads are the models you pick, from Hugging Face, verified by checksum.
+- AI requests go to the integrated model, or to the Ollama or OpenAI-compatible server
+  address you configure.
+- No accounts, no telemetry.
 
-MIT
+## Architecture
+
+| Part | What it does | Where |
+|---|---|---|
+| Interface | egui/eframe screens, design system, i18n | `src/ui/`, `src/ui/theme.rs`, `src/i18n.rs` |
+| Capture | Dual-track PulseAudio/PipeWire capture, meters, spectrum, recovery | `src/capture/` |
+| Transcription | Whisper (whisper-rs) | `src/transcription.rs` |
+| Models | Catalog, verified downloads, hardware profile | `src/models/` |
+| AI notes | Prompts, extraction, quote validation, questions, voices | `src/notebook/` |
+| Integrated AI | llama.cpp in a sidecar process | `crates/scrivano-llm/` |
+| Storage | SQLite library | `src/database.rs` |
+| Export | MD, TXT, SRT, VTT, JSON, CSV | `src/export.rs` |
+
+## Contributing
+
+Issues and pull requests are welcome. Before opening one:
+
+```bash
+cargo fmt --check && cargo clippy --workspace --all-targets && cargo test --workspace
+```
+
+Read [`AGENTS.md`](AGENTS.md) for code conventions and
+[`.agents/rules/design-system.md`](.agents/rules/design-system.md) before changing the
+interface. User-facing text goes through `tr!` in both languages; `tests/i18n_audit.rs`
+fails when a translation is missing.
+
+## Support
+
+Scrivano is free. If it saves you time, you can
+[buy me a coffee on Ko-fi](https://ko-fi.com/gustavogutierrezmercado).
+
+## License
+
+[MIT](LICENSE)
