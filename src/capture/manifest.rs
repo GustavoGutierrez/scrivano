@@ -1,5 +1,9 @@
 //! On-disk layout of a capture session.
 //!
+//! New recordings capture straight into their own folder
+//! (`<recordings>/<YYYY-MM-DD_HHMM_id6>/`, see [`crate::recording_folder`]), which also
+//! holds the mix and the transcript. Recordings made before used:
+//!
 //! ```text
 //! <recordings>/sessions/<session_id>/
 //!     session.json            format, tracks and labels (written at start)
@@ -112,7 +116,7 @@ pub fn session_id(local_compact_time: &str, pid: u32) -> String {
     format!("{local_compact_time}-{pid}")
 }
 
-/// Root folder holding every session.
+/// Root folder holding the sessions of older recordings (new ones use their own folder).
 pub fn sessions_root(recordings_folder: &Path) -> PathBuf {
     recordings_folder.join(SESSIONS_DIR)
 }

@@ -22,8 +22,10 @@
 //! * The writer ([`parts::PartWriter`]) stores PCM16 WAV parts of [`PART_SECONDS`] seconds:
 //!   `.part` while open, then header finalized, fsync, rename to `.wav` and registration in
 //!   SQLite.
-//! * After "Finalizar" the parts are mixed into the classic single `grabacion_<ts>.wav`
-//!   ([`assemble`]) and each track is transcribed on its own ([`resample`] 48 → 16 kHz).
+//! * After "Finalizar" the parts are mixed into one listening file, `recording.wav` in the
+//!   recording's own folder ([`crate::recording_folder`]; `grabacion_<ts>.wav` for older
+//!   sessions) ([`assemble`]), and each track is transcribed on its own ([`resample`]
+//!   48 → 16 kHz).
 //! * Unfinished sessions found at start-up are classified and repaired from copies
 //!   ([`recovery`]).
 

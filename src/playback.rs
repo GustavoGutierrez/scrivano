@@ -108,7 +108,8 @@ pub fn raw_seek_target(media_secs: f64, speed: f32) -> f64 {
 /// What the player plays of a dual-track recording ("Mezcla / Micrófono / Sistema").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PlayerTrack {
-    /// The listening mix (`grabacion_<ts>.wav`), the only file of older recordings.
+    /// The listening mix (`recording.wav`, or `grabacion_<ts>.wav` for older recordings,
+    /// where it is the only file).
     #[default]
     Mix,
     /// One capture track alone.

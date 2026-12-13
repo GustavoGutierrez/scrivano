@@ -10,7 +10,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::manifest::{
-    is_finished, parse_part_name, recovered_file_name, PartName, SessionManifest, MANIFEST_FILE,
+    is_finished, parse_part_name, recovered_file_name, sessions_root, PartName, SessionManifest,
+    MANIFEST_FILE,
 };
 use super::wavfile::{inspect, repair_copy, PartHealth};
 use super::TrackKind;
@@ -97,6 +98,20 @@ pub fn find_unfinished(root: &Path) -> Vec<PathBuf> {
         .filter(|p| p.is_dir() && p.join(MANIFEST_FILE).exists() && !is_finished(p))
         .collect();
     dirs.sort();
+    dirs
+}
+
+/// Unfinished sessions of a recordings folder in both layouts: per-recording folders
+/// (`<recordings>/<YYYY-MM-DD_HHMM_id6>/`, see [`crate::recording_folder`]) and the older
+/// `<recordings>/sessions/<session_id>/`. Other folders of the recordings folder are
+/// ignored even if they hold a `session.json`.
+pub fn find_unfinished_sessions(recordings_folder: &Path) -> Vec<PathBuf> {
+    let mut dirs = find_unfinished(&sessions_root(recordings_folder));
+    dirs.extend(
+        find_unfinished(recordings_folder)
+            .into_iter()
+            .filter(|d| crate::recording_folder::is_recording_folder(d)),
+    );
     dirs
 }
 
@@ -358,6 +373,22 @@ mod tests {
         // "c" has no manifest: not a session.
         assert_eq!(find_unfinished(root.path()), vec![root.path().join("a")]);
         assert!(find_unfinished(&root.path().join("missing")).is_empty());
+    }
+
+    #[test]
+    fn unfinished_sessions_are_found_in_both_layouts() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let legacy = sessions_root(root.path()).join("20261212-100000-7");
+        let current = root.path().join("2026-12-13_1405_k3f9x2");
+        let done = root.path().join("2026-12-13_1406_aaaaaa");
+        let stray = root.path().join("not-a-recording");
+        for dir in [&legacy, &current, &done, &stray] {
+            std::fs::create_dir_all(dir).expect("dir");
+            manifest(dir, 1);
+        }
+        mark_finished(&done, Some(1)).expect("mark");
+        assert_eq!(find_unfinished_sessions(root.path()), vec![legacy, current]);
+        assert!(find_unfinished_sessions(&root.path().join("missing")).is_empty());
     }
 
     #[test]

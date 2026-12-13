@@ -28,6 +28,7 @@ pub mod process_util;
 pub mod processing;
 pub mod recording_control;
 pub mod recording_filter;
+pub mod recording_folder;
 pub mod recording_session;
 pub mod settings_store;
 pub mod shortcuts;

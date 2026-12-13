@@ -1,8 +1,10 @@
 //! What happens after "Finalizar" (spec §2.5): the audio is saved first, always; text and
 //! AI come afterwards, in the background, with per-stage progress, cancel and retry.
 //!
-//! 1. [`save_session`]: closes the capture, writes the listening mix
-//!    `grabacion_<ts>.wav`, registers the recording, its parts, events and markers.
+//! 1. [`save_session`]: closes the capture, writes the listening mix into the
+//!    recording's own folder (`recording.wav`, see [`crate::recording_folder`]; sessions
+//!    of older recordings still get a flat `grabacion_<ts>.wav`), registers the
+//!    recording, its parts, events and markers.
 //!    From here on the meeting is playable even if nothing else works.
 //! 2. The text and the AI results are jobs of the notebook worker
 //!    (`notebook::worker`): resumable, cancellable and never in the way of a capture.
@@ -132,8 +134,24 @@ fn unix_ts() -> u64 {
         .unwrap_or(0)
 }
 
-/// Paths of a new recording that do not overwrite an existing one.
-fn recording_paths(folder: &Path) -> (String, PathBuf, PathBuf) {
+/// File name stored in the database, transcript and mix of the recording captured in
+/// `details.session_dir`: inside it when it is a per-recording folder, else the flat
+/// layout of older recordings in the recordings folder.
+fn recording_paths(details: &SaveDetails) -> (String, PathBuf, PathBuf) {
+    use crate::recording_folder::{is_recording_folder, MIX_FILE, TRANSCRIPT_FILE};
+    let dir = &details.session_dir;
+    match dir.file_name().and_then(|n| n.to_str()) {
+        Some(name) if is_recording_folder(dir) => (
+            name.to_string(),
+            dir.join(TRANSCRIPT_FILE),
+            dir.join(MIX_FILE),
+        ),
+        _ => legacy_recording_paths(&details.recordings_folder),
+    }
+}
+
+/// Flat-layout paths (`grabacion_<ts>.*`) that do not overwrite an existing recording.
+fn legacy_recording_paths(folder: &Path) -> (String, PathBuf, PathBuf) {
     let mut ts = unix_ts();
     loop {
         let filename = format!("grabacion_{ts}.txt");
@@ -172,16 +190,21 @@ fn register_recording(
         es: "No se pudo crear la carpeta de grabaciones",
         en: "Could not create the recordings folder"
     ))?;
-    let (filename, txt_path, wav_path) = recording_paths(&details.recordings_folder);
+    let (filename, txt_path, wav_path) = recording_paths(details);
     write_mix(&tracks, &wav_path).context(crate::tr!(
         es: "No se pudo guardar el audio mezclado",
         en: "Could not save the mixed audio"
     ))?;
     // The transcript file exists from the start: the library and exports rely on it.
-    std::fs::write(&txt_path, "").context(crate::tr!(
-        es: "No se pudo crear el archivo de texto",
-        en: "Could not create the text file"
-    ))?;
+    // Created empty, never truncated (a recovery may register a folder again).
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&txt_path)
+        .context(crate::tr!(
+            es: "No se pudo crear el archivo de texto",
+            en: "Could not create the text file"
+        ))?;
 
     let db = Database::open(&db_path.to_path_buf()).context(crate::tr!(
         es: "No se pudo abrir la biblioteca",
@@ -582,6 +605,90 @@ mod tests {
         assert_eq!(tracks[0].track, TrackKind::Mic);
     }
 
+    fn two_track_output(dir: &Path) -> EngineOutput {
+        let mic = write_track(dir, TrackKind::Mic, 0.2, 48_000);
+        let system = write_track(dir, TrackKind::System, 0.4, 24_000);
+        EngineOutput {
+            tracks: vec![
+                (TrackKind::Mic, Ok(ConsumerOutput::Disk(mic))),
+                (TrackKind::System, Ok(ConsumerOutput::Disk(system))),
+            ],
+            useful_samples: 48_000,
+            events: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn new_recordings_keep_everything_in_their_folder_until_deleted() {
+        use crate::recording_folder::{
+            create_recording_folder, mix_path_for_transcript, remove_recording_files, MIX_FILE,
+            TRANSCRIPT_FILE,
+        };
+        let root = tempfile::tempdir().expect("tempdir");
+        let start = chrono::NaiveDate::from_ymd_opt(2026, 12, 13)
+            .and_then(|d| d.and_hms_opt(14, 5, 0))
+            .expect("date");
+        let mut ids = vec!["k3f9x2", "aaaaaa"];
+        let other =
+            create_recording_folder(root.path(), start, || ids.pop().expect("id").to_string())
+                .expect("first folder");
+        let dir =
+            create_recording_folder(root.path(), start, || ids.pop().expect("id").to_string())
+                .expect("second folder");
+        assert_eq!(dir, root.path().join("2026-12-13_1405_k3f9x2"));
+        std::fs::write(other.join(MIX_FILE), "other").expect("other recording");
+        std::fs::write(root.path().join("grabacion_1.wav"), "old").expect("old recording");
+
+        // Save: mix, transcript, raw tracks and markers all inside the folder.
+        let output = two_track_output(&dir);
+        let db_path = root.path().join("r.db");
+        let saved = save_session(output, &details(root.path(), &dir), &db_path).expect("saved");
+        assert_eq!(saved.wav_path, dir.join(MIX_FILE));
+        assert_eq!(saved.txt_path, dir.join(TRANSCRIPT_FILE));
+        for name in [MIX_FILE, TRANSCRIPT_FILE, "mic_0000.wav", "system_0000.wav"] {
+            assert!(dir.join(name).exists(), "{name}");
+        }
+        assert!(crate::capture::manifest::is_finished(&dir));
+        assert!(
+            !root.path().join("sessions").exists(),
+            "no shared sessions folder"
+        );
+
+        // Database paths and the playback lookup point into the folder.
+        let db = Database::open(&db_path).expect("db");
+        let entry = db.list_recordings().expect("list").remove(0);
+        assert_eq!(entry.filepath, dir.join(TRANSCRIPT_FILE).to_string_lossy());
+        assert_eq!(entry.filename, "2026-12-13_1405_k3f9x2");
+        assert_eq!(mix_path_for_transcript(&entry.filepath), dir.join(MIX_FILE));
+        let tracks = tracks_of_recording(&db, entry.id).expect("tracks");
+        assert!(tracks
+            .iter()
+            .flat_map(|t| &t.parts)
+            .all(|p| p.path.starts_with(&dir)));
+        // The player's single-track copy is written next to the parts.
+        let isolated = crate::capture::assemble::isolated_track_path(
+            &crate::capture::assemble::session_dir_of(&tracks[0]).expect("dir"),
+            TrackKind::Mic,
+        );
+        assert!(isolated.starts_with(&dir));
+
+        // Trash then permanent delete: the whole folder goes, nothing else.
+        db.move_to_trash(&[entry.id]).expect("trash");
+        let files = db.delete_permanently(entry.id).expect("delete");
+        assert!(!db.is_filepath_in_use(&entry.filepath).expect("query"));
+        let report = remove_recording_files(
+            Path::new(&entry.filepath),
+            &files,
+            &[root.path().to_path_buf()],
+        );
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(report.removed_folder.as_deref(), Some(dir.as_path()));
+        assert!(!dir.exists());
+        assert!(root.path().is_dir() && db_path.exists());
+        assert!(other.join(MIX_FILE).exists());
+        assert!(root.path().join("grabacion_1.wav").exists());
+    }
+
     #[test]
     fn nothing_captured_is_an_error_not_an_empty_recording() {
         let root = tempfile::tempdir().expect("tempdir");
@@ -648,5 +755,37 @@ mod tests {
         assert!(
             crate::capture::recovery::find_unfinished(&root.path().join("sessions")).is_empty()
         );
+        assert!(
+            root.path().join(&entry.filename).exists(),
+            "flat layout kept"
+        );
+    }
+
+    #[test]
+    fn interrupted_per_recording_folder_is_recovered_in_place() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let dir = root.path().join("2026-12-13_1405_k3f9x2");
+        std::fs::create_dir_all(&dir).expect("dir");
+        SessionManifest::new(
+            "crash",
+            "2026-12-13 14:05:00",
+            CaptureMode::MicOnly,
+            vec![ManifestTrack {
+                kind: TrackKind::Mic,
+                source: "mic".into(),
+                device_label: "Mic".into(),
+            }],
+        )
+        .write(&dir)
+        .expect("manifest");
+        write_track(&dir, TrackKind::Mic, 0.3, 9_600);
+        let found = crate::capture::recovery::find_unfinished_sessions(root.path());
+        assert_eq!(found, vec![dir.clone()]);
+
+        let db_path = root.path().join("r.db");
+        let saved = recover_session(&dir, root.path(), &db_path).expect("recovered");
+        assert_eq!(saved.wav_path, dir.join(crate::recording_folder::MIX_FILE));
+        assert!(saved.wav_path.exists() && saved.txt_path.starts_with(&dir));
+        assert!(crate::capture::recovery::find_unfinished_sessions(root.path()).is_empty());
     }
 }

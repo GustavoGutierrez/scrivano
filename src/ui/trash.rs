@@ -108,11 +108,10 @@ impl App {
             return;
         }
 
+        let protected = self.protected_folders();
         let files: Vec<String> = entries
             .iter()
-            .flat_map(|e| recording_files(&e.filepath))
-            .filter(|path| path.exists())
-            .map(|path| file_name(&path))
+            .flat_map(|e| purge_targets(e, &protected))
             .collect();
         let heading = purge_heading(&entries);
         let mut confirmed = false;
@@ -229,6 +228,7 @@ impl App {
             ));
             return;
         };
+        let protected = self.protected_folders();
         let mut purged = Vec::new();
         let mut db_failed = false;
         let mut undeleted_files = Vec::new();
@@ -236,11 +236,22 @@ impl App {
             match db.delete_permanently(entry.id) {
                 Ok(files) => {
                     purged.push(entry.id);
-                    for path in files.iter().filter(|p| p.exists()) {
-                        if let Err(e) = std::fs::remove_file(path) {
-                            eprintln!("[trash] No se pudo borrar {}: {}", path.display(), e);
-                            undeleted_files.push(file_name(path));
-                        }
+                    // Another row still points at these files: keep them all.
+                    if db.is_filepath_in_use(&entry.filepath).unwrap_or(true) {
+                        eprintln!(
+                            "[trash] archivos compartidos, se conservan: {}",
+                            entry.filepath
+                        );
+                        continue;
+                    }
+                    let report = crate::recording_folder::remove_recording_files(
+                        Path::new(&entry.filepath),
+                        &files,
+                        &protected,
+                    );
+                    for (path, e) in report.failed {
+                        eprintln!("[trash] No se pudo borrar {}: {}", path.display(), e);
+                        undeleted_files.push(file_name(&path));
                     }
                 }
                 Err(e) => {
@@ -288,6 +299,29 @@ impl App {
         } else {
             self.show_info(&purged_notice(purged.len()));
         }
+    }
+}
+
+impl App {
+    /// Folders a permanent delete must never remove: the recordings folder and home.
+    fn protected_folders(&self) -> Vec<std::path::PathBuf> {
+        let mut folders = vec![std::path::PathBuf::from(&self.settings.recordings_folder)];
+        folders.extend(dirs::home_dir());
+        folders
+    }
+}
+
+/// What the purge confirmation lists for `entry`: its whole folder (`<name>/`) when it
+/// will be deleted as a whole, else each of its files still on disk.
+fn purge_targets(entry: &RecordingEntry, protected: &[std::path::PathBuf]) -> Vec<String> {
+    let transcript = Path::new(&entry.filepath);
+    match crate::recording_folder::removable_folder(transcript, protected) {
+        Some(dir) => vec![format!("{}/", file_name(&dir))],
+        None => recording_files(&entry.filepath)
+            .into_iter()
+            .filter(|path| path.exists())
+            .map(|path| file_name(&path))
+            .collect(),
     }
 }
 

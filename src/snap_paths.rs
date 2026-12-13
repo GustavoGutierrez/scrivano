@@ -196,6 +196,26 @@ mod tests {
     }
 
     #[test]
+    fn per_recording_folder_paths_are_rebased_and_keep_their_layout() {
+        let old = "/home/ana/snap/scrivano/14/Scrivano/2026-12-13_1405_k3f9x2/transcript.txt";
+        let rebased = rebase(old);
+        assert_eq!(
+            rebased,
+            PathBuf::from(
+                "/home/ana/snap/scrivano/x4/Scrivano/2026-12-13_1405_k3f9x2/transcript.txt"
+            )
+        );
+        assert_eq!(
+            crate::recording_folder::mix_path_for_transcript(&rebased.to_string_lossy()),
+            PathBuf::from(
+                "/home/ana/snap/scrivano/x4/Scrivano/2026-12-13_1405_k3f9x2/recording.wav"
+            )
+        );
+        let common = "/home/ana/snap/scrivano/common/Scrivano/2026-12-13_1405_k3f9x2/mic_0000.wav";
+        assert_eq!(rebase(common), PathBuf::from(common));
+    }
+
+    #[test]
     fn an_old_numbered_revision_moves_to_the_current_one() {
         assert_eq!(
             rebase("/home/ana/snap/scrivano/14/Scrivano/recordings/a.txt"),

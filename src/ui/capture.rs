@@ -470,7 +470,7 @@ pub(super) struct RecoverableSession {
 
 /// Unfinished sessions with audio in `recordings_folder`.
 pub(super) fn find_recoverable(recordings_folder: &Path) -> Vec<RecoverableSession> {
-    crate::capture::recovery::find_unfinished(&manifest::sessions_root(recordings_folder))
+    crate::capture::recovery::find_unfinished_sessions(recordings_folder)
         .into_iter()
         .filter_map(|dir| {
             let scan = crate::capture::recovery::scan_session(&dir).ok()?;
@@ -684,9 +684,9 @@ impl App {
         self.persist_capture_choices();
 
         let folder = PathBuf::from(&self.settings.recordings_folder);
-        let compact = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let started = chrono::Local::now();
+        let compact = started.format("%Y%m%d-%H%M%S").to_string();
         let session_id = manifest::session_id(&compact, std::process::id());
-        let session_dir = manifest::sessions_root(&folder).join(&session_id);
         let requests = self.track_requests(mode);
         let created_at = local_now_string();
         let title = Some(self.precheck.title.trim().to_string()).filter(|t| !t.is_empty());
@@ -705,18 +705,33 @@ impl App {
         );
         session_manifest.title = title.clone();
         session_manifest.source_app = self.settings.last_source_app.clone();
-        let prepared = std::fs::create_dir_all(&session_dir)
-            .and_then(|()| session_manifest.write(&session_dir));
-        if let Err(e) = prepared {
-            eprintln!("[capture] no se pudo preparar la sesión: {e}");
-            self.show_error(tr!(
-                es: "No se puede guardar en la carpeta de grabaciones. Elige otra carpeta en \
-                 Ajustes, sección Sistema.",
-                en: "Can't save to the recordings folder. Choose another folder in Settings, \
-                 System section.",
-            ));
-            return;
-        }
+        // Every artifact of this recording lives in its own new folder.
+        let prepared = crate::recording_folder::create_recording_folder(
+            &folder,
+            started.naive_local(),
+            crate::recording_folder::random_id,
+        )
+        .and_then(|dir| match session_manifest.write(&dir) {
+            Ok(()) => Ok(dir),
+            Err(e) => {
+                // The folder was created just now and holds nothing of value.
+                let _ = std::fs::remove_dir_all(&dir);
+                Err(e)
+            }
+        });
+        let session_dir = match prepared {
+            Ok(dir) => dir,
+            Err(e) => {
+                eprintln!("[capture] no se pudo preparar la sesión: {e}");
+                self.show_error(tr!(
+                    es: "No se puede guardar en la carpeta de grabaciones. Elige otra carpeta \
+                     en Ajustes, sección Sistema.",
+                    en: "Can't save to the recordings folder. Choose another folder in \
+                     Settings, System section.",
+                ));
+                return;
+            }
+        };
         let db = db_path();
         if let Ok(database) = Database::open(&db) {
             if let Err(e) =
@@ -1511,6 +1526,37 @@ mod tests {
         .write(&empty)
         .expect("manifest");
         assert!(find_recoverable(root.path()).is_empty());
+    }
+
+    #[test]
+    fn recoverable_sessions_include_per_recording_folders() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let dir = root.path().join("2026-12-13_1405_k3f9x2");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut m = SessionManifest::new(
+            "new",
+            "2026-12-13 14:05:00",
+            CaptureMode::MicOnly,
+            vec![ManifestTrack {
+                kind: TrackKind::Mic,
+                source: "mic".into(),
+                device_label: "Mic".into(),
+            }],
+        );
+        m.title = Some("Daily".into());
+        m.write(&dir).expect("manifest");
+        let mut writer = crate::capture::parts::PartWriter::new(
+            &dir,
+            TrackKind::Mic,
+            crate::capture::assemble::session_format(),
+            crate::capture::PART_SAMPLES,
+        );
+        writer.write_at(0, &[0.1; 480]).expect("write");
+        writer.finish().expect("finish");
+        let found = find_recoverable(root.path());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].dir, dir);
+        assert_eq!(found[0].title.as_deref(), Some("Daily"));
     }
 
     #[test]

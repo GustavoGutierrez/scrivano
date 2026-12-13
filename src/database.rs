@@ -825,6 +825,16 @@ impl Database {
         self.delete_permanently(id).map(|_| ())
     }
 
+    /// `true` when any recording (trashed ones included) still stores `filepath`. A
+    /// recording folder shared by two rows (a recovery registered twice) is not deleted.
+    pub fn is_filepath_in_use(&self, filepath: &str) -> Result<bool> {
+        self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM recordings WHERE filepath = ?1)",
+            params![filepath],
+            |row| row.get(0),
+        )
+    }
+
     // Transcript segments methods
     pub fn insert_segment(
         &self,
@@ -1524,15 +1534,17 @@ pub fn latest_summary<'a>(summaries: &'a [Summary], template: &str) -> Option<&'
         .max_by_key(|s| s.id)
 }
 
-/// Files owned by a recording, derived from its stored transcript path: the audio
-/// (`.wav`) and the transcript (`.txt`). Legacy rows that store another path keep it.
+/// Files owned by a recording, derived from its stored transcript path: the audio mix
+/// and the transcript (`.txt`), in either layout (see [`crate::recording_folder`]).
+/// Legacy rows that store another path keep it.
 pub fn recording_files(filepath: &str) -> Vec<PathBuf> {
-    match filepath.strip_suffix(".txt") {
-        Some(base) => vec![
-            PathBuf::from(format!("{base}.wav")),
+    if filepath.ends_with(".txt") {
+        vec![
+            crate::recording_folder::mix_path_for_transcript(filepath),
             PathBuf::from(filepath),
-        ],
-        None => vec![Path::new(filepath).to_path_buf()],
+        ]
+    } else {
+        vec![Path::new(filepath).to_path_buf()]
     }
 }
 
@@ -2155,6 +2167,30 @@ mod tests {
             recording_files("/r/legacy.wav"),
             vec![PathBuf::from("/r/legacy.wav")]
         );
+        assert_eq!(
+            recording_files("/r/2026-12-13_1405_k3f9x2/transcript.txt"),
+            vec![
+                PathBuf::from("/r/2026-12-13_1405_k3f9x2/recording.wav"),
+                PathBuf::from("/r/2026-12-13_1405_k3f9x2/transcript.txt")
+            ]
+        );
+    }
+
+    #[test]
+    fn filepath_in_use_counts_every_row_including_trashed_ones() {
+        let (_dir, db) = open_temp_db();
+        let id = insert_with_children(&db, "/r/2026-12-13_1405_k3f9x2/transcript.txt");
+        assert!(db
+            .is_filepath_in_use("/r/2026-12-13_1405_k3f9x2/transcript.txt")
+            .expect("query"));
+        db.move_to_trash(&[id]).expect("trash");
+        assert!(db
+            .is_filepath_in_use("/r/2026-12-13_1405_k3f9x2/transcript.txt")
+            .expect("query"));
+        db.delete_permanently(id).expect("delete");
+        assert!(!db
+            .is_filepath_in_use("/r/2026-12-13_1405_k3f9x2/transcript.txt")
+            .expect("query"));
     }
 
     #[test]

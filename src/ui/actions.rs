@@ -168,7 +168,8 @@ impl App {
     }
 
     pub(super) fn export_recording_audio(&self, entry: &RecordingEntry, format: &str) {
-        let output_path = entry.filepath.replace(".txt", &format!(".{}", format));
+        let output_path = crate::recording_folder::mix_path_for_transcript(&entry.filepath)
+            .with_extension(format);
         if std::path::Path::new(&output_path).exists() {
             let parent = std::path::Path::new(&output_path)
                 .parent()
@@ -211,7 +212,9 @@ impl App {
     }
 }
 
-/// Audio file of a recording (the transcript path with a `.wav` extension).
+/// Audio mix of a recording, in either layout (see [`crate::recording_folder`]).
 pub(super) fn wav_path_of(entry: &RecordingEntry) -> String {
-    entry.filepath.replace(".txt", ".wav")
+    crate::recording_folder::mix_path_for_transcript(&entry.filepath)
+        .to_string_lossy()
+        .into_owned()
 }
