@@ -34,6 +34,10 @@ pub struct Palette {
     pub on_action: Color32,
     /// Selected rows / nav items background.
     pub selection: Color32,
+    /// Highlight of selected text (premultiplied, translucent). egui paints it OVER the
+    /// glyphs at half strength, so it must tint the background without washing out the
+    /// text (an opaque pale colour turned dark text pale: 1.8:1).
+    pub text_selection: Color32,
     /// Keyboard focus ring and text cursor.
     pub focus: Color32,
     /// System / information accent (system-audio track, links, info notes).
@@ -69,6 +73,8 @@ impl Palette {
         action_pressed: Color32::from_rgb(0x00, 0x44, 0x2D),
         on_action: Color32::from_rgb(0xFF, 0xFF, 0xFF),
         selection: Color32::from_rgb(0xDD, 0xF3, 0xE8),
+        // `action` green at 60 %.
+        text_selection: Color32::from_rgba_premultiplied(0x00, 0x3D, 0x28, 0x99),
         focus: Color32::from_rgb(0x00, 0x66, 0x43),
         info: Color32::from_rgb(0x11, 0x68, 0x9B),
         destructive: Color32::from_rgb(0xB5, 0x22, 0x33),
@@ -95,6 +101,8 @@ impl Palette {
         action_pressed: Color32::from_rgb(0x2F, 0xC4, 0x86),
         on_action: Color32::from_rgb(0x09, 0x24, 0x1B),
         selection: Color32::from_rgb(0x15, 0x3F, 0x33),
+        // `action` mint at 30 %.
+        text_selection: Color32::from_rgba_premultiplied(0x15, 0x44, 0x30, 0x4D),
         focus: Color32::from_rgb(0x63, 0xED, 0xB3),
         info: Color32::from_rgb(0x68, 0xC4, 0xFF),
         destructive: Color32::from_rgb(0xFF, 0x81, 0x87),
@@ -281,6 +289,44 @@ mod tests {
         let (la, lb) = (relative_luminance(a), relative_luminance(b));
         let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
         (hi + 0.05) / (lo + 0.05)
+    }
+
+    /// `src` (premultiplied) blended over opaque `dst`, as the GPU does.
+    fn blend(src: Color32, dst: Color32) -> Color32 {
+        let keep = 1.0 - f32::from(src.a()) / 255.0;
+        let mix = |s: u8, d: u8| (f32::from(s) + f32::from(d) * keep).round().min(255.0) as u8;
+        Color32::from_rgb(
+            mix(src.r(), dst.r()),
+            mix(src.g(), dst.g()),
+            mix(src.b(), dst.b()),
+        )
+    }
+
+    #[test]
+    fn selected_text_stays_readable_and_the_selection_visible() {
+        for (name, p) in both() {
+            // egui 0.27 paints the text selection over the glyphs at half strength.
+            let overlay = p.text_selection.linear_multiply(0.5);
+            for (bg_name, bg) in [("bg", p.bg), ("surface", p.surface)] {
+                let text = blend(overlay, p.text);
+                let under = blend(overlay, bg);
+                assert_min(
+                    name,
+                    &format!("selected text/{bg_name}"),
+                    text,
+                    under,
+                    TEXT_MIN,
+                );
+                let shift = contrast_ratio(under, bg);
+                assert!(
+                    shift >= 1.15,
+                    "{name}: selection on {bg_name} barely shows ({shift:.2})"
+                );
+            }
+            // Selected list options paint it under the text instead.
+            let option = blend(p.text_selection, p.surface);
+            assert_min(name, "text/selected option", p.text, option, TEXT_MIN);
+        }
     }
 
     const TEXT_MIN: f64 = 4.5;

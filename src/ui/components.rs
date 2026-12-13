@@ -1115,7 +1115,7 @@ pub fn visuals_for(theme: ResolvedTheme) -> egui::Visuals {
     v.hyperlink_color = p.info;
     v.warn_fg_color = p.warning;
     v.error_fg_color = p.destructive;
-    v.selection.bg_fill = p.selection;
+    v.selection.bg_fill = p.text_selection;
     v.selection.stroke = Stroke::new(BORDER_WIDTH, p.text);
     v.text_cursor = Stroke::new(FOCUS_WIDTH, p.focus);
     v.interact_cursor = Some(CursorIcon::PointingHand);

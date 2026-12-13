@@ -33,6 +33,7 @@ ui.label(RichText::new("…").color(p.text_secondary));
 | `action` / `_hover` / `_pressed` | Primary action, accent text, links | #006643 / #005538 / #00442D | #45E3A0 / #6CEBB6 / #2FC486 |
 | `on_action` | Text on `action` | #FFFFFF | #09241B |
 | `selection` | Selected row or nav item | #DDF3E8 | #153F33 |
+| `text_selection` | Selected-text highlight (translucent, painted over the glyphs by egui) | `action` at 60 % | `action` at 30 % |
 | `highlight` | Search matches behind text (transcript) | #FBE6A2 | #5C4600 |
 | `focus` | Keyboard focus ring | #006643 | #63EDB3 |
 | `info` | System and informational states | #11689B | #68C4FF |
