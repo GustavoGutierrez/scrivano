@@ -120,6 +120,107 @@ fn known_models(checked: Option<&[InstalledModel]>, names: &[String]) -> Vec<Ins
     }
 }
 
+/// One choice of "Modelo para notas y resúmenes": a model of one provider.
+#[derive(Debug, Clone, PartialEq)]
+struct NotesChoice {
+    provider: AiProvider,
+    /// Catalog id (integrated AI) or model name (Ollama, OpenAI-compatible server).
+    value: String,
+    label: String,
+}
+
+/// The models that can write the notes, grouped by provider in the order of
+/// [`AiProvider::ALL`]: the downloaded integrated models, the Ollama models and the
+/// models of the OpenAI-compatible server.
+fn notes_model_groups(
+    embedded: &[&'static catalog::CatalogModel],
+    ollama: &[InstalledModel],
+    openai: &[String],
+) -> Vec<(AiProvider, Vec<NotesChoice>)> {
+    AiProvider::ALL
+        .iter()
+        .map(|&provider| {
+            let choices = match provider {
+                AiProvider::Embedded => embedded
+                    .iter()
+                    .map(|m| NotesChoice {
+                        provider,
+                        value: m.id.to_string(),
+                        label: m.display_name().to_string(),
+                    })
+                    .collect(),
+                AiProvider::Ollama => ollama
+                    .iter()
+                    .map(|m| NotesChoice {
+                        provider,
+                        value: m.name.clone(),
+                        label: m.name.clone(),
+                    })
+                    .collect(),
+                AiProvider::OpenAiCompatible => openai
+                    .iter()
+                    .map(|name| NotesChoice {
+                        provider,
+                        value: name.clone(),
+                        label: name.clone(),
+                    })
+                    .collect(),
+            };
+            (provider, choices)
+        })
+        .collect()
+}
+
+/// The provider in use and the model it writes the notes with.
+fn notes_model_current(s: &AppSettings) -> (AiProvider, String) {
+    let provider = s.ai_provider();
+    let value = match provider {
+        AiProvider::Embedded => s.embedded_model().id.to_string(),
+        AiProvider::Ollama => s.summary_model.trim().to_string(),
+        AiProvider::OpenAiCompatible => s.openai_model.trim().to_string(),
+    };
+    (provider, value)
+}
+
+/// Uses `choice` for the notes: its provider becomes the one in use.
+fn apply_notes_choice(s: &mut AppSettings, choice: &NotesChoice) {
+    s.ai_provider = Some(choice.provider);
+    match choice.provider {
+        AiProvider::Embedded => s.embedded_model = choice.value.clone(),
+        AiProvider::Ollama => s.summary_model = choice.value.clone(),
+        AiProvider::OpenAiCompatible => s.openai_model = choice.value.clone(),
+    }
+}
+
+/// Short name of a provider as a group title of the notes model list.
+fn notes_group_title(provider: AiProvider) -> &'static str {
+    match provider {
+        AiProvider::Embedded => tr!(es: "IA integrada", en: "Integrated AI"),
+        AiProvider::Ollama => "Ollama",
+        AiProvider::OpenAiCompatible => {
+            tr!(es: "Servidor compatible con OpenAI", en: "OpenAI-compatible server")
+        }
+    }
+}
+
+/// What a provider's group says when it has no model to offer.
+fn notes_group_empty(provider: AiProvider) -> &'static str {
+    match provider {
+        AiProvider::Embedded => tr!(
+            es: "Ningún modelo descargado: descárgalo arriba, en «IA integrada».",
+            en: "No model downloaded: download one above, in \"Integrated AI\"."
+        ),
+        AiProvider::Ollama => tr!(
+            es: "Sin modelos conocidos: pulsa «Probar conexión» en Ollama.",
+            en: "No known models: press \"Test connection\" in Ollama."
+        ),
+        AiProvider::OpenAiCompatible => tr!(
+            es: "Sin modelos: comprueba el servidor en «Servidor compatible con OpenAI».",
+            en: "No models: check the server in \"OpenAI-compatible server\"."
+        ),
+    }
+}
+
 /// Combo with the installed models, a size/advice label per row and the advice of
 /// the chosen one underneath.
 fn model_picker(ui: &mut egui::Ui, id: &str, current: &mut String, models: &[InstalledModel]) {
@@ -887,6 +988,18 @@ impl App {
             ));
         });
         ui.add_space(SPACE_16);
+        let embedded: Vec<&'static catalog::CatalogModel> = catalog::of_kind(ModelKind::Text)
+            .filter(|m| self.models.installed_path(m).is_some())
+            .collect();
+        let mut openai: Vec<String> = match &self.sx.server_check_result {
+            Some(Ok(check)) => check.models.clone(),
+            _ => Vec::new(),
+        };
+        let saved_openai = s.openai_model.trim().to_string();
+        if !saved_openai.is_empty() && !openai.contains(&saved_openai) {
+            openai.push(saved_openai);
+        }
+        let groups = notes_model_groups(&embedded, &models, &openai);
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             components::card_title_help(
@@ -894,23 +1007,70 @@ impl App {
                 icons::SPARKLE,
                 tr!(es: "Modelo para notas y resúmenes", en: "Model for notes and summaries"),
                 tr!(
-                    es: "Puedes usar un modelo más grande para las notas que para corregir el texto. \
-                 Si no está instalado, se usa el modelo de «IA (Ollama)».",
-                    en: "You can use a larger model for notes than for correcting the text. \
-                 If it is not installed, the model from \"AI (Ollama)\" is used."
+                    es: "Los modelos están agrupados por dónde se ejecutan. Al elegir uno de otro \
+                 grupo, ese pasa a ser el que usa Scrivano para la IA.",
+                    en: "Models are grouped by where they run. Choosing one from another group \
+                 makes it the one Scrivano uses for the AI."
                 ),
             );
-            if models.is_empty() {
-                ui.label(body_secondary(
-                    ui,
-                    tr!(
-                        es: "No se conocen modelos instalados. Pulsa «Probar conexión» en «IA (Ollama)».",
-                        en: "No installed models known. Press \"Test connection\" in \"AI (Ollama)\"."
-                    ),
-                ));
-            } else {
-                model_picker(ui, "summary_model_settings", &mut s.summary_model, &models);
+            let (active, current) = notes_model_current(s);
+            let current_label = groups
+                .iter()
+                .flat_map(|(_, choices)| choices)
+                .find(|c| c.provider == active && c.value == current)
+                .map(|c| c.label.clone());
+            let shown = match current_label {
+                Some(label) => format!(
+                    "{} · {}",
+                    truncate_ui_text(&label, 40),
+                    notes_group_title(active)
+                ),
+                None => tr!(es: "Elige un modelo", en: "Choose a model").to_string(),
+            };
+            let width = components::field_width(ui);
+            let mut chosen = None;
+            components::combo_box(ui, "notes_model_settings", body(shown), width, |ui| {
+                for (provider, choices) in &groups {
+                    ui.add_space(SPACE_4);
+                    let title = if *provider == active {
+                        trf!(
+                            es: "{title} · en uso",
+                            en: "{title} · in use",
+                            title = notes_group_title(*provider)
+                        )
+                    } else {
+                        notes_group_title(*provider).to_string()
+                    };
+                    ui.label(section(title));
+                    if choices.is_empty() {
+                        ui.label(meta(ui, notes_group_empty(*provider)));
+                    }
+                    for choice in choices {
+                        let selected = choice.provider == active && choice.value == current;
+                        if components::combo_option(
+                            ui,
+                            selected,
+                            body(truncate_ui_text(&choice.label, 60)),
+                        )
+                        .clicked()
+                        {
+                            chosen = Some(choice.clone());
+                        }
+                    }
+                }
+            });
+            if let Some(choice) = chosen {
+                apply_notes_choice(s, &choice);
             }
+            let (active, _) = notes_model_current(s);
+            ui.label(meta(
+                ui,
+                trf!(
+                    es: "En uso: {provider}",
+                    en: "In use: {provider}",
+                    provider = notes_group_title(active)
+                ),
+            ));
         });
         self.sx.draft = Some(draft);
     }
@@ -1206,6 +1366,87 @@ fn remote_provider_field(ui: &mut egui::Ui, s: &mut AppSettings, confirm: &mut b
 mod tests {
     use super::*;
     use crate::i18n::{with_lang, Lang};
+
+    fn ollama(name: &str) -> InstalledModel {
+        InstalledModel {
+            name: name.to_string(),
+            billions: None,
+            size: None,
+        }
+    }
+
+    #[test]
+    fn notes_models_are_grouped_by_provider_with_the_downloaded_integrated_ones() {
+        let qwen = catalog::by_id("qwen3.5-4b-q4_k_m").expect("catalog");
+        let groups = notes_model_groups(
+            &[qwen],
+            &[ollama("llama3.2"), ollama("qwen3:8b")],
+            &["gpt-local".to_string()],
+        );
+        let providers: Vec<AiProvider> = groups.iter().map(|(p, _)| *p).collect();
+        assert_eq!(
+            providers,
+            [
+                AiProvider::Embedded,
+                AiProvider::Ollama,
+                AiProvider::OpenAiCompatible
+            ]
+        );
+        assert_eq!(groups[0].1[0].value, qwen.id);
+        assert_eq!(groups[0].1[0].label, qwen.display_name());
+        assert_eq!(groups[1].1.len(), 2);
+        assert_eq!(groups[2].1[0].value, "gpt-local");
+    }
+
+    #[test]
+    fn the_current_notes_model_follows_the_active_provider() {
+        let mut s = AppSettings {
+            ai_provider: Some(AiProvider::Embedded),
+            summary_model: "llama3.2".to_string(),
+            ..AppSettings::default()
+        };
+        assert_eq!(
+            notes_model_current(&s),
+            (AiProvider::Embedded, s.embedded_model().id.to_string())
+        );
+        s.ai_provider = Some(AiProvider::Ollama);
+        assert_eq!(
+            notes_model_current(&s),
+            (AiProvider::Ollama, "llama3.2".to_string())
+        );
+    }
+
+    #[test]
+    fn choosing_a_notes_model_of_another_group_switches_the_provider() {
+        let mut s = AppSettings {
+            ai_provider: Some(AiProvider::Ollama),
+            ..AppSettings::default()
+        };
+        let choice = NotesChoice {
+            provider: AiProvider::Embedded,
+            value: "qwen3.5-2b-q4_k_m".to_string(),
+            label: String::new(),
+        };
+        apply_notes_choice(&mut s, &choice);
+        assert_eq!(s.ai_provider(), AiProvider::Embedded);
+        assert_eq!(s.embedded_model, "qwen3.5-2b-q4_k_m");
+        let choice = NotesChoice {
+            provider: AiProvider::Ollama,
+            value: "qwen3:8b".to_string(),
+            label: String::new(),
+        };
+        apply_notes_choice(&mut s, &choice);
+        assert_eq!(s.ai_provider(), AiProvider::Ollama);
+        assert_eq!(s.summary_model, "qwen3:8b");
+        let choice = NotesChoice {
+            provider: AiProvider::OpenAiCompatible,
+            value: "gpt-local".to_string(),
+            label: String::new(),
+        };
+        apply_notes_choice(&mut s, &choice);
+        assert_eq!(s.ai_provider(), AiProvider::OpenAiCompatible);
+        assert_eq!(s.openai_model, "gpt-local");
+    }
 
     #[test]
     fn history_label_in_both_languages() {
