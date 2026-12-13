@@ -42,6 +42,27 @@ pub enum LlmError {
     /// The embedded AI (sidecar) failed; the text explains what to do.
     Embedded(String),
     ServerUnreachable,
+    /// A remote provider refused the key (401): wrong, expired or revoked.
+    Unauthorized,
+    /// A remote provider refused the request (403): no access to the model or region.
+    Forbidden,
+    /// A remote provider asked to slow down or the plan's limit was reached (429).
+    RateLimited,
+    /// A remote provider failed on its side (5xx).
+    RemoteServer(u16),
+    /// A remote provider could not be reached (network, name, certificate, time limit).
+    RemoteUnreachable,
+}
+
+/// The error for an HTTP status from a remote provider.
+pub fn remote_status_error(code: u16) -> LlmError {
+    match code {
+        401 => LlmError::Unauthorized,
+        403 => LlmError::Forbidden,
+        429 => LlmError::RateLimited,
+        500..=599 => LlmError::RemoteServer(code),
+        other => LlmError::Http(other),
+    }
 }
 
 impl std::fmt::Display for LlmError {
@@ -69,6 +90,35 @@ impl std::fmt::Display for LlmError {
          dirección en Ajustes → IA.",
                 en: "Could not connect to the local AI server. Check that it is running and its \
                  address in Settings > AI."
+            )),
+            LlmError::Unauthorized => f.write_str(tr!(
+                es: "El proveedor rechazó la clave (error 401). Revisa la clave o vuelve a \
+                 iniciar sesión en Ajustes → IA.",
+                en: "The provider rejected the key (error 401). Check the key or sign in again \
+                 in Settings > AI."
+            )),
+            LlmError::Forbidden => f.write_str(tr!(
+                es: "El proveedor no permite esta petición (error 403): tu cuenta no tiene \
+                 acceso a este modelo o desde esta región.",
+                en: "The provider does not allow this request (error 403): your account has no \
+                 access to this model or from this region."
+            )),
+            LlmError::RateLimited => f.write_str(tr!(
+                es: "El proveedor pide esperar o se alcanzó el límite de uso (error 429). \
+                 Inténtalo más tarde.",
+                en: "The provider asks you to wait or the usage limit was reached (error 429). \
+                 Try again later."
+            )),
+            LlmError::RemoteServer(code) => f.write_str(&trf!(
+                es: "El proveedor remoto tuvo un fallo en su lado (error {code}). Inténtalo \
+                 más tarde.",
+                en: "The remote provider failed on its side (error {code}). Try again later."
+            )),
+            LlmError::RemoteUnreachable => f.write_str(tr!(
+                es: "No se pudo conectar con el proveedor remoto. Comprueba la conexión a \
+                 internet y la dirección en Ajustes → IA.",
+                en: "Could not connect to the remote provider. Check the internet connection \
+                 and the address in Settings > AI."
             )),
         }
     }

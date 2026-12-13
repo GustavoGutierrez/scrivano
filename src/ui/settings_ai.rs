@@ -130,12 +130,13 @@ struct NotesChoice {
 }
 
 /// The models that can write the notes, grouped by provider in the order of
-/// [`AiProvider::ALL`]: the downloaded integrated models, the Ollama models and the
-/// models of the OpenAI-compatible server.
+/// [`AiProvider::ALL`]: the downloaded integrated models, the Ollama models and, by
+/// name, the models of the other providers (`named`: local server, remote server,
+/// OpenRouter, ChatGPT).
 fn notes_model_groups(
     embedded: &[&'static catalog::CatalogModel],
     ollama: &[InstalledModel],
-    openai: &[String],
+    named: &[(AiProvider, Vec<String>)],
 ) -> Vec<(AiProvider, Vec<NotesChoice>)> {
     AiProvider::ALL
         .iter()
@@ -157,8 +158,10 @@ fn notes_model_groups(
                         label: m.name.clone(),
                     })
                     .collect(),
-                AiProvider::OpenAiCompatible => openai
+                _ => named
                     .iter()
+                    .filter(|(p, _)| *p == provider)
+                    .flat_map(|(_, names)| names)
                     .map(|name| NotesChoice {
                         provider,
                         value: name.clone(),
@@ -178,6 +181,9 @@ fn notes_model_current(s: &AppSettings) -> (AiProvider, String) {
         AiProvider::Embedded => s.embedded_model().id.to_string(),
         AiProvider::Ollama => s.summary_model.trim().to_string(),
         AiProvider::OpenAiCompatible => s.openai_model.trim().to_string(),
+        AiProvider::RemoteOpenAi => s.remote_model.trim().to_string(),
+        AiProvider::OpenRouter => s.openrouter_model.trim().to_string(),
+        AiProvider::ChatGpt => s.chatgpt_model.trim().to_string(),
     };
     (provider, value)
 }
@@ -189,6 +195,9 @@ fn apply_notes_choice(s: &mut AppSettings, choice: &NotesChoice) {
         AiProvider::Embedded => s.embedded_model = choice.value.clone(),
         AiProvider::Ollama => s.summary_model = choice.value.clone(),
         AiProvider::OpenAiCompatible => s.openai_model = choice.value.clone(),
+        AiProvider::RemoteOpenAi => s.remote_model = choice.value.clone(),
+        AiProvider::OpenRouter => s.openrouter_model = choice.value.clone(),
+        AiProvider::ChatGpt => s.chatgpt_model = choice.value.clone(),
     }
 }
 
@@ -200,6 +209,17 @@ fn notes_group_title(provider: AiProvider) -> &'static str {
         AiProvider::OpenAiCompatible => {
             tr!(es: "Servidor compatible con OpenAI", en: "OpenAI-compatible server")
         }
+        AiProvider::RemoteOpenAi => {
+            tr!(es: "Servidor remoto (fuera de este equipo)", en: "Remote server (off this computer)")
+        }
+        AiProvider::OpenRouter => tr!(
+            es: "OpenRouter (fuera de este equipo)",
+            en: "OpenRouter (off this computer)"
+        ),
+        AiProvider::ChatGpt => tr!(
+            es: "ChatGPT (fuera de este equipo)",
+            en: "ChatGPT (off this computer)"
+        ),
     }
 }
 
@@ -217,6 +237,10 @@ fn notes_group_empty(provider: AiProvider) -> &'static str {
         AiProvider::OpenAiCompatible => tr!(
             es: "Sin modelos: comprueba el servidor en «Servidor compatible con OpenAI».",
             en: "No models: check the server in \"OpenAI-compatible server\"."
+        ),
+        AiProvider::RemoteOpenAi | AiProvider::OpenRouter | AiProvider::ChatGpt => tr!(
+            es: "Sin modelos: elige este proveedor arriba y pulsa «Cargar modelos».",
+            en: "No models: choose this provider above and press \"Load models\"."
         ),
     }
 }
@@ -292,10 +316,12 @@ impl App {
                 icons::SPARKLE,
                 tr!(es: "Proveedor de IA", en: "AI provider"),
                 tr!(
-                    es: "Quién escribe los títulos, resúmenes, tareas y decisiones. Todo se hace en \
-                 este equipo: nada sale a internet.",
-                    en: "Who writes the titles, summaries, tasks and decisions. Everything runs on \
-                 this computer: nothing goes to the internet."
+                    es: "Quién escribe los títulos, resúmenes, tareas y decisiones. Las tres \
+                 primeras opciones funcionan en este equipo; las otras envían el texto de la \
+                 reunión a un servicio en internet y siempre preguntan antes de cada envío.",
+                    en: "Who writes the titles, summaries, tasks and decisions. The first three \
+                 options run on this computer; the others send the meeting text to an online \
+                 service and always ask before each send."
                 ),
             );
             ui.add_space(SPACE_8);
@@ -312,6 +338,8 @@ impl App {
                 }
                 ui.add_space(SPACE_4);
             }
+            ui.add_space(SPACE_8);
+            super::settings_remote::destination_line(ui, &draft.settings);
         });
         let provider = draft.settings.ai_provider();
         self.sx.draft = Some(draft);
@@ -320,6 +348,9 @@ impl App {
             AiProvider::Embedded => self.render_embedded_ai(ui),
             AiProvider::Ollama => self.render_ollama_cards(ui),
             AiProvider::OpenAiCompatible => self.render_openai_server(ui),
+            AiProvider::RemoteOpenAi => self.render_remote_server(ui),
+            AiProvider::OpenRouter => self.render_openrouter(ui),
+            AiProvider::ChatGpt => self.render_chatgpt(ui),
         }
         ui.add_space(SPACE_16);
         self.render_ai_performance(ui);
@@ -558,7 +589,15 @@ impl App {
                     en: "Only if your server asks for one (for example, llama-server with --api-key)."
                 ),
             );
-            components::password_input(ui, &mut s.openai_api_key, width);
+            ui.label(meta(
+                ui,
+                tr!(
+                    es: "Si hace falta, escríbela en «Clave del servidor local», debajo: se \
+                 guarda en el llavero del sistema.",
+                    en: "If needed, enter it in \"Local server key\" below: it is stored in the \
+                 system keyring."
+                ),
+            ));
             ui.add_space(SPACE_12);
             let checking = self.sx.server_check.is_some();
             ui.horizontal(|ui| {
@@ -580,7 +619,12 @@ impl App {
                     let config = ServerConfig {
                         host: s.openai_host.clone(),
                         port: s.openai_port,
-                        api_key: s.openai_api_key.clone(),
+                        api_key: self
+                            .credentials
+                            .cached(&s.openai_key_ref)
+                            .filter(|_| !s.openai_key_ref.is_empty())
+                            .map(|k| k.expose().to_string())
+                            .unwrap_or_default(),
                         allow_remote: false,
                     };
                     let (tx, rx) = mpsc::channel();
@@ -658,6 +702,16 @@ impl App {
             }
         });
         self.sx.draft = Some(draft);
+        ui.add_space(SPACE_12);
+        components::card_frame(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            components::card_title(
+                ui,
+                icons::KEY,
+                tr!(es: "Clave del servidor local", en: "Local server key"),
+            );
+            self.local_server_key_field(ui);
+        });
     }
 
     fn render_ollama_cards(&mut self, ui: &mut egui::Ui) {
@@ -999,7 +1053,35 @@ impl App {
         if !saved_openai.is_empty() && !openai.contains(&saved_openai) {
             openai.push(saved_openai);
         }
-        let groups = notes_model_groups(&embedded, &models, &openai);
+        let with_saved = |mut listed: Vec<String>, saved: &str| {
+            let saved = saved.trim();
+            if !saved.is_empty() && !listed.iter().any(|m| m == saved) {
+                listed.push(saved.to_string());
+            }
+            listed
+        };
+        let named = [
+            (AiProvider::OpenAiCompatible, openai),
+            (
+                AiProvider::RemoteOpenAi,
+                with_saved(
+                    self.listed_models(AiProvider::RemoteOpenAi),
+                    &s.remote_model,
+                ),
+            ),
+            (
+                AiProvider::OpenRouter,
+                with_saved(
+                    self.listed_models(AiProvider::OpenRouter),
+                    &s.openrouter_model,
+                ),
+            ),
+            (
+                AiProvider::ChatGpt,
+                with_saved(self.listed_models(AiProvider::ChatGpt), &s.chatgpt_model),
+            ),
+        ];
+        let groups = notes_model_groups(&embedded, &models, &named);
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             components::card_title_help(
@@ -1381,21 +1463,21 @@ mod tests {
         let groups = notes_model_groups(
             &[qwen],
             &[ollama("llama3.2"), ollama("qwen3:8b")],
-            &["gpt-local".to_string()],
+            &[
+                (AiProvider::OpenAiCompatible, vec!["gpt-local".to_string()]),
+                (AiProvider::OpenRouter, vec!["openai/gpt-x".to_string()]),
+            ],
         );
         let providers: Vec<AiProvider> = groups.iter().map(|(p, _)| *p).collect();
-        assert_eq!(
-            providers,
-            [
-                AiProvider::Embedded,
-                AiProvider::Ollama,
-                AiProvider::OpenAiCompatible
-            ]
-        );
+        assert_eq!(providers, AiProvider::ALL);
         assert_eq!(groups[0].1[0].value, qwen.id);
         assert_eq!(groups[0].1[0].label, qwen.display_name());
         assert_eq!(groups[1].1.len(), 2);
         assert_eq!(groups[2].1[0].value, "gpt-local");
+        assert!(groups[3].1.is_empty());
+        assert_eq!(groups[4].1[0].value, "openai/gpt-x");
+        assert_eq!(groups[4].1[0].provider, AiProvider::OpenRouter);
+        assert!(groups[5].1.is_empty());
     }
 
     #[test]
@@ -1446,6 +1528,19 @@ mod tests {
         apply_notes_choice(&mut s, &choice);
         assert_eq!(s.ai_provider(), AiProvider::OpenAiCompatible);
         assert_eq!(s.openai_model, "gpt-local");
+        for (provider, model) in [
+            (AiProvider::RemoteOpenAi, "remote-m"),
+            (AiProvider::OpenRouter, "openai/gpt-x"),
+            (AiProvider::ChatGpt, "gpt-5"),
+        ] {
+            let choice = NotesChoice {
+                provider,
+                value: model.to_string(),
+                label: String::new(),
+            };
+            apply_notes_choice(&mut s, &choice);
+            assert_eq!(notes_model_current(&s), (provider, model.to_string()));
+        }
     }
 
     #[test]

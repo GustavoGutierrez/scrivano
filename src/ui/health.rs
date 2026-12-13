@@ -175,6 +175,22 @@ impl App {
                 port: self.settings.openai_port,
                 model: self.settings.openai_model.clone(),
             },
+            provider
+            @ (AiProvider::RemoteOpenAi | AiProvider::OpenRouter | AiProvider::ChatGpt) => {
+                let destination = match provider {
+                    AiProvider::ChatGpt => "https://api.openai.com/v1".to_string(),
+                    _ => {
+                        crate::notebook::remote::config_for(&self.settings, &self.credentials)
+                            .base_url
+                    }
+                };
+                AiTarget::Remote {
+                    provider: provider.label().to_string(),
+                    destination,
+                    model: self.ai_model().unwrap_or_default(),
+                    configured: self.ai_ready(),
+                }
+            }
         }
     }
 

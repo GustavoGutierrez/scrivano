@@ -40,6 +40,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 # Raising a minimized window from another thread (eframe stops `update` while minimized).
 x11rb = "0.13"
 raw-window-handle = "0.6"
+# Checking base URLs of remote AI providers (already used by ureq).
+url = "2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # System tray over D-Bus (StatusNotifierItem through ksni): no GTK main loop needed.
@@ -50,6 +52,8 @@ zbus = { version = "5", optional = true, default-features = false, features = ["
 # the `desktop` plug; no GTK). Driven by a blocking async-io executor on a worker thread.
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "file_chooser"] }
 async-io = "2"
+# API keys and sign-in tokens in the desktop keyring (Secret Service over D-Bus, pure Rust).
+keyring = { version = "3.6", default-features = false, features = ["async-secret-service", "async-io", "crypto-rust"] }
 
 [dev-dependencies]
 tempfile = "3"

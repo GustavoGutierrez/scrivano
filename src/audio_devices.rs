@@ -474,11 +474,36 @@ pub struct AppSettings {
     pub embedded_model: String,
     /// Run the integrated AI on the processor only (Ajustes → IA).
     pub embedded_cpu_only: bool,
-    /// Local OpenAI-compatible server: host, port, optional key and model.
+    /// Local OpenAI-compatible server: host, port and model. Its optional key is in
+    /// the keyring ([`crate::credentials`]); `openai_key_ref` names it.
     pub openai_host: String,
     pub openai_port: u16,
+    /// Only read from files of older versions (moved to the keyring at start-up and
+    /// never written again).
+    #[serde(skip_serializing)]
     pub openai_api_key: String,
     pub openai_model: String,
+    /// Keyring account of the local server's key (empty = none). Never the key itself.
+    pub openai_key_ref: String,
+    /// Remote OpenAI-compatible server: API base (`https://…/v1`), model and the
+    /// keyring account of its key (bound to the host).
+    pub remote_base_url: String,
+    pub remote_model: String,
+    pub remote_key_ref: String,
+    /// Hosts the person confirmed for sending meeting text ("the transcript text will
+    /// be sent to <host>").
+    pub remote_approved_hosts: Vec<String>,
+    /// OpenRouter: model and keyring account of its key.
+    pub openrouter_model: String,
+    pub openrouter_key_ref: String,
+    /// Sign in with ChatGPT: model, keyring account of the session, the `client_id`
+    /// issued to Scrivano (kept after sign-out, as documented), the opaque id of this
+    /// computer and whether the first-sign-in notice was dismissed.
+    pub chatgpt_model: String,
+    pub chatgpt_session_ref: String,
+    pub chatgpt_client_id: String,
+    pub chatgpt_host_id: String,
+    pub chatgpt_welcome_seen: bool,
     /// Keyboard shortcuts changed by the person (`action id` → `"Ctrl+Shift+R"`).
     pub shortcuts: std::collections::BTreeMap<String, String>,
     /// Keys written by newer versions: kept untouched when saving.
@@ -549,6 +574,18 @@ impl Default for AppSettings {
             openai_port: 8080,
             openai_api_key: String::new(),
             openai_model: String::new(),
+            openai_key_ref: String::new(),
+            remote_base_url: String::new(),
+            remote_model: String::new(),
+            remote_key_ref: String::new(),
+            remote_approved_hosts: Vec::new(),
+            openrouter_model: String::new(),
+            openrouter_key_ref: String::new(),
+            chatgpt_model: String::new(),
+            chatgpt_session_ref: String::new(),
+            chatgpt_client_id: String::new(),
+            chatgpt_host_id: String::new(),
+            chatgpt_welcome_seen: false,
             shortcuts: std::collections::BTreeMap::new(),
             extra: toml::Table::new(),
         }

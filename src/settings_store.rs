@@ -67,14 +67,31 @@ pub enum AiProvider {
     Ollama,
     /// A local server with the OpenAI chat API (llama-server, LM Studio…).
     OpenAiCompatible,
+    /// A server outside this computer with the OpenAI chat API (https + API key).
+    RemoteOpenAi,
+    /// OpenRouter (API key or "Sign in with OpenRouter").
+    OpenRouter,
+    /// The person's ChatGPT plan through "Sign in with ChatGPT".
+    ChatGpt,
 }
 
 impl AiProvider {
-    pub const ALL: [AiProvider; 3] = [
+    pub const ALL: [AiProvider; 6] = [
         AiProvider::Embedded,
         AiProvider::Ollama,
         AiProvider::OpenAiCompatible,
+        AiProvider::RemoteOpenAi,
+        AiProvider::OpenRouter,
+        AiProvider::ChatGpt,
     ];
+
+    /// `true` when meeting text leaves this computer with this provider.
+    pub fn is_remote(self) -> bool {
+        matches!(
+            self,
+            AiProvider::RemoteOpenAi | AiProvider::OpenRouter | AiProvider::ChatGpt
+        )
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -86,6 +103,12 @@ impl AiProvider {
                 es: "Servidor local compatible con OpenAI",
                 en: "Local OpenAI-compatible server",
             ),
+            AiProvider::RemoteOpenAi => tr!(
+                es: "Servidor remoto (compatible con OpenAI)",
+                en: "Remote server (OpenAI-compatible)",
+            ),
+            AiProvider::OpenRouter => "OpenRouter",
+            AiProvider::ChatGpt => tr!(es: "Tu plan de ChatGPT", en: "Your ChatGPT plan"),
         }
     }
 
@@ -105,6 +128,24 @@ impl AiProvider {
                 es: "Para quien ya usa llama-server, LM Studio u otro servidor en este equipo.",
                 en: "For people who already use llama-server, LM Studio or another server on \
                  this computer.",
+            ),
+            AiProvider::RemoteOpenAi => tr!(
+                es: "Un servicio en internet con tu clave de API. El texto de la reunión sale \
+                 de este equipo hacia ese servidor.",
+                en: "An online service with your API key. The meeting text leaves this \
+                 computer for that server.",
+            ),
+            AiProvider::OpenRouter => tr!(
+                es: "Muchos modelos con una sola cuenta. El texto de la reunión sale de este \
+                 equipo hacia OpenRouter y el proveedor del modelo.",
+                en: "Many models with one account. The meeting text leaves this computer for \
+                 OpenRouter and the model's provider.",
+            ),
+            AiProvider::ChatGpt => tr!(
+                es: "Inicia sesión con ChatGPT y usa tu plan. El texto de la reunión sale de \
+                 este equipo hacia OpenAI.",
+                en: "Sign in with ChatGPT and use your plan. The meeting text leaves this \
+                 computer for OpenAI.",
             ),
         }
     }
@@ -257,6 +298,19 @@ pub fn validate(s: &AppSettings) -> Vec<SettingsIssue> {
             ),
         ));
     }
+    if !s.remote_base_url.trim().is_empty()
+        && crate::notebook::remote::parse_base_url(&s.remote_base_url).is_err()
+    {
+        issues.push(SettingsIssue::new(
+            "remote_base_url",
+            tr!(
+                es: "La dirección del servidor remoto no es válida: debe empezar por https:// \
+                 (por ejemplo https://api.ejemplo.com/v1).",
+                en: "The remote server address isn't valid: it must start with https:// (for \
+                 example https://api.example.com/v1).",
+            ),
+        ));
+    }
     if !(UI_SCALE_MIN..=UI_SCALE_MAX).contains(&s.ui_scale) || !s.ui_scale.is_finite() {
         issues.push(SettingsIssue::new(
             "ui_scale",
@@ -354,6 +408,7 @@ pub fn sanitize(mut s: AppSettings) -> AppSettings {
                 s.openai_host = defaults.openai_host.clone();
                 s.openai_port = defaults.openai_port;
             }
+            "remote_base_url" => s.remote_base_url.clear(),
             "ui_scale" => s.ui_scale = defaults.ui_scale,
             "ollama_context" => s.ollama_context = defaults.ollama_context,
             "ollama_timeout_secs" => s.ollama_timeout_secs = defaults.ollama_timeout_secs,
@@ -512,9 +567,36 @@ mod provider_tests {
     }
 
     #[test]
+    fn a_plain_http_remote_address_is_refused_and_cleared() {
+        let bad = AppSettings {
+            remote_base_url: "http://api.example.com/v1".into(),
+            ..AppSettings::default()
+        };
+        assert!(validate(&bad).iter().any(|i| i.field == "remote_base_url"));
+        assert!(sanitize(bad).remote_base_url.is_empty());
+        let ok = AppSettings {
+            remote_base_url: "https://api.example.com/v1".into(),
+            ..AppSettings::default()
+        };
+        assert!(validate(&ok).is_empty());
+    }
+
+    #[test]
     fn providers_read_in_plain_spanish() {
         assert_eq!(AiProvider::Embedded.label(), "IA integrada (recomendada)");
-        assert_eq!(AiProvider::ALL.len(), 3);
+        assert_eq!(AiProvider::ALL.len(), 6);
+        let remote: Vec<AiProvider> = AiProvider::ALL
+            .into_iter()
+            .filter(|p| p.is_remote())
+            .collect();
+        assert_eq!(
+            remote,
+            [
+                AiProvider::RemoteOpenAi,
+                AiProvider::OpenRouter,
+                AiProvider::ChatGpt
+            ]
+        );
         for p in AiProvider::ALL {
             assert!(!p.description().is_empty());
         }

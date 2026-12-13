@@ -7,6 +7,7 @@
 
 pub mod artifacts;
 pub mod ask;
+pub mod chatgpt;
 pub mod dates;
 pub mod embedded;
 pub mod extract;
@@ -16,6 +17,7 @@ pub mod llm;
 pub mod model;
 pub mod openai_compat;
 pub mod prompts;
+pub mod remote;
 pub mod schema;
 pub mod search;
 pub mod text;

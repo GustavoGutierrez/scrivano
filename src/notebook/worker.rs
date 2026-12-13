@@ -13,6 +13,7 @@ use std::time::Duration;
 use anyhow::Context;
 
 use super::artifacts::{self, NewArtifact};
+use super::chatgpt::{ChatGptBackend, Endpoints};
 use super::embedded::{EmbeddedConfig, EmbeddedLlama};
 use super::extract::{self, ExtractError, RunContext, SourceSegment};
 use super::jobs::{self, JobEvent, JobRow, Stage};
@@ -22,10 +23,12 @@ use super::llm::{
 use super::model::ArtifactKind;
 use super::openai_compat::{OpenAiCompatibleBackend, ServerConfig};
 use super::prompts::{PromptStore, PromptText};
+use super::remote::{RemoteBackend, RemoteConfig};
 use super::text::stable_hash;
 use super::voices::{self, VoiceNames};
 use crate::capture::assemble::{read_track_16k, WhisperInput};
 use crate::capture::loudness::prepare_for_whisper;
+use crate::credentials::Credentials;
 use crate::database::{Database, NewSegment, TranscriptSegment};
 use crate::gpu_lease::{GpuCoordinator, GpuUser};
 use crate::processing::{merge_segments, tracks_of_recording, TrackSegment, SILENT_TRACK_PEAK};
@@ -58,6 +61,8 @@ pub struct WorkerConfig {
     pub embedded: Option<EmbeddedConfig>,
     /// The local OpenAI-compatible server.
     pub server: ServerConfig,
+    /// The remote OpenAI-compatible server or OpenRouter (its key read from the keyring).
+    pub remote: RemoteConfig,
     pub ollama_host: String,
     pub ollama_port: u16,
     /// The person enabled a provider outside this computer.
@@ -102,6 +107,7 @@ impl PartialEq for WorkerConfig {
             && self.provider == other.provider
             && self.embedded == other.embedded
             && self.server == other.server
+            && self.remote == other.remote
             && self.ollama_host == other.ollama_host
             && self.ollama_port == other.ollama_port
             && self.allow_remote == other.allow_remote
@@ -131,10 +137,25 @@ fn ollama_backend(
 
 /// The backend of the chosen provider. The embedded AI is kept between jobs (its
 /// sidecar and loaded model are reused) until its configuration changes.
-pub fn provider_factory(gate: Arc<dyn ConsentGate>) -> BackendFactory {
+pub fn provider_factory(gate: Arc<dyn ConsentGate>, credentials: Credentials) -> BackendFactory {
     let embedded: Arc<Mutex<Option<Arc<EmbeddedLlama>>>> = Arc::default();
     Arc::new(move |config: &WorkerConfig| match config.provider {
         None | Some(AiProvider::Ollama) => ollama_backend(config, gate.clone()),
+        Some(AiProvider::RemoteOpenAi | AiProvider::OpenRouter) => {
+            let mut backend = RemoteBackend::new(&config.remote, gate.clone())?;
+            if let Some(secs) = config.timeout_secs {
+                backend = backend.with_timeout(Duration::from_secs(secs));
+            }
+            Ok(Arc::new(backend) as Arc<dyn TextGenerator>)
+        }
+        Some(AiProvider::ChatGpt) => {
+            let mut backend =
+                ChatGptBackend::new(Endpoints::default(), credentials.clone(), gate.clone())?;
+            if let Some(secs) = config.timeout_secs {
+                backend = backend.with_timeout(Duration::from_secs(secs));
+            }
+            Ok(Arc::new(backend) as Arc<dyn TextGenerator>)
+        }
         Some(AiProvider::OpenAiCompatible) => {
             let mut backend = OpenAiCompatibleBackend::new(&config.server, gate.clone())?;
             if let Some(secs) = config.timeout_secs {

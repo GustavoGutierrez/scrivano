@@ -114,6 +114,8 @@ pub enum CheckId {
     Ollama,
     /// The integrated AI or the local OpenAI-compatible server.
     Ai,
+    /// Where API keys and sign-in sessions are kept (remote providers only).
+    Credentials,
 }
 
 /// What the fix button of a check does.
@@ -507,6 +509,26 @@ pub enum AiTarget {
         port: u16,
         model: String,
     },
+    /// A provider outside this computer (remote server, OpenRouter, ChatGPT plan).
+    /// Not contacted by the checks: only its configuration is checked.
+    Remote {
+        /// Provider name ("OpenRouter").
+        provider: String,
+        /// Where the text goes (`https://openrouter.ai/api/v1`).
+        destination: String,
+        model: String,
+        /// Address confirmed, key or session present.
+        configured: bool,
+    },
+}
+
+/// Where secrets would be stored, as the probe sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialProbe {
+    /// The desktop keyring answers.
+    Keyring,
+    /// The keyring does not answer: a `0600` file is used instead.
+    File,
 }
 
 /// Size and first bytes of the model file (`None` when it does not exist).
@@ -534,6 +556,10 @@ pub trait HealthProbe {
     /// A local OpenAI-compatible server answers `/v1/models`.
     fn openai_server(&self, _host: &str, _port: u16) -> bool {
         false
+    }
+    /// Whether the desktop keyring can keep API keys.
+    fn credential_store(&self) -> CredentialProbe {
+        CredentialProbe::File
     }
 }
 
@@ -608,6 +634,18 @@ pub fn run_checks(probe: &dyn HealthProbe, config: &HealthConfig) -> HealthRepor
         AiTarget::OpenAiCompatible { host, port, model } => {
             let reachable = probe.openai_server(host, *port);
             checks.push(server_check(host, *port, model, reachable));
+        }
+        AiTarget::Remote {
+            provider,
+            destination,
+            model,
+            configured,
+        } => {
+            checks.push(remote_check(provider, destination, model, *configured));
+            let plug = snap_name
+                .as_ref()
+                .and_then(|_| probe.plug_connected(KEYRING_PLUG));
+            checks.push(credentials_check(probe.credential_store(), plug));
         }
     }
 
@@ -1152,6 +1190,98 @@ fn server_check(host: &str, port: u16, model: &str, reachable: bool) -> Check {
     }
 }
 
+/// Snap interface that lets Scrivano use the desktop keyring.
+pub const KEYRING_PLUG: &str = "password-manager-service";
+
+fn remote_check(provider: &str, destination: &str, model: &str, configured: bool) -> Check {
+    let base = Check {
+        id: CheckId::Ai,
+        group: CheckGroup::Ai,
+        status: CheckStatus::Ok,
+        title: provider.to_string(),
+        detail: String::new(),
+        optional: true,
+        fix: Some(FixAction::OpenAiSettings),
+        technical: Some(destination.to_string()),
+    };
+    if !configured || model.trim().is_empty() {
+        return Check {
+            status: CheckStatus::Warning,
+            detail: tr!(
+                es: "Falta terminar de configurarlo en Ajustes → IA (dirección confirmada, clave \
+                     o sesión, y modelo).",
+                en: "Its setup is not finished in Settings > AI (confirmed address, key or \
+                     session, and model)."
+            )
+            .to_string(),
+            ..base
+        };
+    }
+    Check {
+        detail: {
+            let destination = quoted(destination);
+            let model = quoted(model.trim());
+            trf!(
+                es: "El texto de las reuniones se envía a {destination} (modelo {model}) y \
+                     siempre se pide permiso antes de cada envío.",
+                en: "Meeting text is sent to {destination} (model {model}) and you are always \
+                     asked before each send."
+            )
+        },
+        fix: None,
+        ..base
+    }
+}
+
+fn credentials_check(store: CredentialProbe, plug: Option<bool>) -> Check {
+    let base = Check {
+        id: CheckId::Credentials,
+        group: CheckGroup::Ai,
+        status: CheckStatus::Ok,
+        title: tr!(es: "Claves de acceso", en: "Access keys").to_string(),
+        detail: String::new(),
+        optional: true,
+        fix: None,
+        technical: None,
+    };
+    match store {
+        CredentialProbe::Keyring => Check {
+            detail: tr!(
+                es: "Las claves y sesiones se guardan en el llavero del sistema.",
+                en: "Keys and sessions are stored in the system keyring."
+            )
+            .to_string(),
+            ..base
+        },
+        CredentialProbe::File if plug == Some(false) => Check {
+            status: CheckStatus::Warning,
+            detail: tr!(
+                es: "Scrivano no tiene permiso para usar el llavero del sistema, así que las \
+                     claves se guardan en un archivo que solo tú puedes leer, sin cifrar. Activa \
+                     el permiso del llavero (password-manager-service) para guardarlas cifradas.",
+                en: "Scrivano is not allowed to use the system keyring, so keys are stored in a \
+                     file only you can read, not encrypted. Turn on the keyring permission \
+                     (password-manager-service) to store them encrypted."
+            )
+            .to_string(),
+            fix: Some(FixAction::OpenPermissions),
+            technical: Some(format!("snap connect scrivano:{KEYRING_PLUG}")),
+            ..base
+        },
+        CredentialProbe::File => Check {
+            status: CheckStatus::Warning,
+            detail: tr!(
+                es: "El llavero del sistema no responde, así que las claves se guardan en un \
+                     archivo que solo tú puedes leer, sin cifrar.",
+                en: "The system keyring does not answer, so keys are stored in a file only you \
+                     can read, not encrypted."
+            )
+            .to_string(),
+            ..base
+        },
+    }
+}
+
 // ── Real probe ───────────────────────────────────────────────────────────────
 
 /// Probe of the real system. Every external call has a timeout.
@@ -1254,6 +1384,14 @@ impl HealthProbe for SystemProbe {
                 | Err(crate::notebook::llm::LlmError::Blocked(_))
         )
     }
+
+    fn credential_store(&self) -> CredentialProbe {
+        if crate::credentials::KeyringStore::default().is_available() {
+            CredentialProbe::Keyring
+        } else {
+            CredentialProbe::File
+        }
+    }
 }
 
 // ── Fake probe (visual checks) ───────────────────────────────────────────────
@@ -1299,6 +1437,14 @@ impl HealthProbe for FakeProbe {
             return None;
         }
         Some(!self.has(&format!("no-{}", plug)))
+    }
+
+    fn credential_store(&self) -> CredentialProbe {
+        if self.has("no-keyring") || self.has(&format!("no-{KEYRING_PLUG}")) {
+            CredentialProbe::File
+        } else {
+            CredentialProbe::Keyring
+        }
     }
 
     fn audio(&self) -> AudioProbe {
@@ -1475,6 +1621,54 @@ mod tests {
             .contains("Reinstala"));
         let fails = run_checks(&fake("ai-engine-fails"), &embedded(true, false));
         assert_eq!(status(&fails, CheckId::Ai), CheckStatus::Warning);
+    }
+
+    #[test]
+    fn remote_providers_say_where_text_goes_and_where_keys_are() {
+        let remote = |configured: bool| HealthConfig {
+            ai: AiTarget::Remote {
+                provider: "OpenRouter".into(),
+                destination: "https://openrouter.ai/api/v1".into(),
+                model: "openai/gpt-x".into(),
+                configured,
+            },
+            ..config()
+        };
+        let ok = run_checks(&fake("ok"), &remote(true));
+        let ai = ok.get(CheckId::Ai).expect("ai");
+        assert_eq!(ai.status, CheckStatus::Ok);
+        assert!(ai.detail.contains("https://openrouter.ai/api/v1"));
+        assert_eq!(status(&ok, CheckId::Credentials), CheckStatus::Ok);
+        assert_eq!(
+            status(&run_checks(&fake("ok"), &remote(false)), CheckId::Ai),
+            CheckStatus::Warning
+        );
+        // Snap without the keyring permission: file fallback, with the command to fix it.
+        let no_plug = run_checks(&fake("no-password-manager-service"), &remote(true));
+        let creds = no_plug.get(CheckId::Credentials).expect("credentials");
+        assert_eq!(creds.status, CheckStatus::Warning);
+        assert_eq!(creds.fix, Some(FixAction::OpenPermissions));
+        assert_eq!(
+            creds.technical.as_deref(),
+            Some("snap connect scrivano:password-manager-service")
+        );
+        assert!(creds.optional);
+        let no_keyring = run_checks(&fake("no-keyring"), &remote(true));
+        let creds = no_keyring.get(CheckId::Credentials).expect("credentials");
+        assert_eq!(creds.status, CheckStatus::Warning);
+        assert_eq!(creds.fix, None);
+        let en = crate::i18n::with_lang(crate::i18n::Lang::En, || {
+            run_checks(&fake("no-keyring"), &remote(true))
+        });
+        assert!(en
+            .get(CheckId::Credentials)
+            .expect("credentials")
+            .detail
+            .contains("only you can read"));
+        // Local providers never show the line.
+        assert!(run_checks(&fake("ok"), &config())
+            .get(CheckId::Credentials)
+            .is_none());
     }
 
     #[test]

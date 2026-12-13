@@ -252,6 +252,18 @@ impl App {
                 let model = self.settings.openai_model.trim();
                 (!model.is_empty()).then(|| model.to_string())
             }
+            AiProvider::RemoteOpenAi => {
+                let model = self.settings.remote_model.trim();
+                (!model.is_empty()).then(|| model.to_string())
+            }
+            AiProvider::OpenRouter => {
+                let model = self.settings.openrouter_model.trim();
+                (!model.is_empty()).then(|| model.to_string())
+            }
+            AiProvider::ChatGpt => {
+                let model = self.settings.chatgpt_model.trim();
+                (!model.is_empty()).then(|| model.to_string())
+            }
             AiProvider::Ollama => {
                 if !self.ollama_enabled {
                     return None;
@@ -290,6 +302,19 @@ impl App {
             AiProvider::Embedded => self.embedded_config().is_some(),
             AiProvider::Ollama => self.ollama_available,
             AiProvider::OpenAiCompatible => !self.settings.openai_model.trim().is_empty(),
+            AiProvider::RemoteOpenAi | AiProvider::OpenRouter => {
+                let remote = crate::notebook::remote::config_for(&self.settings, &self.credentials);
+                self.ai_model().is_some()
+                    && crate::notebook::remote::parse_base_url(&remote.base_url).is_ok_and(|b| {
+                        crate::notebook::remote::host_approved(&b, &remote.approved_hosts)
+                    })
+                    && (self.settings.ai_provider() != AiProvider::OpenRouter
+                        || !remote.api_key.is_empty())
+            }
+            AiProvider::ChatGpt => {
+                self.ai_model().is_some()
+                    && crate::notebook::chatgpt::usable_session(&self.credentials).is_ok()
+            }
         }
     }
 
@@ -314,6 +339,24 @@ impl App {
                 en: "To create summaries, tasks and decisions, choose the local server's model \
                  in Settings > AI."
             ),
+            AiProvider::RemoteOpenAi => tr!(
+                es: "Para crear resúmenes, tareas y decisiones configura el servidor remoto en \
+                 Ajustes → IA: dirección, confirmación de envío y modelo.",
+                en: "To create summaries, tasks and decisions, set up the remote server in \
+                 Settings > AI: address, sending confirmation and model."
+            ),
+            AiProvider::OpenRouter => tr!(
+                es: "Para crear resúmenes, tareas y decisiones inicia sesión en OpenRouter (o \
+                 pon tu clave), confirma el envío y elige un modelo en Ajustes → IA.",
+                en: "To create summaries, tasks and decisions, sign in to OpenRouter (or enter \
+                 your key), confirm sending and choose a model in Settings > AI."
+            ),
+            AiProvider::ChatGpt => tr!(
+                es: "Para crear resúmenes, tareas y decisiones continúa con ChatGPT y elige un \
+                 modelo en Ajustes → IA.",
+                en: "To create summaries, tasks and decisions, continue with ChatGPT and choose \
+                 a model in Settings > AI."
+            ),
         }
     }
 
@@ -337,9 +380,15 @@ impl App {
             server: ServerConfig {
                 host: self.settings.openai_host.clone(),
                 port: self.settings.openai_port,
-                api_key: self.settings.openai_api_key.clone(),
+                api_key: self
+                    .credentials
+                    .cached(&self.settings.openai_key_ref)
+                    .filter(|_| !self.settings.openai_key_ref.is_empty())
+                    .map(|k| k.expose().to_string())
+                    .unwrap_or_default(),
                 allow_remote: false,
             },
+            remote: crate::notebook::remote::config_for(&self.settings, &self.credentials),
             ollama_host: self.settings.ollama_host.clone(),
             ollama_port: self.settings.ollama_port,
             allow_remote: self.settings.ollama_remote_allowed,

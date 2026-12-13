@@ -138,6 +138,18 @@ pub fn open_url_in_background(url: &str) {
     });
 }
 
+/// Opens a sign-in page in the browser, in the background. Unlike
+/// [`open_url_in_background`] it never logs the address (it carries sign-in values).
+pub fn open_sign_in_page(url: &str) {
+    let url = url.to_string();
+    std::thread::spawn(move || {
+        let outcome = launch_detached("xdg-open", &[url.as_str()], LAUNCH_GRACE);
+        if !outcome.opened() {
+            eprintln!("[open] could not open the sign-in page: {:?}", outcome);
+        }
+    });
+}
+
 /// Creates `folder` if needed and opens it in the file manager, in the background.
 pub fn open_folder_in_background(folder: &Path) {
     let folder = folder.to_path_buf();

@@ -65,6 +65,9 @@ mod settings;
 /// Ajustes → IA, Resúmenes and Prompts.
 #[path = "ui/settings_ai.rs"]
 mod settings_ai;
+/// Ajustes → IA: remote providers, keys and sign-ins.
+#[path = "ui/settings_remote.rs"]
+mod settings_remote;
 /// Ajustes → Sistema (appearance, shortcuts, folder, trash, backups).
 #[path = "ui/settings_system.rs"]
 mod settings_system;
@@ -339,6 +342,8 @@ pub struct App {
     worker: Option<crate::notebook::worker::Worker>,
     /// Answers "send this text to the remote provider?" from the UI.
     consent_gate: crate::notebook::worker::PromptGate,
+    /// API keys and sign-in sessions of remote providers (keyring, cached).
+    credentials: crate::credentials::Credentials,
     nb: notebook::NotebookUi,
     egui_ctx: Option<egui::Context>,
     /// Prompts edited in Ajustes → Prompts (shared with the worker).
@@ -365,6 +370,20 @@ impl App {
         let logo_source = decode_sidebar_logo();
 
         let mut settings = settings;
+        let credentials = crate::credentials::Credentials::system();
+        // Keys saved in settings.toml by older versions move to the keyring (once).
+        if crate::credentials::migrate_plaintext_key(&mut settings, &credentials) {
+            if let Err(e) = settings.save() {
+                eprintln!("[settings] could not save after moving the key: {e}");
+            }
+        }
+        {
+            let repaint = cc.egui_ctx.clone();
+            credentials.preload(
+                crate::credentials::referenced_accounts(&settings),
+                move || repaint.request_repaint(),
+            );
+        }
         let probe = get_devices();
         let input_devices: Vec<(String, String)> = device_pairs(&probe.inputs);
         let selected_input_index =
@@ -552,6 +571,7 @@ impl App {
             exit_after_save: false,
             worker: None,
             consent_gate: crate::notebook::worker::PromptGate::default(),
+            credentials,
             nb: notebook::NotebookUi::default(),
             egui_ctx: Some(cc.egui_ctx.clone()),
             prompts: Arc::new(prompts),
@@ -575,7 +595,10 @@ impl App {
         self.consent_gate
             .set_notify(Box::new(move || repaint.request_repaint()));
         let repaint = ctx.clone();
-        let factory = provider_factory(Arc::new(self.consent_gate.clone()));
+        let factory = provider_factory(
+            Arc::new(self.consent_gate.clone()),
+            self.credentials.clone(),
+        );
         self.worker = Some(Worker::start(
             self.worker_config(),
             factory,

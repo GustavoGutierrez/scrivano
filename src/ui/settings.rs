@@ -105,6 +105,8 @@ pub(super) struct SettingsUi {
     pub(super) server_port_text: String,
     pub(super) server_check: Pending<Result<ServerCheck, String>>,
     pub(super) server_check_result: Option<Result<ServerCheck, String>>,
+    /// Remote providers: key fields, sign-ins, model lists (see `settings_remote.rs`).
+    pub(super) remote: super::settings_remote::RemoteUi,
     // ── Transcripción ─────────────────────────────────────────────────────────
     bench: Option<(String, Receiver<Result<SpeedReport, String>>)>,
     bench_result: Option<(String, Result<SpeedReport, String>)>,
@@ -147,6 +149,7 @@ impl Default for SettingsUi {
             server_port_text: String::new(),
             server_check: None,
             server_check_result: None,
+            remote: Default::default(),
             bench: None,
             bench_result: None,
             prompt_kind: ArtifactKind::Executive,
@@ -729,6 +732,7 @@ impl App {
         busy |= poll(&mut self.sx.ai_test, &mut self.sx.ai_test_result);
         busy |= poll(&mut self.sx.server_check, &mut self.sx.server_check_result);
         busy |= poll(&mut self.sx.backup, &mut self.sx.backup_result);
+        busy |= self.poll_remote_tasks();
         busy |= self.poll_folder_picker();
         if busy {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
@@ -1421,8 +1425,10 @@ fn section_copy(section: SettingsSection) -> (&'static str, &'static str) {
         SettingsSection::Ollama => (
             tr!(es: "IA", en: "AI"),
             tr!(
-                es: "Notas y resúmenes con IA en tu equipo, sin enviar datos fuera.",
-                en: "AI notes and summaries on your computer, without sending data out."
+                es: "Notas y resúmenes con IA: en tu equipo o, si lo eliges, con un servicio \
+                     en internet.",
+                en: "AI notes and summaries: on your computer or, if you choose, with an online \
+                     service."
             ),
         ),
         SettingsSection::Summaries => (
