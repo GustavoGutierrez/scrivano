@@ -165,7 +165,7 @@ pub const CATALOG: [CatalogModel; 7] = [
     CatalogModel {
         id: "qwen3.5-4b-q4_k_m",
         name: "Qwen 3.5 4B",
-        about: "Buen equilibrio entre calidad y velocidad para resúmenes y tareas.",
+        about: "Buen equilibrio entre calidad y velocidad para resúmenes y tareas. Necesita unos 5 GB de memoria.",
         engine: Engine::LlamaCpp,
         tier: Tier::Recommended,
         repo: "unsloth/Qwen3.5-4B-GGUF",
@@ -174,12 +174,12 @@ pub const CATALOG: [CatalogModel; 7] = [
         bytes: 2_740_937_888,
         sha256: "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
         license: "apache-2.0",
-        min_ram: 8 * GB,
+        min_ram: 7 * GB,
     },
     CatalogModel {
         id: "gemma-4-e4b-it-q4_k_m",
         name: "Gemma 4 E4B",
-        about: "Muy bueno redactando, pero más grande y lento.",
+        about: "Redacta bien e inventa menos, pero ocupa más: unos 5 GB en la tarjeta gráfica u 8 GB de memoria.",
         engine: Engine::LlamaCpp,
         tier: Tier::Quality,
         repo: "unsloth/gemma-4-E4B-it-GGUF",
@@ -193,7 +193,7 @@ pub const CATALOG: [CatalogModel; 7] = [
     CatalogModel {
         id: "qwen3.5-2b-q4_k_m",
         name: "Qwen 3.5 2B",
-        about: "Ligero, para equipos con poca memoria. Resúmenes más sencillos.",
+        about: "Ligero, para equipos con menos de 8 GB de memoria. Comete más errores.",
         engine: Engine::LlamaCpp,
         tier: Tier::Light,
         repo: "unsloth/Qwen3.5-2B-GGUF",

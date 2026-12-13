@@ -345,15 +345,15 @@ impl App {
         entry: &RecordingEntry,
         actions: &mut Vec<RecordingAction>,
     ) {
-        let can_summarize = self.ollama_available && !self.transcript_text(entry).trim().is_empty();
+        let can_summarize = self.ai_ready() && !self.transcript_text(entry).trim().is_empty();
         components::menu_button(ui, icons::DOTS_THREE, "", "Más acciones", |ui| {
             let recalc = ui.add(
                 ActionButton::new(ButtonKind::Ghost, "Recalcular resúmenes")
                     .icon(icons::ARROWS_CLOCKWISE)
                     .tooltip(if can_summarize {
-                        "Volver a crear los resúmenes con la IA local"
+                        "Volver a crear los resúmenes con la IA"
                     } else {
-                        "Hace falta la IA local (Ollama) y una grabación con texto"
+                        "Hace falta la IA lista (Ajustes → IA) y una grabación con texto"
                     })
                     .enabled(can_summarize)
                     .full_width(),
@@ -382,12 +382,9 @@ impl App {
 
     /// Explains why AI content can't be created and returns `true`; `false` when it can.
     fn ai_blocker(&mut self, ui: &mut egui::Ui, entry: &RecordingEntry) -> bool {
-        if !self.ollama_available {
-            ui.label(body_secondary(
-                ui,
-                "Para crear resúmenes, tareas y decisiones necesitas la IA local (Ollama) \
-                 instalada y en marcha.",
-            ));
+        if !self.ai_ready() {
+            let reason = self.ai_missing_reason();
+            ui.label(body_secondary(ui, reason));
             ui.add_space(SPACE_8);
             if components::secondary_button(ui, Some(icons::GEAR), "Ver ajustes de IA").clicked() {
                 self.shell_view = super::ShellView::Settings;
@@ -482,7 +479,7 @@ impl App {
             .iter()
             .filter(|(template, ..)| latest_summary(&summaries, template).is_none())
             .collect();
-        if !missing.is_empty() && self.ollama_available {
+        if !missing.is_empty() && self.ai_ready() {
             ui.add_space(SPACE_16);
             ui.label(meta(ui, "También puedes crear:"));
             ui.add_space(SPACE_4);

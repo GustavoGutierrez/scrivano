@@ -270,9 +270,6 @@ impl App {
                 model.repo
             ),
         ));
-        if model.kind() == ModelKind::Text {
-            ui.label(meta(ui, "Se usará cuando la IA integrada esté lista."));
-        }
         if let ModelState::Downloading(progress) = state {
             ui.add_space(SPACE_8);
             components::progress_bar(ui, progress.percent(), p.action, &progress.detail());
@@ -313,9 +310,11 @@ impl App {
                 }
             }
             ModelState::Installed(path) => {
-                if model.kind() == ModelKind::Speech && !in_use {
+                if !in_use {
                     let tip = if recording {
                         "No disponible mientras grabas"
+                    } else if model.kind() == ModelKind::Text {
+                        "Usar este modelo para resúmenes, tareas y decisiones"
                     } else {
                         "Usar este modelo para pasar la voz a texto"
                     };

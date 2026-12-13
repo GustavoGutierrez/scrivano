@@ -21,7 +21,7 @@ use scrivano::database::{Database, NewRecording, NewSegment};
 use scrivano::notebook::artifacts;
 use scrivano::notebook::ask::{self, AskResult};
 use scrivano::notebook::jobs::{self, JobEvent, Stage};
-use scrivano::notebook::llm::{check_endpoint, ChatBackend, DenyAll, OllamaBackend};
+use scrivano::notebook::llm::{check_endpoint, DenyAll, OllamaBackend, TextGenerator};
 use scrivano::notebook::model::ArtifactKind;
 use scrivano::notebook::search::{self, Scope};
 use scrivano::notebook::voices;
@@ -202,7 +202,7 @@ fn notebook_end_to_end_with_real_models() {
             let speaker =
                 |c: &search::ContextSegment| names.of_segment(&c.segment).map(str::to_string);
             ask::ask(
-                &backend as &dyn ChatBackend,
+                &backend as &dyn TextGenerator,
                 &model,
                 question,
                 &context,

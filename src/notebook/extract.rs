@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::llm::{ChatBackend, ChatRequest, LlmError};
+use super::llm::{ChatRequest, LlmError, TextGenerator};
 use super::model::{
     corrections_schema, schema_for, title_schema, ArtifactKind, Complete, Corrections, Decisions,
     Executive, Jira, Tasks, TitleTags,
@@ -255,7 +255,7 @@ pub struct ExtractOutcome {
 
 /// Settings of one extraction run.
 pub struct RunContext<'a> {
-    pub backend: &'a dyn ChatBackend,
+    pub backend: &'a dyn TextGenerator,
     pub model: &'a str,
     pub cancel: &'a dyn Fn() -> bool,
     /// Called with (finished blocks, total blocks).

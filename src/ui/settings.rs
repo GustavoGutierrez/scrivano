@@ -26,8 +26,10 @@ use crate::capture::{CaptureMode, TrackKind};
 use crate::folder_picker::PickOutcome;
 use crate::model_catalog::{self, ModelFile, SpeedReport};
 use crate::models::catalog::ModelKind;
+use crate::notebook::embedded::SpeedTest;
 use crate::notebook::llm::ConnectionCheck;
 use crate::notebook::model::ArtifactKind;
+use crate::notebook::openai_compat::ServerCheck;
 use crate::notebook::prompts::{self, PromptStore, PromptText};
 use crate::settings_store::{self, TranscribeWhen, LANGUAGES};
 use crate::shortcuts::Shortcut;
@@ -96,6 +98,13 @@ pub(super) struct SettingsUi {
     pub(super) connection: Pending<Result<ConnectionCheck, String>>,
     pub(super) connection_result: Option<Result<ConnectionCheck, String>>,
     pub(super) remote_confirm: bool,
+    /// "Probar" of the integrated AI.
+    pub(super) ai_test: Pending<Result<SpeedTest, String>>,
+    pub(super) ai_test_result: Option<Result<SpeedTest, String>>,
+    /// Local OpenAI-compatible server: port field and "Probar conexión".
+    pub(super) server_port_text: String,
+    pub(super) server_check: Pending<Result<ServerCheck, String>>,
+    pub(super) server_check_result: Option<Result<ServerCheck, String>>,
     // ── Transcripción ─────────────────────────────────────────────────────────
     bench: Option<(String, Receiver<Result<SpeedReport, String>>)>,
     bench_result: Option<(String, Result<SpeedReport, String>)>,
@@ -133,6 +142,11 @@ impl Default for SettingsUi {
             connection: None,
             connection_result: None,
             remote_confirm: false,
+            ai_test: None,
+            ai_test_result: None,
+            server_port_text: String::new(),
+            server_check: None,
+            server_check_result: None,
             bench: None,
             bench_result: None,
             prompt_kind: ArtifactKind::Executive,
@@ -637,6 +651,8 @@ impl App {
                 self.ollama_models = check.models.iter().map(|m| m.name.clone()).collect();
             }
         }
+        busy |= poll(&mut self.sx.ai_test, &mut self.sx.ai_test_result);
+        busy |= poll(&mut self.sx.server_check, &mut self.sx.server_check_result);
         busy |= poll(&mut self.sx.backup, &mut self.sx.backup_result);
         busy |= self.poll_folder_picker();
         if busy {
@@ -1150,7 +1166,7 @@ fn section_copy(section: SettingsSection) -> (&'static str, &'static str) {
             "El modelo que convierte la voz en texto, sin conexión a internet.",
         ),
         SettingsSection::Ollama => (
-            "IA (Ollama)",
+            "IA",
             "Notas y resúmenes con IA en tu equipo, sin enviar datos fuera.",
         ),
         SettingsSection::Summaries => (

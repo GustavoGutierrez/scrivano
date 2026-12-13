@@ -16,6 +16,7 @@ use super::App;
 use crate::capture::engine::{OpenState, TrackRequest};
 use crate::capture::TrackKind;
 use crate::health::{CheckGroup, CheckId, CheckStatus, FixAction};
+use crate::settings_store::AiProvider;
 
 /// The microphone test stops by itself after this long.
 const MIC_TEST_DURATION: Duration = Duration::from_secs(20);
@@ -439,14 +440,15 @@ impl App {
         ui.add(
             egui::Label::new(body_secondary(
                 ui,
-                "Con Ollama, Scrivano puede mejorar el texto y crear resúmenes, también sin \
-                 salir de tu equipo. No hace falta para grabar ni para transcribir.",
+                "La IA integrada crea resúmenes, tareas y decisiones sin salir de tu equipo. \
+                 Su modelo se descarga una vez desde Ajustes → IA. No hace falta para grabar \
+                 ni para transcribir.",
             ))
             .wrap(true),
         );
         ui.add_space(SPACE_16);
         self.onboarding_checks(ui, &[CheckGroup::Ai]);
-        if self.ollama_available {
+        if self.ollama_available && self.settings.ai_provider() == AiProvider::Ollama {
             ui.add_space(SPACE_8);
             components::checkbox(
                 ui,

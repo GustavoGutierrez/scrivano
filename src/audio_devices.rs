@@ -461,6 +461,18 @@ pub struct AppSettings {
     pub auto_artifacts: Vec<String>,
     /// Days a recording stays in the trash before it is deleted (0 = never).
     pub trash_retention_days: u32,
+    /// Which AI writes the notes. `None` in files of older versions: see
+    /// [`AppSettings::ai_provider`].
+    pub ai_provider: Option<crate::settings_store::AiProvider>,
+    /// Catalog id of the integrated model (empty = the recommended one).
+    pub embedded_model: String,
+    /// Run the integrated AI on the processor only (Ajustes → IA).
+    pub embedded_cpu_only: bool,
+    /// Local OpenAI-compatible server: host, port, optional key and model.
+    pub openai_host: String,
+    pub openai_port: u16,
+    pub openai_api_key: String,
+    pub openai_model: String,
     /// Keyboard shortcuts changed by the person (`action id` → `"Ctrl+Shift+R"`).
     pub shortcuts: std::collections::BTreeMap<String, String>,
     /// Keys written by newer versions: kept untouched when saving.
@@ -522,6 +534,13 @@ impl Default for AppSettings {
                 .map(String::from)
                 .to_vec(),
             trash_retention_days: 0,
+            ai_provider: None,
+            embedded_model: String::new(),
+            embedded_cpu_only: false,
+            openai_host: "127.0.0.1".to_string(),
+            openai_port: 8080,
+            openai_api_key: String::new(),
+            openai_model: String::new(),
             shortcuts: std::collections::BTreeMap::new(),
             extra: toml::Table::new(),
         }
@@ -529,6 +548,26 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    /// The AI provider in use. Files of older versions have none: people who had
+    /// Ollama turned on keep it; everyone else (and new installs) gets the integrated AI.
+    pub fn ai_provider(&self) -> crate::settings_store::AiProvider {
+        use crate::settings_store::AiProvider;
+        match self.ai_provider {
+            Some(provider) => provider,
+            None if self.ollama_enabled => AiProvider::Ollama,
+            None => AiProvider::Embedded,
+        }
+    }
+
+    /// The integrated model chosen, else the recommended one.
+    pub fn embedded_model(&self) -> &'static crate::models::CatalogModel {
+        use crate::models::catalog::{by_id, recommended};
+        use crate::models::ModelKind;
+        by_id(self.embedded_model.trim())
+            .filter(|m| m.kind() == ModelKind::Text)
+            .unwrap_or_else(|| recommended(ModelKind::Text))
+    }
+
     pub fn load() -> Self {
         let env = crate::snap_paths::SnapEnv::from_env();
         let (mut settings, rebased) = Self::load_rebased(&Self::config_path(), env.as_ref());
@@ -630,6 +669,52 @@ impl AppSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings_store::AiProvider;
+
+    #[test]
+    fn existing_ollama_users_keep_ollama_and_new_installs_get_the_integrated_ai() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let path = tmp.path().join("settings.toml");
+        std::fs::write(
+            &path,
+            "ollama_enabled = true\nollama_model = \"qwen2.5:7b\"\n",
+        )
+        .expect("write");
+        let old = AppSettings::load_from(&path);
+        assert_eq!(old.ai_provider, None);
+        assert_eq!(old.ai_provider(), AiProvider::Ollama);
+
+        std::fs::write(&path, "ollama_enabled = false\n").expect("write");
+        assert_eq!(
+            AppSettings::load_from(&path).ai_provider(),
+            AiProvider::Embedded
+        );
+        assert_eq!(AppSettings::default().ai_provider(), AiProvider::Embedded);
+
+        let chosen = AppSettings {
+            ai_provider: Some(AiProvider::OpenAiCompatible),
+            ollama_enabled: true,
+            ..AppSettings::default()
+        };
+        chosen.save_to(&path).expect("save");
+        let back = AppSettings::load_from(&path);
+        assert_eq!(back.ai_provider(), AiProvider::OpenAiCompatible);
+        assert_eq!(back.openai_host, "127.0.0.1");
+    }
+
+    #[test]
+    fn the_integrated_model_defaults_to_the_recommended_text_model() {
+        let mut s = AppSettings::default();
+        assert_eq!(s.embedded_model().id, "qwen3.5-4b-q4_k_m");
+        s.embedded_model = "qwen3.5-2b-q4_k_m".into();
+        assert_eq!(s.embedded_model().id, "qwen3.5-2b-q4_k_m");
+        s.embedded_model = "whisper-small-q5_1".into();
+        assert_eq!(
+            s.embedded_model().id,
+            "qwen3.5-4b-q4_k_m",
+            "speech models are not text models"
+        );
+    }
 
     #[test]
     fn parse_input_devices_filters_monitors() {

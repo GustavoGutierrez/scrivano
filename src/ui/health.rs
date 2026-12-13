@@ -20,9 +20,10 @@ use super::{App, SettingsSection, ShellView};
 use crate::audio_devices::{with_input_fallback, with_output_fallback};
 use crate::health::{
     connect_command, default_probe, fake_flags_from_env, plug_spec, run_checks, summary_label,
-    Check, CheckGroup, CheckId, CheckStatus, FixAction, HealthConfig, HealthReport,
+    AiTarget, Check, CheckGroup, CheckId, CheckStatus, FixAction, HealthConfig, HealthReport,
     RecordingBlocker,
 };
+use crate::settings_store::AiProvider;
 use crate::system_open::{
     open_folder_in_background, open_permissions, open_url_in_background, OpenedPage,
     PermissionLaunch, OLLAMA_DOWNLOAD_URL,
@@ -77,6 +78,7 @@ pub(super) fn fix_presentation(fix: FixAction) -> (&'static str, &'static str) {
         FixAction::ChangeRecordingsFolder => (icons::GEAR, "Elegir otra carpeta"),
         FixAction::ChooseDevices => (icons::GEAR, "Elegir dispositivos"),
         FixAction::OpenOllamaDownload => (icons::DOWNLOAD_SIMPLE, "Descargar Ollama"),
+        FixAction::OpenAiSettings => (icons::GEAR, "Abrir ajustes de IA"),
     }
 }
 
@@ -114,6 +116,27 @@ impl App {
             },
             ollama_host,
             ollama_port,
+            ai: self.ai_target(),
+        }
+    }
+
+    /// The chosen AI provider for its health check.
+    fn ai_target(&self) -> AiTarget {
+        match self.settings.ai_provider() {
+            AiProvider::Embedded => {
+                let model = self.settings.embedded_model();
+                AiTarget::Embedded {
+                    model: model.name.to_string(),
+                    installed: self.models.installed_path(model).is_some(),
+                    cpu_only: self.settings.embedded_cpu_only,
+                }
+            }
+            AiProvider::Ollama => AiTarget::Ollama,
+            AiProvider::OpenAiCompatible => AiTarget::OpenAiCompatible {
+                host: self.settings.openai_host.clone(),
+                port: self.settings.openai_port,
+                model: self.settings.openai_model.clone(),
+            },
         }
     }
 
@@ -272,6 +295,7 @@ impl App {
             FixAction::ChangeRecordingsFolder => self.open_settings(SettingsSection::System),
             FixAction::ChooseDevices => self.open_settings(SettingsSection::Audio),
             FixAction::OpenOllamaDownload => open_url_in_background(OLLAMA_DOWNLOAD_URL),
+            FixAction::OpenAiSettings => self.open_settings(SettingsSection::Ollama),
         }
     }
 
@@ -622,18 +646,18 @@ impl App {
                 (
                     "¿Se envía algo a internet?",
                     "No. La grabación, la transcripción y los resúmenes se hacen en tu \
-                     equipo. Scrivano solo habla con Ollama si lo instalas, y Ollama también \
-                     funciona en tu equipo."
+                     equipo. La IA integrada funciona dentro de Scrivano; solo la descarga \
+                     del modelo usa internet, una vez."
                         .to_string(),
                     None,
                 ),
                 (
-                    "¿Qué es Ollama y lo necesito?",
-                    "Es un programa gratuito que ejecuta modelos de IA en tu equipo. Scrivano \
-                     lo usa para mejorar el texto y crear resúmenes. No es necesario: sin él \
-                     puedes grabar y transcribir igual."
+                    "¿Necesito Ollama?",
+                    "No. Scrivano trae una IA integrada que crea resúmenes, tareas y \
+                     decisiones en tu equipo. Ollama u otro servidor local son opcionales y se \
+                     eligen en Ajustes → IA. Sin IA puedes grabar y transcribir igual."
                         .to_string(),
-                    Some(FixAction::OpenOllamaDownload),
+                    Some(FixAction::OpenAiSettings),
                 ),
                 (
                     "¿Cómo doy permisos?",

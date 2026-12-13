@@ -106,6 +106,30 @@ cargo run -- --version
 cargo build --release --features "audio-playback tray-icon"
 ```
 
+### IA integrada (`scrivano-llm`)
+
+La IA integrada ejecuta llama.cpp en un proceso aparte, `scrivano-llm` (miembro del
+workspace en `crates/scrivano-llm`), para que la app no enlace dos copias de ggml. La app lo
+busca junto a su propio ejecutable (después en `$SNAP` y `$SNAP/bin`); la variable
+`SCRIVANO_LLM_SIDECAR` permite indicar otra ruta. Los modelos nunca se incluyen: se
+descargan desde Ajustes → IA.
+
+```bash
+# Linux (Vulkan con caída automática al procesador; requiere el Vulkan SDK)
+cargo build --release -p scrivano-llm --features vulkan
+# Solo procesador (sin GPU)
+cargo build --release -p scrivano-llm
+```
+
+- **Windows**: igual, con el Vulkan SDK de LunarG y MSVC; se genera
+  `scrivano-llm.exe`, que va en la misma carpeta que `scrivano.exe`.
+- **macOS**: `--features metal` en lugar de `vulkan` (sin probar todavía); el binario va
+  junto a `scrivano` dentro de `Contents/MacOS`.
+- La compilación de Vulkan usa instrucciones AVX2 en la parte de procesador (CPU de 2013
+  o posteriores). Para equipos más antiguos existe la feature `dynamic-backends`, que
+  elige el código del procesador al arrancar (necesita copiar sus módulos junto al
+  ejecutable en `scrivano-llm-backends/`).
+
 ## Distribución
 
 - **Snap Store**: https://snapcraft.io/scrivano

@@ -71,7 +71,9 @@ impl MachineProfile {
         let tier = match kind {
             // Turbo runs well on any recent CPU with 8 GB; the small one is for the rest.
             ModelKind::Speech if self.ram_known_below(6 * GB) && !self.fast_gpu() => Tier::Light,
-            ModelKind::Text if self.ram_known_below(12 * GB) => Tier::Light,
+            // Qwen 3.5 4B peaks at about 4.7 GB on the CPU, so it fits an 8 GB machine
+            // (about 7.6 GB usable). The 2B is for less memory: measurably less reliable.
+            ModelKind::Text if self.ram_known_below(7 * GB) => Tier::Light,
             _ => Tier::Recommended,
         };
         catalog::of_kind(kind)
@@ -310,7 +312,14 @@ mod tests {
     fn the_text_model_follows_the_memory() {
         let text = |p: &MachineProfile| p.recommend(ModelKind::Text).file;
         assert_eq!(text(&profile(32, false)), "Qwen3.5-4B-Q4_K_M.gguf");
-        assert_eq!(text(&profile(8, true)), "Qwen3.5-2B-Q4_K_M.gguf");
+        // Measured: Qwen 3.5 4B peaks at 4.7 GB on the CPU (16 k context), so a typical
+        // 8 GB laptop (about 7.6 GB usable) still gets it; the 2B is much less reliable.
+        assert_eq!(text(&profile(8, true)), "Qwen3.5-4B-Q4_K_M.gguf");
+        let mut usable_8gb = profile(8, false);
+        usable_8gb.ram_bytes = 7_600_000_000;
+        assert_eq!(text(&usable_8gb), "Qwen3.5-4B-Q4_K_M.gguf");
+        assert_eq!(text(&profile(6, false)), "Qwen3.5-2B-Q4_K_M.gguf");
+        assert_eq!(text(&profile(4, true)), "Qwen3.5-2B-Q4_K_M.gguf");
     }
 
     #[test]

@@ -269,6 +269,8 @@ parts:
       usr/lib/x86_64-linux-gnu/alsa-lib/: lib/x86_64-linux-gnu/alsa-lib/
     prime:
       - scrivano
+      # Integrated AI engine (llama.cpp sidecar); the app finds it next to itself.
+      - scrivano-llm
       - lib/
       - usr/bin/pactl
       - usr/bin/pacat

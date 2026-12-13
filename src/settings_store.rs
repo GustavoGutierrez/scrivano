@@ -57,6 +57,47 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// When a finished recording is converted to text.
+/// Which AI writes titles, summaries, tasks and decisions (Ajustes → IA).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiProvider {
+    /// The model built into Scrivano (llama.cpp sidecar), downloaded on demand.
+    Embedded,
+    /// An Ollama server on this computer.
+    Ollama,
+    /// A local server with the OpenAI chat API (llama-server, LM Studio…).
+    OpenAiCompatible,
+}
+
+impl AiProvider {
+    pub const ALL: [AiProvider; 3] = [
+        AiProvider::Embedded,
+        AiProvider::Ollama,
+        AiProvider::OpenAiCompatible,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AiProvider::Embedded => "IA integrada (recomendada)",
+            AiProvider::Ollama => "Ollama",
+            AiProvider::OpenAiCompatible => "Servidor local compatible con OpenAI",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            AiProvider::Embedded => {
+                "Funciona dentro de Scrivano: solo hay que descargar un modelo una vez. \
+                 Usa la tarjeta gráfica si la hay y, si no, el procesador."
+            }
+            AiProvider::Ollama => "Usa los modelos que ya tienes instalados en Ollama.",
+            AiProvider::OpenAiCompatible => {
+                "Para quien ya usa llama-server, LM Studio u otro servidor en este equipo."
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TranscribeWhen {
@@ -166,6 +207,15 @@ pub fn validate(s: &AppSettings) -> Vec<SettingsIssue> {
              por ejemplo «localhost».",
         ));
     }
+    if s.openai_port == 0
+        || crate::notebook::llm::check_endpoint(&s.openai_host, s.openai_port, true).is_err()
+    {
+        issues.push(SettingsIssue::new(
+            "openai_endpoint",
+            "La dirección del servidor local no es válida: escribe un nombre de equipo o una \
+             IP (por ejemplo «127.0.0.1») y un puerto entre 1 y 65535.",
+        ));
+    }
     if !(UI_SCALE_MIN..=UI_SCALE_MAX).contains(&s.ui_scale) || !s.ui_scale.is_finite() {
         issues.push(SettingsIssue::new(
             "ui_scale",
@@ -237,6 +287,10 @@ pub fn sanitize(mut s: AppSettings) -> AppSettings {
         match issue.field {
             "ollama_port" => s.ollama_port = defaults.ollama_port,
             "ollama_host" => s.ollama_host = defaults.ollama_host.clone(),
+            "openai_endpoint" => {
+                s.openai_host = defaults.openai_host.clone();
+                s.openai_port = defaults.openai_port;
+            }
             "ui_scale" => s.ui_scale = defaults.ui_scale,
             "ollama_context" => s.ollama_context = defaults.ollama_context,
             "ollama_timeout_secs" => s.ollama_timeout_secs = defaults.ollama_timeout_secs,
@@ -353,6 +407,34 @@ pub fn check_recordings_folder_in(
         .map_err(|_| reason("No se puede escribir en esa carpeta. Elige otra."))?;
     let _ = std::fs::remove_file(&probe);
     Ok(path)
+}
+
+#[cfg(test)]
+mod provider_tests {
+    use super::*;
+
+    #[test]
+    fn a_broken_server_address_is_reported_and_reset() {
+        let bad = AppSettings {
+            openai_host: "user@host/x".into(),
+            openai_port: 0,
+            ..AppSettings::default()
+        };
+        assert!(validate(&bad).iter().any(|i| i.field == "openai_endpoint"));
+        let fixed = sanitize(bad);
+        assert_eq!(fixed.openai_host, "127.0.0.1");
+        assert_eq!(fixed.openai_port, 8080);
+        assert!(validate(&AppSettings::default()).is_empty());
+    }
+
+    #[test]
+    fn providers_read_in_plain_spanish() {
+        assert_eq!(AiProvider::Embedded.label(), "IA integrada (recomendada)");
+        assert_eq!(AiProvider::ALL.len(), 3);
+        for p in AiProvider::ALL {
+            assert!(!p.description().is_empty());
+        }
+    }
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@ pub mod coordinator;
 pub mod database;
 pub mod export;
 pub mod folder_picker;
+pub mod gpu_lease;
 pub mod health;
 pub mod library_index;
 pub mod mic_gain;

@@ -19,15 +19,18 @@ use crate::export::{self, task_due_label, JiraColumns};
 use crate::library_index::display_title;
 use crate::notebook::artifacts::{self, ActionRow, ArtifactRow};
 use crate::notebook::ask::{self, AskResult, NOT_FOUND};
+use crate::notebook::embedded::EmbeddedConfig;
 use crate::notebook::followup::{self, Agenda};
 use crate::notebook::jobs::{self, JobEvent, JobRow, JobStatus, Stage};
 use crate::notebook::model::{
     ArtifactKind, Complete, DecisionState, Decisions, EvidencePoint, Executive, Jira, TaskStatus,
 };
+use crate::notebook::openai_compat::ServerConfig;
 use crate::notebook::search::{self, Scope};
 use crate::notebook::validate::{evidence_anchor, AnchorSegment};
 use crate::notebook::voices::{self, VoiceNames};
 use crate::notebook::worker::{self, stage_of, PendingConsent, Requested, WorkerConfig};
+use crate::settings_store::AiProvider;
 use crate::transcript_view::format_offset;
 
 /// Which meetings "Pregunta a esta reunión…" reads.
@@ -232,21 +235,36 @@ fn points_block(
 impl App {
     // ── Data, requests and the worker ────────────────────────────────────────
 
-    /// Model for the AI results (`None` when the local AI is off or has no model).
+    /// Model for the AI results (`None` when the AI is off or has no model).
     pub(super) fn ai_model(&self) -> Option<String> {
-        if !self.ollama_enabled {
-            return None;
+        match self.settings.ai_provider() {
+            AiProvider::Embedded => self
+                .embedded_config()
+                .map(|_| self.settings.embedded_model().id.to_string()),
+            AiProvider::OpenAiCompatible => {
+                let model = self.settings.openai_model.trim();
+                (!model.is_empty()).then(|| model.to_string())
+            }
+            AiProvider::Ollama => {
+                if !self.ollama_enabled {
+                    return None;
+                }
+                // "Modelo para resúmenes" when it is installed, else the post-processing
+                // model.
+                let summary = self.settings.summary_model.trim();
+                if !summary.is_empty() && self.ollama_models.iter().any(|m| m == summary) {
+                    return Some(summary.to_string());
+                }
+                self.correction_model()
+            }
         }
-        // "Modelo para resúmenes" when it is installed, else the post-processing model.
-        let summary = self.settings.summary_model.trim();
-        if !summary.is_empty() && self.ollama_models.iter().any(|m| m == summary) {
-            return Some(summary.to_string());
-        }
-        self.correction_model()
     }
 
-    /// Model that corrects the transcript (the one chosen in Ajustes → IA local).
+    /// Model that corrects the transcript (the one chosen in Ajustes → IA).
     pub(super) fn correction_model(&self) -> Option<String> {
+        if self.settings.ai_provider() != AiProvider::Ollama {
+            return self.ai_model();
+        }
         if !self.ollama_enabled {
             return None;
         }
@@ -259,6 +277,40 @@ impl App {
             })
     }
 
+    /// The chosen AI can be asked now (its model downloaded, its server reachable).
+    pub(super) fn ai_ready(&self) -> bool {
+        match self.settings.ai_provider() {
+            AiProvider::Embedded => self.embedded_config().is_some(),
+            AiProvider::Ollama => self.ollama_available,
+            AiProvider::OpenAiCompatible => !self.settings.openai_model.trim().is_empty(),
+        }
+    }
+
+    /// Why the chosen AI cannot be asked (plain Spanish).
+    pub(super) fn ai_missing_reason(&self) -> &'static str {
+        match self.settings.ai_provider() {
+            AiProvider::Embedded => {
+                "Para crear resúmenes, tareas y decisiones descarga un modelo de la IA \
+                 integrada en Ajustes → IA. Solo hace falta una vez."
+            }
+            AiProvider::Ollama => {
+                "Para crear resúmenes, tareas y decisiones necesitas la IA local (Ollama) \
+                 instalada y en marcha."
+            }
+            AiProvider::OpenAiCompatible => {
+                "Para crear resúmenes, tareas y decisiones elige el modelo del servidor local \
+                 en Ajustes → IA."
+            }
+        }
+    }
+
+    /// The integrated AI's configuration when its model is downloaded.
+    pub(super) fn embedded_config(&self) -> Option<EmbeddedConfig> {
+        let model = self.settings.embedded_model();
+        let path = self.models.installed_path(model)?.to_path_buf();
+        Some(EmbeddedConfig::from_settings(&self.settings, path))
+    }
+
     pub(super) fn worker_config(&self) -> WorkerConfig {
         let ai = self.ai_model();
         WorkerConfig {
@@ -267,6 +319,14 @@ impl App {
             language: self.settings.language_default.clone(),
             correction_model: self.correction_model(),
             ai_model: ai,
+            provider: Some(self.settings.ai_provider()),
+            embedded: self.embedded_config(),
+            server: ServerConfig {
+                host: self.settings.openai_host.clone(),
+                port: self.settings.openai_port,
+                api_key: self.settings.openai_api_key.clone(),
+                allow_remote: false,
+            },
             ollama_host: self.settings.ollama_host.clone(),
             ollama_port: self.settings.ollama_port,
             allow_remote: self.settings.ollama_remote_allowed,
@@ -294,10 +354,8 @@ impl App {
     /// Queues one AI result of a recording.
     pub(super) fn request_artifact(&mut self, recording_id: i64, kind: ArtifactKind) {
         let Some(model) = self.ai_model() else {
-            self.show_error(
-                "Para crear resultados con IA activa la IA local y elige un modelo en \
-                 Ajustes → IA local.",
-            );
+            let reason = self.ai_missing_reason();
+            self.show_error(reason);
             return;
         };
         let Some(db) = &self.db else {
@@ -2151,7 +2209,7 @@ fn run_ask(
     db_path: &std::path::Path,
     backend: Option<
         Result<
-            std::sync::Arc<dyn crate::notebook::llm::ChatBackend>,
+            std::sync::Arc<dyn crate::notebook::llm::TextGenerator>,
             crate::notebook::llm::LlmError,
         >,
     >,

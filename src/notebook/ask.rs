@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use serde_json::json;
 
-use super::llm::{ChatBackend, ChatRequest, LlmError};
+use super::llm::{ChatRequest, LlmError, TextGenerator};
 use super::model::{answer_schema, Answer};
 use super::search::ContextSegment;
 use super::validate::{self, EvidenceSet};
@@ -70,7 +70,7 @@ ids ni tiempos dentro de «answer».";
 
 /// Asks `question` about `context`. `titles` maps recording ids to their titles.
 pub fn ask(
-    backend: &dyn ChatBackend,
+    backend: &dyn TextGenerator,
     model: &str,
     question: &str,
     context: &[ContextSegment],

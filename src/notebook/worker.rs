@@ -13,19 +13,23 @@ use std::time::Duration;
 use anyhow::Context;
 
 use super::artifacts::{self, NewArtifact};
+use super::embedded::{EmbeddedConfig, EmbeddedLlama};
 use super::extract::{self, ExtractError, RunContext, SourceSegment};
 use super::jobs::{self, JobEvent, JobRow, Stage};
 use super::llm::{
-    check_endpoint, ChatBackend, ConsentGate, LlmError, OllamaBackend, OutboundPreview,
+    check_endpoint, ConsentGate, LlmError, OllamaBackend, OutboundPreview, TextGenerator,
 };
 use super::model::ArtifactKind;
+use super::openai_compat::{OpenAiCompatibleBackend, ServerConfig};
 use super::prompts::{PromptStore, PromptText};
 use super::text::stable_hash;
 use super::voices::{self, VoiceNames};
 use crate::capture::assemble::{read_track_16k, WhisperInput};
 use crate::capture::loudness::prepare_for_whisper;
 use crate::database::{Database, NewSegment, TranscriptSegment};
+use crate::gpu_lease::{GpuCoordinator, GpuUser};
 use crate::processing::{merge_segments, tracks_of_recording, TrackSegment, SILENT_TRACK_PEAK};
+use crate::settings_store::AiProvider;
 use crate::speech::{SpeechJob, SpeechRecognizer, IDLE_UNLOAD};
 use crate::transcript_view::format_offset;
 use crate::transcription::{glossary_prompt, snap_starts_to_speech, TranscriptionLanguage};
@@ -48,6 +52,12 @@ pub struct WorkerConfig {
     pub correction_model: Option<String>,
     /// Model for titles, summaries, tasks, decisions and questions (`None` = no AI).
     pub ai_model: Option<String>,
+    /// Which AI answers (the embedded model, Ollama or a local OpenAI-compatible server).
+    pub provider: Option<AiProvider>,
+    /// The embedded model and how to run it (`None` = not installed).
+    pub embedded: Option<EmbeddedConfig>,
+    /// The local OpenAI-compatible server.
+    pub server: ServerConfig,
     pub ollama_host: String,
     pub ollama_port: u16,
     /// The person enabled a provider outside this computer.
@@ -89,6 +99,9 @@ impl PartialEq for WorkerConfig {
             && self.language == other.language
             && self.correction_model == other.correction_model
             && self.ai_model == other.ai_model
+            && self.provider == other.provider
+            && self.embedded == other.embedded
+            && self.server == other.server
             && self.ollama_host == other.ollama_host
             && self.ollama_port == other.ollama_port
             && self.allow_remote == other.allow_remote
@@ -97,18 +110,56 @@ impl PartialEq for WorkerConfig {
 
 /// Builds the model backend for a configuration (replaced in tests).
 pub type BackendFactory =
-    Arc<dyn Fn(&WorkerConfig) -> Result<Arc<dyn ChatBackend>, LlmError> + Send + Sync>;
+    Arc<dyn Fn(&WorkerConfig) -> Result<Arc<dyn TextGenerator>, LlmError> + Send + Sync>;
 
 /// Ollama behind the privacy checks, asking `gate` before any remote request.
 pub fn ollama_factory(gate: Arc<dyn ConsentGate>) -> BackendFactory {
-    Arc::new(move |config: &WorkerConfig| {
-        let endpoint =
-            check_endpoint(&config.ollama_host, config.ollama_port, config.allow_remote)?;
-        let mut backend = OllamaBackend::new(endpoint, gate.clone());
-        if let Some(secs) = config.timeout_secs {
-            backend = backend.with_timeout(Duration::from_secs(secs));
+    Arc::new(move |config: &WorkerConfig| ollama_backend(config, gate.clone()))
+}
+
+fn ollama_backend(
+    config: &WorkerConfig,
+    gate: Arc<dyn ConsentGate>,
+) -> Result<Arc<dyn TextGenerator>, LlmError> {
+    let endpoint = check_endpoint(&config.ollama_host, config.ollama_port, config.allow_remote)?;
+    let mut backend = OllamaBackend::new(endpoint, gate);
+    if let Some(secs) = config.timeout_secs {
+        backend = backend.with_timeout(Duration::from_secs(secs));
+    }
+    Ok(Arc::new(backend) as Arc<dyn TextGenerator>)
+}
+
+/// The backend of the chosen provider. The embedded AI is kept between jobs (its
+/// sidecar and loaded model are reused) until its configuration changes.
+pub fn provider_factory(gate: Arc<dyn ConsentGate>) -> BackendFactory {
+    let embedded: Arc<Mutex<Option<Arc<EmbeddedLlama>>>> = Arc::default();
+    Arc::new(move |config: &WorkerConfig| match config.provider {
+        None | Some(AiProvider::Ollama) => ollama_backend(config, gate.clone()),
+        Some(AiProvider::OpenAiCompatible) => {
+            let mut backend = OpenAiCompatibleBackend::new(&config.server, gate.clone())?;
+            if let Some(secs) = config.timeout_secs {
+                backend = backend.with_timeout(Duration::from_secs(secs));
+            }
+            Ok(Arc::new(backend) as Arc<dyn TextGenerator>)
         }
-        Ok(Arc::new(backend) as Arc<dyn ChatBackend>)
+        Some(AiProvider::Embedded) => {
+            let wanted = config.embedded.clone().ok_or_else(|| {
+                LlmError::Embedded(
+                    "Descarga un modelo de la IA integrada en Ajustes → IA y vuelve a \
+                     intentarlo."
+                        .to_string(),
+                )
+            })?;
+            let mut slot = embedded
+                .lock()
+                .map_err(|_| LlmError::Embedded("La IA integrada no responde.".to_string()))?;
+            if let Some(current) = slot.as_ref().filter(|l| *l.config() == wanted) {
+                return Ok(current.clone() as Arc<dyn TextGenerator>);
+            }
+            let llama = Arc::new(EmbeddedLlama::coordinated(wanted, GpuCoordinator::shared()));
+            *slot = Some(llama.clone());
+            Ok(llama as Arc<dyn TextGenerator>)
+        }
     })
 }
 
@@ -227,7 +278,7 @@ impl Worker {
     }
 
     /// Model backend for interactive requests (questions).
-    pub fn backend(&self) -> Result<Arc<dyn ChatBackend>, LlmError> {
+    pub fn backend(&self) -> Result<Arc<dyn TextGenerator>, LlmError> {
         (self.shared.factory)(&self.config())
     }
 
@@ -324,7 +375,9 @@ fn run_loop(shared: &Shared) {
             // the graphics card) until the next transcription.
             let speech = shared.config.lock().ok().and_then(|c| c.speech.clone());
             if let Some(speech) = speech {
-                speech.unload_if_idle(IDLE_UNLOAD);
+                if speech.unload_if_idle(IDLE_UNLOAD) {
+                    GpuCoordinator::shared().forget(GpuUser::Speech);
+                }
             }
             let (lock, cvar) = &shared.wake;
             if let Ok(mut flag) = lock.lock() {
@@ -394,7 +447,7 @@ fn run_loop(shared: &Shared) {
 /// Inputs of one job run.
 pub struct JobEnv<'a> {
     pub config: &'a WorkerConfig,
-    pub backend: Result<&'a dyn ChatBackend, LlmError>,
+    pub backend: Result<&'a dyn TextGenerator, LlmError>,
     pub cancel: &'a AtomicBool,
     pub progress: &'a dyn Fn(i32),
 }
@@ -467,9 +520,7 @@ fn model_of(env: &JobEnv<'_>, correction: bool) -> Result<String, StageError> {
         env.config.ai_model.clone()
     };
     model.filter(|m| !m.trim().is_empty()).ok_or_else(|| {
-        StageError::failed(
-            "Elige un modelo de IA local en Ajustes → IA local y vuelve a intentarlo.",
-        )
+        StageError::failed("Elige un modelo de IA en Ajustes → IA y vuelve a intentarlo.")
     })
 }
 
@@ -591,6 +642,19 @@ fn whisper(
     env: &JobEnv<'_>,
     progress: &dyn Fn(i32),
 ) -> Result<Vec<crate::transcription::TranscriptSegment>, StageError> {
+    // Whisper and the embedded AI never hold the graphics card at the same time.
+    let gpu = GpuCoordinator::shared();
+    let weak = Arc::downgrade(speech);
+    gpu.register(
+        GpuUser::Speech,
+        Arc::as_ptr(speech) as *const () as usize,
+        move || {
+            if let Some(speech) = weak.upgrade() {
+                speech.unload();
+            }
+        },
+    );
+    let _lease = gpu.acquire(GpuUser::Speech);
     // Whisper reports progress from its own thread: relay it through a channel.
     let (tx, rx) = mpsc::channel::<i32>();
     let cancel = Arc::new(AtomicBool::new(cancelled(env)));
@@ -758,7 +822,7 @@ pub fn write_transcript_mirror(db: &Database, recording_id: i64) -> rusqlite::Re
 
 // ── AI stages ────────────────────────────────────────────────────────────────
 
-fn backend<'a>(env: &JobEnv<'a>) -> Result<&'a dyn ChatBackend, StageError> {
+fn backend<'a>(env: &JobEnv<'a>) -> Result<&'a dyn TextGenerator, StageError> {
     env.backend
         .clone()
         .map_err(|e| StageError::failed(e.to_string()))
@@ -766,7 +830,7 @@ fn backend<'a>(env: &JobEnv<'a>) -> Result<&'a dyn ChatBackend, StageError> {
 
 fn run_context<'a>(
     env: &JobEnv<'a>,
-    backend: &'a dyn ChatBackend,
+    backend: &'a dyn TextGenerator,
     model: &'a str,
     progress: &'a dyn Fn(usize, usize),
     cancel: &'a dyn Fn() -> bool,
@@ -1490,7 +1554,7 @@ mod tests {
             r#"{{"decisions":[{{"text":"Publicar el viernes","state":"confirmada","reasons":[],"replaces":null,"segment_ids":[{}],"quote":"Acordamos publicar el viernes"}}]}}"#,
             ids[1].id
         );
-        let backend: Arc<dyn ChatBackend> = Arc::new(ScriptedBackend::ok(&[&reply]));
+        let backend: Arc<dyn TextGenerator> = Arc::new(ScriptedBackend::ok(&[&reply]));
         let factory: BackendFactory = Arc::new(move |_| Ok(backend.clone()));
         let worker = Worker::start(config(dir.path().join("r.db")), factory, Box::new(|| {}));
         let mut done = false;
@@ -1517,7 +1581,7 @@ mod tests {
     /// Answers after a delay with JSON that never validates (so the job retries).
     struct SlowBackend;
 
-    impl ChatBackend for SlowBackend {
+    impl TextGenerator for SlowBackend {
         fn chat(&self, _request: &crate::notebook::llm::ChatRequest) -> Result<String, LlmError> {
             std::thread::sleep(Duration::from_millis(300));
             Ok("{}".to_string())
@@ -1528,7 +1592,7 @@ mod tests {
     fn closing_the_app_puts_the_running_job_back_in_the_queue() {
         let (dir, db, rid) = setup();
         request_artifact(&db, rid, ArtifactKind::Tasks, "qwen3.5:2b").expect("req");
-        let backend: Arc<dyn ChatBackend> = Arc::new(SlowBackend);
+        let backend: Arc<dyn TextGenerator> = Arc::new(SlowBackend);
         let factory: BackendFactory = Arc::new(move |_| Ok(backend.clone()));
         let worker = Worker::start(config(dir.path().join("r.db")), factory, Box::new(|| {}));
         let mut running = false;
@@ -1562,7 +1626,7 @@ mod tests {
         let (dir, db, rid) = setup();
         request_artifact(&db, rid, ArtifactKind::Tasks, "qwen3.5:2b").expect("req");
         struct Stuck;
-        impl ChatBackend for Stuck {
+        impl TextGenerator for Stuck {
             fn chat(
                 &self,
                 _request: &crate::notebook::llm::ChatRequest,
@@ -1571,7 +1635,7 @@ mod tests {
                 Err(LlmError::Unreachable)
             }
         }
-        let backend: Arc<dyn ChatBackend> = Arc::new(Stuck);
+        let backend: Arc<dyn TextGenerator> = Arc::new(Stuck);
         let factory: BackendFactory = Arc::new(move |_| Ok(backend.clone()));
         let worker = Worker::start(config(dir.path().join("r.db")), factory, Box::new(|| {}));
         for _ in 0..100 {

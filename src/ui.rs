@@ -567,12 +567,12 @@ impl App {
 
     /// Starts the background worker (it resumes jobs left by a previous run).
     fn start_worker(&mut self, ctx: &egui::Context) {
-        use crate::notebook::worker::{ollama_factory, Worker};
+        use crate::notebook::worker::{provider_factory, Worker};
         let repaint = ctx.clone();
         self.consent_gate
             .set_notify(Box::new(move || repaint.request_repaint()));
         let repaint = ctx.clone();
-        let factory = ollama_factory(Arc::new(self.consent_gate.clone()));
+        let factory = provider_factory(Arc::new(self.consent_gate.clone()));
         self.worker = Some(Worker::start(
             self.worker_config(),
             factory,

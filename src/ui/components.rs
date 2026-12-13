@@ -545,6 +545,16 @@ pub fn text_input(ui: &mut Ui, text: &mut String, width: f32) -> Response {
     )
 }
 
+/// Single-line secret input (shown as dots) with the minimum target height.
+pub fn password_input(ui: &mut Ui, text: &mut String, width: f32) -> Response {
+    ui.add(
+        egui::TextEdit::singleline(text)
+            .password(true)
+            .desired_width(width)
+            .margin(Vec2::new(SPACE_8, SPACE_8)),
+    )
+}
+
 // ── Wrappers for egui built-in clickables (always with pointer cursor) ─────
 
 /// Menu button (popup) with icon, label and tooltip. The tooltip is also the accessible

@@ -1,7 +1,9 @@
 //! The only door to a language model (spec §7–§8 privacy).
 //!
-//! * [`ChatBackend`] is what the notebook needs: one structured chat call. Tests use
-//!   [`ScriptedBackend`]; the app uses [`OllamaBackend`].
+//! * [`TextGenerator`] is what the notebook needs: one structured chat call. Tests use
+//!   [`ScriptedBackend`]; the app uses the embedded model
+//!   ([`super::embedded::EmbeddedLlama`]), [`OllamaBackend`] or a local
+//!   OpenAI-compatible server ([`super::openai_compat::OpenAiCompatibleBackend`]).
 //! * Local mode accepts only a loopback host (`127.0.0.0/8`, `::1`, `localhost`) and
 //!   refuses Ollama's cloud models. Hosts are never resolved through DNS to decide this.
 //! * Requests never follow redirects and never use proxies from the environment.
@@ -40,10 +42,18 @@ pub enum LlmError {
     Declined,
     #[error("{0}")]
     Blocked(String),
+    /// The embedded AI (sidecar) failed; the text explains what to do.
+    #[error("{0}")]
+    Embedded(String),
+    #[error(
+        "No se pudo conectar con el servidor local de IA. Comprueba que está en marcha y su \
+         dirección en Ajustes → IA."
+    )]
+    ServerUnreachable,
 }
 
 /// A language model that answers with JSON following a schema.
-pub trait ChatBackend: Send + Sync {
+pub trait TextGenerator: Send + Sync {
     /// `message.content` of the reply (not yet validated).
     fn chat(&self, request: &ChatRequest) -> Result<String, LlmError>;
 
@@ -51,6 +61,10 @@ pub trait ChatBackend: Send + Sync {
     fn context_length(&self, _model: &str) -> Option<usize> {
         None
     }
+
+    /// Frees the model's memory now if this backend holds it (the embedded AI);
+    /// servers manage their own memory.
+    fn release(&self) {}
 }
 
 // ── Endpoint policy ───────────────────────────────────────────────────────────
@@ -253,7 +267,7 @@ struct ChatReplyMessage {
     content: String,
 }
 
-impl ChatBackend for OllamaBackend {
+impl TextGenerator for OllamaBackend {
     fn chat(&self, request: &ChatRequest) -> Result<String, LlmError> {
         self.check_model(&request.model)?;
         if self.endpoint.remote {
@@ -505,7 +519,7 @@ impl ScriptedBackend {
     }
 }
 
-impl ChatBackend for ScriptedBackend {
+impl TextGenerator for ScriptedBackend {
     fn chat(&self, request: &ChatRequest) -> Result<String, LlmError> {
         if let Ok(mut log) = self.requests.lock() {
             log.push(request.clone());

@@ -546,7 +546,7 @@ impl App {
                 "Transcripción",
                 icons::FILE_TEXT,
             ),
-            (SettingsSection::Ollama, "IA (Ollama)", icons::SPARKLE),
+            (SettingsSection::Ollama, "IA", icons::SPARKLE),
             (SettingsSection::Summaries, "Resúmenes", icons::STACK),
             (SettingsSection::Prompts, "Prompts", icons::TERMINAL_WINDOW),
             (SettingsSection::System, "Sistema", icons::GEAR),

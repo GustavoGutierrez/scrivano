@@ -1,3 +1,10 @@
+[workspace]
+# The embedded LLM runs in its own binary (`scrivano-llm`): whisper-rs and llama-cpp-2
+# each vendor ggml, so linking both into one binary would duplicate its symbols.
+# `cargo build` at the root builds only the app; `--workspace` builds the sidecar too.
+members = [".", "crates/scrivano-llm-protocol", "crates/scrivano-llm"]
+resolver = "2"
+
 [package]
 name = "scrivano"
 version = "2.0.0"
@@ -19,6 +26,8 @@ toml = "0.8"
 serde = { version = "1", features = ["derive"] }
 ureq = { version = "2", features = ["json"] }
 serde_json = "1"
+# Messages exchanged with the embedded LLM sidecar (serde only, no llama.cpp).
+scrivano-llm-protocol = { path = "crates/scrivano-llm-protocol" }
 # SHA-256 of downloaded models (already built for rustls, so it adds nothing).
 ring = "0.17"
 rusqlite = { version = "0.31", features = ["bundled"] }

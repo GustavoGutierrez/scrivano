@@ -1,17 +1,23 @@
-//! Ajustes → IA (Ollama connection, model, context, timeout, remote provider),
+//! Ajustes → IA (provider: integrated model, Ollama or a local OpenAI-compatible server;
+//! model, context, timeout, remote provider),
 //! Resúmenes (what is created automatically) and Prompts (editor with history).
 //! Every field edits the shared draft (see `settings.rs`).
 
+use std::path::Path;
 use std::sync::mpsc;
 
 use eframe::egui::{self, Align, Layout};
 use egui_phosphor::regular as icons;
 
 use crate::audio_devices::AppSettings;
+use crate::gpu_lease::GpuCoordinator;
+use crate::models::catalog::{self, ModelKind};
+use crate::notebook::embedded::{EmbeddedConfig, EmbeddedLlama, SpeedTest};
 use crate::notebook::llm::{self, InstalledModel, ModelAdvice};
 use crate::notebook::model::ArtifactKind;
+use crate::notebook::openai_compat::{check_server, ServerConfig};
 use crate::notebook::prompts::{self, PromptText};
-use crate::settings_store;
+use crate::settings_store::{self, AiProvider};
 
 use super::components::{self, ActionButton, ButtonKind, IconTextStyle, NoticeKind};
 use super::theme::*;
@@ -34,6 +40,38 @@ const TIMEOUT_CHOICES: [(u64, &str); 5] = [
     (900, "15 minutos"),
     (1_800, "30 minutos"),
 ];
+
+/// Result of "Probar": verdict, device and speed in plain words.
+fn speed_test_result(ui: &mut egui::Ui, test: &SpeedTest) {
+    let p = palette(ui);
+    let fast = test.tokens_per_second >= 10.0;
+    let (glyph, color) = if fast {
+        (icons::CHECK_CIRCLE, p.action)
+    } else {
+        (icons::INFO, p.warning)
+    };
+    let style = IconTextStyle::body(ui.visuals().text_color()).icon_color(color);
+    components::icon_text(ui, glyph, test.verdict(), style);
+    if let Some(load) = &test.load {
+        ui.label(meta(ui, format!("Funciona en: {}.", load.device_label())));
+        if load.fell_back_to_cpu {
+            ui.label(meta(
+                ui,
+                "La tarjeta gráfica dio un error, así que se usa el procesador.",
+            ));
+        }
+    }
+    // About three quarters of a word per token in Spanish.
+    let words = (test.tokens_per_second * 0.75).round().max(1.0);
+    ui.label(meta(
+        ui,
+        format!(
+            "Escribe unas {words:.0} palabras por segundo ({:.0} tokens/s).",
+            test.tokens_per_second
+        ),
+    ));
+    ui.add(egui::Label::new(meta(ui, format!("Respuesta de prueba: «{}»", test.text))).wrap(true));
+}
 
 /// Models to offer: those of the last "Probar conexión", else the known names.
 fn known_models(checked: Option<&[InstalledModel]>, names: &[String]) -> Vec<InstalledModel> {
@@ -107,6 +145,320 @@ impl App {
     // ── IA ──────────────────────────────────────────────────────────────────
 
     pub(super) fn render_ollama_section(&mut self, ui: &mut egui::Ui) {
+        let Some(mut draft) = self.sx.draft.take() else {
+            return;
+        };
+        let provider = draft.settings.ai_provider();
+        components::card_frame(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            components::card_title_help(
+                ui,
+                icons::SPARKLE,
+                "Proveedor de IA",
+                "Quién escribe los títulos, resúmenes, tareas y decisiones. Todo se hace en \
+                 este equipo: nada sale a internet.",
+            );
+            ui.add_space(SPACE_8);
+            for option in AiProvider::ALL {
+                if components::radio_option(
+                    ui,
+                    provider == option,
+                    option.label(),
+                    option.description(),
+                )
+                .clicked()
+                {
+                    draft.settings.ai_provider = Some(option);
+                }
+                ui.add_space(SPACE_4);
+            }
+        });
+        let provider = draft.settings.ai_provider();
+        self.sx.draft = Some(draft);
+        ui.add_space(SPACE_16);
+        match provider {
+            AiProvider::Embedded => self.render_embedded_ai(ui),
+            AiProvider::Ollama => self.render_ollama_cards(ui),
+            AiProvider::OpenAiCompatible => self.render_openai_server(ui),
+        }
+        ui.add_space(SPACE_16);
+        self.render_ai_performance(ui);
+    }
+
+    /// "IA integrada": the text models (download, use) and "Probar".
+    fn render_embedded_ai(&mut self, ui: &mut egui::Ui) {
+        let Some(mut draft) = self.sx.draft.take() else {
+            return;
+        };
+        let chosen = draft.settings.embedded_model();
+        let chosen_path = self.models.installed_path(chosen).map(Path::to_path_buf);
+        components::card_frame(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            components::card_title_help(
+                ui,
+                icons::CPU,
+                "IA integrada",
+                "Scrivano ejecuta el modelo en tu equipo, sin Ollama y sin internet. Se \
+                 descarga una vez; usa la tarjeta gráfica si la hay y, si no, el procesador. \
+                 Cuando no se usa, libera la memoria.",
+            );
+            ui.add_space(SPACE_8);
+            let shown = chosen_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned());
+            if let Some(path) = self.model_catalog_list(ui, ModelKind::Text, shown.as_deref()) {
+                let file = path.file_name().map(|f| f.to_string_lossy().into_owned());
+                if let Some(model) = file.as_deref().and_then(catalog::by_file) {
+                    draft.settings.embedded_model = model.id.to_string();
+                }
+            }
+            if chosen_path.is_none() {
+                ui.add_space(SPACE_8);
+                components::callout(
+                    ui,
+                    NoticeKind::Info,
+                    &format!(
+                        "Descarga «{}» (o elige otro modelo) para crear resúmenes, tareas y \
+                         decisiones.",
+                        chosen.name
+                    ),
+                );
+            }
+        });
+
+        ui.add_space(SPACE_16);
+        components::card_frame(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            components::card_title_help(
+                ui,
+                icons::GAUGE,
+                "Funcionamiento",
+                "«Probar» carga el modelo y escribe una frase corta para medir la velocidad \
+                 en tu equipo.",
+            );
+            components::checkbox(
+                ui,
+                &mut draft.settings.embedded_cpu_only,
+                body("Usar solo el procesador (sin tarjeta gráfica)"),
+            );
+            ui.label(meta(
+                ui,
+                "Actívalo solo si la tarjeta gráfica da problemas: es más lento.",
+            ));
+            ui.add_space(SPACE_12);
+            let testing = self.sx.ai_test.is_some();
+            ui.horizontal(|ui| {
+                let tip = if chosen_path.is_some() {
+                    "Mide cuánto tarda la IA integrada en este equipo"
+                } else {
+                    "Descarga antes el modelo elegido"
+                };
+                if ui
+                    .add(
+                        ActionButton::new(ButtonKind::Secondary, "Probar")
+                            .icon(icons::PLAY)
+                            .enabled(!testing && chosen_path.is_some())
+                            .tooltip(tip),
+                    )
+                    .clicked()
+                {
+                    if let Some(path) = chosen_path.clone() {
+                        self.start_ai_test(EmbeddedConfig::from_settings(&draft.settings, path));
+                    }
+                }
+                if testing {
+                    ui.spinner();
+                    ui.label(meta(
+                        ui,
+                        "Cargando el modelo y escribiendo una frase de prueba…",
+                    ));
+                }
+            });
+            match &self.sx.ai_test_result {
+                Some(Ok(test)) => {
+                    ui.add_space(SPACE_8);
+                    speed_test_result(ui, test);
+                }
+                Some(Err(reason)) => {
+                    ui.add_space(SPACE_8);
+                    components::callout(ui, NoticeKind::Error, reason);
+                }
+                None => {}
+            }
+        });
+        self.sx.draft = Some(draft);
+    }
+
+    /// Runs "Probar" off the UI thread. The worker's copy of the model is freed first so
+    /// the graphics card never holds two copies.
+    fn start_ai_test(&mut self, config: EmbeddedConfig) {
+        let current = self.worker.as_ref().and_then(|w| w.backend().ok());
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("ai-speed-test".into())
+            .spawn(move || {
+                if let Some(current) = current {
+                    current.release();
+                }
+                let llama = EmbeddedLlama::coordinated(config, GpuCoordinator::shared());
+                let result = llama.speed_test().map_err(|e| e.to_string());
+                drop(llama);
+                let _ = tx.send(result);
+            });
+        match spawned {
+            Ok(_) => {
+                self.sx.ai_test = Some(rx);
+                self.sx.ai_test_result = None;
+            }
+            Err(_) => {
+                self.sx.ai_test_result = Some(Err("No se pudo iniciar la prueba.".to_string()));
+            }
+        }
+    }
+
+    /// "Servidor local compatible con OpenAI": address, key, model.
+    fn render_openai_server(&mut self, ui: &mut egui::Ui) {
+        let Some(mut draft) = self.sx.draft.take() else {
+            return;
+        };
+        let s = &mut draft.settings;
+        if self.sx.server_port_text.is_empty() {
+            self.sx.server_port_text = s.openai_port.to_string();
+        }
+        components::card_frame(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            components::card_title_help(
+                ui,
+                icons::PLUGS_CONNECTED,
+                "Servidor local",
+                "Un servidor de IA que ya tengas en este equipo con la API de OpenAI \
+                 (llama-server, LM Studio…). Por privacidad solo se aceptan direcciones de \
+                 este equipo.",
+            );
+            let width = components::field_width(ui);
+            components::field_label(ui, "Dirección");
+            components::text_input(ui, &mut s.openai_host, width);
+            if !llm::is_loopback_host(s.openai_host.trim()) && !s.openai_host.trim().is_empty() {
+                let p = palette(ui);
+                let style = IconTextStyle::meta(ui.visuals().text_color()).icon_color(p.warning);
+                components::icon_text(
+                    ui,
+                    icons::WARNING,
+                    "Esta dirección no es de este equipo: no se usará. Escribe 127.0.0.1 o \
+                     localhost.",
+                    style,
+                );
+            }
+            ui.add_space(SPACE_8);
+            components::field_label(ui, "Puerto");
+            components::text_input(ui, &mut self.sx.server_port_text, width);
+            match self.sx.server_port_text.trim().parse::<u16>() {
+                Ok(port) if port > 0 => s.openai_port = port,
+                _ => {
+                    s.openai_port = 0;
+                    let p = palette(ui);
+                    let style =
+                        IconTextStyle::meta(ui.visuals().text_color()).icon_color(p.warning);
+                    components::icon_text(
+                        ui,
+                        icons::WARNING,
+                        "Escribe un número entre 1 y 65535.",
+                        style,
+                    );
+                }
+            }
+            ui.add_space(SPACE_8);
+            components::field_label_help(
+                ui,
+                "Clave (opcional)",
+                "Solo si tu servidor la pide (por ejemplo, llama-server con --api-key).",
+            );
+            components::password_input(ui, &mut s.openai_api_key, width);
+            ui.add_space(SPACE_12);
+            let checking = self.sx.server_check.is_some();
+            ui.horizontal(|ui| {
+                if ui
+                    .add(
+                        ActionButton::new(ButtonKind::Secondary, "Probar conexión")
+                            .icon(icons::PLUGS)
+                            .enabled(!checking && s.openai_port > 0)
+                            .tooltip("Comprueba que el servidor responde y lista sus modelos"),
+                    )
+                    .clicked()
+                {
+                    let config = ServerConfig {
+                        host: s.openai_host.clone(),
+                        port: s.openai_port,
+                        api_key: s.openai_api_key.clone(),
+                        allow_remote: false,
+                    };
+                    let (tx, rx) = mpsc::channel();
+                    std::thread::spawn(move || {
+                        let result = check_server(&config).map_err(|e| e.to_string());
+                        let _ = tx.send(result);
+                    });
+                    self.sx.server_check = Some(rx);
+                    self.sx.server_check_result = None;
+                }
+                if checking {
+                    ui.spinner();
+                }
+            });
+            let listed: Vec<String> = match &self.sx.server_check_result {
+                Some(Ok(check)) => {
+                    let p = palette(ui);
+                    let text = format!(
+                        "Conectado con el servidor: {} modelos disponibles.",
+                        check.models.len()
+                    );
+                    let style = IconTextStyle::body(ui.visuals().text_color()).icon_color(p.action);
+                    components::icon_text(ui, icons::CHECK_CIRCLE, &text, style);
+                    check.models.clone()
+                }
+                Some(Err(reason)) => {
+                    components::callout(ui, NoticeKind::Error, reason);
+                    Vec::new()
+                }
+                None => Vec::new(),
+            };
+            if s.openai_model.trim().is_empty() {
+                if let Some(first) = listed.first() {
+                    s.openai_model = first.clone();
+                }
+            }
+            ui.add_space(SPACE_12);
+            components::field_label(ui, "Modelo");
+            if listed.is_empty() {
+                components::text_input(ui, &mut s.openai_model, width);
+                ui.label(meta(
+                    ui,
+                    "Pulsa «Probar conexión» para ver los modelos del servidor.",
+                ));
+            } else {
+                let shown = if s.openai_model.is_empty() {
+                    "Elige un modelo".to_string()
+                } else {
+                    truncate_ui_text(&s.openai_model, 48)
+                };
+                let mut picked = None;
+                components::combo_box(ui, "openai_model", body(shown), width, |ui| {
+                    for name in &listed {
+                        if components::combo_option(ui, *name == s.openai_model, body(name))
+                            .clicked()
+                        {
+                            picked = Some(name.clone());
+                        }
+                    }
+                });
+                if let Some(name) = picked {
+                    s.openai_model = name;
+                }
+            }
+        });
+        self.sx.draft = Some(draft);
+    }
+
+    fn render_ollama_cards(&mut self, ui: &mut egui::Ui) {
         let Some(mut draft) = self.sx.draft.take() else {
             return;
         };
@@ -244,8 +596,15 @@ impl App {
             ui.add_space(SPACE_12);
             remote_provider_field(ui, s, &mut self.sx.remote_confirm);
         });
+        self.sx.draft = Some(draft);
+    }
 
-        ui.add_space(SPACE_16);
+    /// "Rendimiento": context size and time limit (every provider).
+    fn render_ai_performance(&mut self, ui: &mut egui::Ui) {
+        let Some(mut draft) = self.sx.draft.take() else {
+            return;
+        };
+        let s = &mut draft.settings;
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             components::card_title_help(
@@ -305,19 +664,6 @@ impl App {
             ));
         });
 
-        ui.add_space(SPACE_16);
-        components::card_frame(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            components::card_title_help(
-                ui,
-                icons::CPU,
-                "IA integrada (sin Ollama)",
-                "Modelos de texto que Scrivano podrá usar directamente, sin instalar Ollama. \
-                 Puedes descargarlos ya: funcionan sin internet una vez descargados.",
-            );
-            ui.add_space(SPACE_8);
-            self.model_catalog_list(ui, crate::models::ModelKind::Text, None);
-        });
         self.sx.draft = Some(draft);
     }
 

@@ -22,6 +22,7 @@
 //! | `no-model`, `bad-model` | The Whisper model is missing / damaged |
 //! | `low-disk`, `read-only` | Little free space / recordings folder not writable |
 //! | `no-ollama`, `ollama-no-models` | Ollama missing / without models |
+//! | `no-ai-engine`, `ai-engine-fails`, `ai-cpu` | integrated AI engine missing / not starting / CPU only |
 //! | `no-launcher` | Every "open permissions" strategy fails (shows the manual steps) |
 //!
 //! With a fake probe, "Abrir permisos de Scrivano" never starts real programs.
@@ -111,6 +112,8 @@ pub enum CheckId {
     Backend,
     Storage,
     Ollama,
+    /// The integrated AI or the local OpenAI-compatible server.
+    Ai,
 }
 
 /// What the fix button of a check does.
@@ -130,6 +133,8 @@ pub enum FixAction {
     ChooseDevices,
     /// Open https://ollama.com/download in the browser.
     OpenOllamaDownload,
+    /// Go to Ajustes → IA (download a text model, choose the provider).
+    OpenAiSettings,
 }
 
 /// One line of the environment report.
@@ -412,6 +417,34 @@ pub struct OllamaProbe {
     pub models: Vec<String>,
 }
 
+/// What starting the integrated AI engine (`scrivano-llm --probe`) found.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EngineProbe {
+    /// Where the engine is (`None` = not found).
+    pub path: Option<PathBuf>,
+    /// It started and answered.
+    pub started: bool,
+    /// The graphics card it would use (`None` = the processor).
+    pub gpu: Option<String>,
+}
+
+/// The AI the person chose, for its check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AiTarget {
+    Embedded {
+        /// Name of the chosen model ("Qwen 3.5 4B").
+        model: String,
+        installed: bool,
+        cpu_only: bool,
+    },
+    Ollama,
+    OpenAiCompatible {
+        host: String,
+        port: u16,
+        model: String,
+    },
+}
+
 /// Size and first bytes of the model file (`None` when it does not exist).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelFileProbe {
@@ -430,6 +463,14 @@ pub trait HealthProbe {
     fn model_file(&self, path: &Path) -> Option<ModelFileProbe>;
     fn storage(&self, folder: &Path) -> StorageProbe;
     fn ollama(&self, host: &str, port: u16) -> OllamaProbe;
+    /// Starts the integrated AI engine without a model.
+    fn ai_engine(&self, _cpu_only: bool) -> EngineProbe {
+        EngineProbe::default()
+    }
+    /// A local OpenAI-compatible server answers `/v1/models`.
+    fn openai_server(&self, _host: &str, _port: u16) -> bool {
+        false
+    }
 }
 
 /// Settings and app state the checks need.
@@ -444,6 +485,8 @@ pub struct HealthConfig {
     pub backend: Option<WhisperBackend>,
     pub ollama_host: String,
     pub ollama_port: u16,
+    /// The chosen AI provider.
+    pub ai: AiTarget,
 }
 
 // ── Evaluation (pure) ────────────────────────────────────────────────────────
@@ -480,7 +523,26 @@ pub fn run_checks(probe: &dyn HealthProbe, config: &HealthConfig) -> HealthRepor
         &config.recordings_folder,
     ));
     let ollama = probe.ollama(&config.ollama_host, config.ollama_port);
-    checks.push(ollama_check(&ollama, config));
+    match &config.ai {
+        AiTarget::Ollama => checks.push(ollama_check(&ollama, config)),
+        AiTarget::Embedded {
+            model,
+            installed,
+            cpu_only,
+        } => {
+            // The engine is only started when there is a model to run.
+            let engine = if *installed {
+                probe.ai_engine(*cpu_only)
+            } else {
+                EngineProbe::default()
+            };
+            checks.push(embedded_check(model, *installed, *cpu_only, &engine));
+        }
+        AiTarget::OpenAiCompatible { host, port, model } => {
+            let reachable = probe.openai_server(host, *port);
+            checks.push(server_check(host, *port, model, reachable));
+        }
+    }
 
     HealthReport {
         checks,
@@ -813,6 +875,91 @@ fn ollama_check(ollama: &OllamaProbe, config: &HealthConfig) -> Check {
     }
 }
 
+fn embedded_check(model: &str, installed: bool, cpu_only: bool, engine: &EngineProbe) -> Check {
+    let base = Check {
+        id: CheckId::Ai,
+        group: CheckGroup::Ai,
+        status: CheckStatus::Ok,
+        title: "IA integrada".to_string(),
+        detail: String::new(),
+        optional: true,
+        fix: None,
+        technical: engine.path.as_ref().map(|p| p.display().to_string()),
+    };
+    if !installed {
+        return Check {
+            status: CheckStatus::Missing,
+            detail: format!(
+                "Falta descargar el modelo «{model}». Es opcional: sirve para crear \
+                 resúmenes, tareas y decisiones sin salir de tu equipo."
+            ),
+            fix: Some(FixAction::OpenAiSettings),
+            ..base
+        };
+    }
+    if engine.path.is_none() {
+        return Check {
+            status: CheckStatus::Missing,
+            detail: "Falta el motor de la IA integrada en esta instalación. Reinstala \
+                     Scrivano o elige otro proveedor en Ajustes → IA."
+                .to_string(),
+            fix: Some(FixAction::OpenAiSettings),
+            ..base
+        };
+    }
+    if !engine.started {
+        return Check {
+            status: CheckStatus::Warning,
+            detail: "El motor de la IA integrada no arranca en este equipo. Prueba «Usar solo \
+                     el procesador» o elige otro proveedor en Ajustes → IA."
+                .to_string(),
+            fix: Some(FixAction::OpenAiSettings),
+            ..base
+        };
+    }
+    let place = match (&engine.gpu, cpu_only) {
+        (Some(gpu), false) => format!("en la tarjeta gráfica ({gpu})"),
+        _ => "en el procesador".to_string(),
+    };
+    Check {
+        detail: format!("Lista: «{model}» funcionará {place}."),
+        ..base
+    }
+}
+
+fn server_check(host: &str, port: u16, model: &str, reachable: bool) -> Check {
+    let base = Check {
+        id: CheckId::Ai,
+        group: CheckGroup::Ai,
+        status: CheckStatus::Ok,
+        title: "Servidor local de IA".to_string(),
+        detail: String::new(),
+        optional: true,
+        fix: Some(FixAction::OpenAiSettings),
+        technical: Some(format!("http://{host}:{port}/v1")),
+    };
+    match (reachable, model.trim().is_empty()) {
+        (false, _) => Check {
+            status: CheckStatus::Missing,
+            detail: "El servidor local no responde. Ponlo en marcha o revisa su dirección en \
+                     Ajustes → IA."
+                .to_string(),
+            ..base
+        },
+        (true, true) => Check {
+            status: CheckStatus::Warning,
+            detail: "El servidor responde, pero falta elegir el modelo en Ajustes → IA."
+                .to_string(),
+            ..base
+        },
+        (true, false) => Check {
+            detail: format!("Funciona con el modelo «{}».", model.trim()),
+            fix: None,
+            ..base
+        },
+    }
+}
+
 // ── Real probe ───────────────────────────────────────────────────────────────
 
 /// Probe of the real system. Every external call has a timeout.
@@ -881,6 +1028,39 @@ impl HealthProbe for SystemProbe {
             reachable: true,
             models: client.list_models(),
         }
+    }
+
+    fn ai_engine(&self, cpu_only: bool) -> EngineProbe {
+        let Some(path) = crate::notebook::embedded::find_sidecar(None) else {
+            return EngineProbe::default();
+        };
+        let devices = crate::notebook::embedded::probe_engine(
+            &path,
+            cpu_only,
+            std::time::Duration::from_secs(20),
+        );
+        EngineProbe {
+            started: devices.is_some(),
+            gpu: devices
+                .as_deref()
+                .and_then(scrivano_llm_protocol::usable_gpu)
+                .map(|d| d.description.clone()),
+            path: Some(path),
+        }
+    }
+
+    fn openai_server(&self, host: &str, port: u16) -> bool {
+        let config = crate::notebook::openai_compat::ServerConfig {
+            host: host.to_string(),
+            port,
+            ..Default::default()
+        };
+        // Any HTTP answer (even 401 without the key) means the server is there.
+        !matches!(
+            crate::notebook::openai_compat::check_server(&config),
+            Err(crate::notebook::llm::LlmError::ServerUnreachable)
+                | Err(crate::notebook::llm::LlmError::Blocked(_))
+        )
     }
 }
 
@@ -1005,6 +1185,21 @@ impl HealthProbe for FakeProbe {
             },
         }
     }
+
+    fn ai_engine(&self, cpu_only: bool) -> EngineProbe {
+        if self.has("no-ai-engine") {
+            return EngineProbe::default();
+        }
+        EngineProbe {
+            path: Some(PathBuf::from("/snap/scrivano/current/scrivano-llm")),
+            started: !self.has("ai-engine-fails"),
+            gpu: (!cpu_only && !self.has("ai-cpu")).then(|| "NVIDIA GeForce RTX 3060".to_string()),
+        }
+    }
+
+    fn openai_server(&self, _host: &str, _port: u16) -> bool {
+        !self.has("no-openai-server")
+    }
 }
 
 /// The probe to use: [`FakeProbe`] when [`FAKE_HEALTH_ENV`] is set, else [`SystemProbe`].
@@ -1039,7 +1234,75 @@ mod tests {
             backend: Some(WhisperBackend::Cpu),
             ollama_host: "localhost".to_string(),
             ollama_port: 11434,
+            ai: AiTarget::Ollama,
         }
+    }
+
+    fn embedded(installed: bool, cpu_only: bool) -> HealthConfig {
+        HealthConfig {
+            ai: AiTarget::Embedded {
+                model: "Qwen 3.5 4B".into(),
+                installed,
+                cpu_only,
+            },
+            ..config()
+        }
+    }
+
+    #[test]
+    fn the_ai_check_follows_the_chosen_provider() {
+        let report = run_checks(&fake("ok"), &embedded(true, false));
+        assert!(report.get(CheckId::Ollama).is_none());
+        let ai = report.get(CheckId::Ai).expect("ai check");
+        assert_eq!(ai.status, CheckStatus::Ok);
+        assert_eq!(
+            ai.detail,
+            "Lista: «Qwen 3.5 4B» funcionará en la tarjeta gráfica (NVIDIA GeForce RTX 3060)."
+        );
+        let cpu = run_checks(&fake("ok"), &embedded(true, true));
+        assert!(cpu
+            .get(CheckId::Ai)
+            .expect("ai")
+            .detail
+            .ends_with("en el procesador."));
+
+        let missing = run_checks(&fake("ok"), &embedded(false, false));
+        let ai = missing.get(CheckId::Ai).expect("ai");
+        assert_eq!(ai.status, CheckStatus::Missing);
+        assert_eq!(ai.fix, Some(FixAction::OpenAiSettings));
+        assert!(ai.optional, "the AI never counts as a problem");
+        assert_eq!(missing.problem_count(), 0);
+
+        let no_engine = run_checks(&fake("no-ai-engine"), &embedded(true, false));
+        assert!(no_engine
+            .get(CheckId::Ai)
+            .expect("ai")
+            .detail
+            .contains("Reinstala"));
+        let fails = run_checks(&fake("ai-engine-fails"), &embedded(true, false));
+        assert_eq!(status(&fails, CheckId::Ai), CheckStatus::Warning);
+    }
+
+    #[test]
+    fn a_local_server_needs_to_answer_and_a_model() {
+        let server = |model: &str| HealthConfig {
+            ai: AiTarget::OpenAiCompatible {
+                host: "127.0.0.1".into(),
+                port: 9931,
+                model: model.into(),
+            },
+            ..config()
+        };
+        let ok = run_checks(&fake("ok"), &server("qwen"));
+        assert_eq!(status(&ok, CheckId::Ai), CheckStatus::Ok);
+        let no_model = run_checks(&fake("ok"), &server(""));
+        assert_eq!(status(&no_model, CheckId::Ai), CheckStatus::Warning);
+        let down = run_checks(&fake("no-openai-server"), &server("qwen"));
+        assert_eq!(status(&down, CheckId::Ai), CheckStatus::Missing);
+        assert_eq!(
+            down.get(CheckId::Ai).expect("ai").technical.as_deref(),
+            Some("http://127.0.0.1:9931/v1")
+        );
     }
 
     fn fake(flags: &str) -> FakeProbe {
