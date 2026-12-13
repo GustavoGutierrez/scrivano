@@ -10,6 +10,8 @@ const en: Dictionary = {
   },
   a11y: {
     skip: "Skip to content",
+    openMenu: "Open menu",
+    closeMenu: "Close menu",
     mainNav: "Main",
     footerNav: "Footer",
     themeToLight: "Switch to light theme",

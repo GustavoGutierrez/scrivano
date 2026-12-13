@@ -35,7 +35,9 @@ for (const { locale, h1, other, switchLabel } of LOCALES) {
 
     test("language switcher goes to the other locale and remembers it", async ({ page }) => {
       await page.goto(`/scrivano/${locale}/`);
-      await page.getByRole("navigation").first().getByRole("link", { name: switchLabel }).click();
+      const menu = page.getByRole("button", { name: /^(Abrir menú|Open menu)$/ });
+      if (await menu.isVisible()) await menu.click();
+      await page.getByRole("navigation").first().getByRole("link", { name: switchLabel }).locator("visible=true").click();
       await expect(page).toHaveURL(new RegExp(`/scrivano/${other}/$`));
       await expect(page.locator("html")).toHaveAttribute("lang", other);
       expect(await page.evaluate(() => localStorage.getItem("locale"))).toBe(other);
@@ -101,7 +103,11 @@ for (const { locale, h1, other, switchLabel } of LOCALES) {
       await page.emulateMedia({ colorScheme: "light" });
       await page.goto(`/scrivano/${locale}/`);
       await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-      await page.getByRole("navigation").first().getByRole("button").click();
+      await page
+        .getByRole("navigation")
+        .first()
+        .getByRole("button", { name: /tema oscuro|dark theme/i })
+        .click();
       await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
       await page.reload();
       await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
@@ -149,5 +155,33 @@ test.describe("cursor", () => {
     const question = page.locator("#faq button").first();
     await expect(question).toHaveCSS("cursor", "pointer");
     await expect(page.locator("main button").first()).toHaveCSS("cursor", "pointer");
+  });
+});
+
+test.describe("mobile menu", () => {
+  test("opens, lists every section, closes on a link and on Escape", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 800 });
+    await page.goto("/scrivano/es/");
+    const toggle = page.getByRole("button", { name: "Abrir menú" });
+    await expect(toggle).toBeVisible();
+    await toggle.click();
+    const close = page.getByRole("button", { name: "Cerrar menú" });
+    await expect(close).toHaveAttribute("aria-expanded", "true");
+    for (const label of ["Demo", "Funciones", "Privacidad", "Capturas", "Preguntas", "English"]) {
+      await expect(page.getByRole("link", { name: label, exact: true }).last()).toBeVisible();
+    }
+    await page.getByRole("link", { name: "Preguntas", exact: true }).last().click();
+    await expect(page).toHaveURL(/#faq$/);
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await toggle.click();
+    await page.keyboard.press("Escape");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(toggle).toBeFocused();
+  });
+
+  test("is hidden on wide screens, where the links are in the bar", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/scrivano/en/");
+    await expect(page.getByRole("button", { name: "Open menu" })).toBeHidden();
   });
 });

@@ -6,6 +6,7 @@ import { CopyCommand } from "./CopyCommand";
 import { ExternalLink } from "./ExternalLink";
 import { GitHubMark, Icon, type IconName } from "./icons";
 import { LangSwitch } from "./LangSwitch";
+import { MobileMenu } from "./MobileMenu";
 import { Reveal } from "./Motion";
 import { HeroShot } from "./Shot";
 import { ThemeToggle } from "./ThemeToggle";
@@ -42,7 +43,7 @@ export function Nav({ locale, t }: Props) {
     <header className="fixed inset-x-0 top-3 z-40 px-3">
       <nav
         aria-label={t.a11y.mainNav}
-        className="mx-auto flex max-w-6xl items-center gap-2 rounded-full border border-line bg-surface/85 py-1.5 pr-1.5 pl-3 shadow-lg shadow-greenblack/5 backdrop-blur-md"
+        className="relative mx-auto flex max-w-6xl items-center gap-2 rounded-full border border-line bg-surface/85 py-1.5 pr-1.5 pl-3 shadow-lg shadow-greenblack/5 backdrop-blur-md"
       >
         <a href="#top" className="mr-auto flex items-center gap-2 rounded-full pr-1 font-display text-lg font-bold md:gap-2.5 md:pr-2 md:text-xl">
           <Logo alt="" size={44} className="size-10 md:size-11" />
@@ -60,13 +61,20 @@ export function Nav({ locale, t }: Props) {
         <LangSwitch
           target={other(locale)}
           label={t.a11y.langSwitch}
-          className="inline-flex min-h-11 items-center gap-1 rounded-full px-3 text-sm font-medium hover:bg-surface-2"
+          className="hidden min-h-11 items-center gap-1 rounded-full px-3 text-sm font-medium hover:bg-surface-2 md:inline-flex"
         />
         <ThemeToggle toLight={t.a11y.themeToLight} toDark={t.a11y.themeToDark} />
         <a href="#download" aria-label={t.nav.install} className="btn btn-primary min-h-11 min-w-11 px-3 text-sm min-[400px]:px-4">
           <Icon name="download" size={16} />
           <span className="hidden min-[400px]:inline">{t.nav.install}</span>
         </a>
+        <MobileMenu
+          links={links}
+          openLabel={t.a11y.openMenu}
+          closeLabel={t.a11y.closeMenu}
+          langTarget={other(locale)}
+          langLabel={t.a11y.langSwitch}
+        />
       </nav>
     </header>
   );

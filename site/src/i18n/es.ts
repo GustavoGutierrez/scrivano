@@ -13,6 +13,8 @@ const es = {
   },
   a11y: {
     skip: "Saltar al contenido",
+    openMenu: "Abrir menú",
+    closeMenu: "Cerrar menú",
     mainNav: "Principal",
     footerNav: "Pie de página",
     themeToLight: "Cambiar a tema claro",
