@@ -72,7 +72,14 @@ ejecutables deben quedar en la misma carpeta.
 ## Privacidad
 
 El audio, el texto y las notas se quedan en tu equipo. Solo se descargan los modelos
-que eliges, desde Hugging Face y comprobados con SHA-256. Sin cuentas ni telemetría.
+que eliges, desde Hugging Face y comprobados con SHA-256. Sin telemetría.
+
+Los proveedores remotos opcionales (un servidor compatible con OpenAI por https,
+OpenRouter o tu plan de ChatGPT) envían el texto de la reunión fuera del equipo: cada
+servidor se confirma una vez y antes de cada envío ves el proveedor, el modelo y el
+texto exacto. Las claves se guardan en el llavero del sistema; en el snap hace falta
+`sudo snap connect scrivano:password-manager-service` (si no, van a un archivo que solo
+tú puedes leer, sin cifrar).
 
 ## Más información
 

@@ -343,6 +343,10 @@ apps:
       - unity7
       - opengl
       - icon-themes
+      # API keys of remote AI providers in the desktop keyring (Secret Service).
+      # Not auto-connected: `snap connect scrivano:password-manager-service`.
+      # Without it keys go to a 0600 file in the config folder (see "Estado y ayuda").
+      - password-manager-service
 
 # Cursor and icon themes (e.g. the pointing-hand cursor) come from the shared
 # gtk-common-themes snap; a strict snap cannot see the host's /usr/share/icons.

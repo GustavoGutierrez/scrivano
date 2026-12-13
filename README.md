@@ -150,7 +150,16 @@ default, needs `libasound2-dev`).
 - The only downloads are the models you pick, from Hugging Face, verified by checksum.
 - AI requests go to the integrated model, or to the Ollama or OpenAI-compatible server
   address you configure.
-- No accounts, no telemetry.
+- Optional remote providers (an OpenAI-compatible server over https, OpenRouter, or your
+  ChatGPT plan through OpenAI's "Sign in with ChatGPT" for open-source apps) send the
+  meeting text off your computer. Each host must be confirmed once, and every request
+  shows the provider, model and exact text before it is sent.
+- API keys and sign-in sessions are stored in the system keyring (Secret Service), never
+  in `settings.toml`. In the snap this needs
+  `sudo snap connect scrivano:password-manager-service`; without it they are stored in a
+  file only you can read (`~/.config/Scrivano/credentials.json`, mode 0600, not
+  encrypted), and "Status & help" says so.
+- No telemetry.
 
 ## Architecture
 
