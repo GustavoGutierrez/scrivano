@@ -14,8 +14,9 @@ description: |
   
   📝 **Local Transcription**
   - Powered by Whisper AI (runs completely offline)
-  - Multiple model sizes: tiny for speed, small for accuracy
-  - Bundled Whisper models available on first run
+  - Large v3 Turbo by default, with lighter and higher-quality options
+  - Models are downloaded once on first run (verified, resumable) and shared by
+    every snap revision; nothing is sent anywhere
   
   🤖 **AI Enhancement**
   - Optional Ollama integration for transcript improvements
@@ -35,7 +36,7 @@ description: |
   
   **Privacy First:**
   - All processing happens locally
-  - No internet connection required
+  - No internet connection required after the one-time model download
   - No telemetry or tracking
   - Your recordings stay private
 
@@ -110,14 +111,8 @@ parts:
     prime:
       - x11-locale/
 
-  models:
-    plugin: dump
-    source: models/
-    source-type: local
-    organize:
-      ggml-medium-q5_0.bin: models/ggml-medium-q5_0.bin
-    prime:
-      - models/ggml-medium-q5_0.bin
+  # Model weights are never bundled: the app downloads them on demand into
+  # $SNAP_USER_COMMON/models (shared by all revisions).
 
   # Librerías principales de Scrivano
   scrivano:

@@ -120,6 +120,8 @@ pub enum FixAction {
     OpenPermissions,
     /// Open the folder where Whisper models go.
     OpenModelsFolder,
+    /// Go to Ajustes > Transcripción to download a model.
+    DownloadModel,
     /// Open the recordings folder in the file manager.
     OpenRecordingsFolder,
     /// Go to Ajustes → Sistema to choose another recordings folder.
@@ -435,9 +437,11 @@ pub trait HealthProbe {
 pub struct HealthConfig {
     pub recordings_folder: PathBuf,
     pub model_path: PathBuf,
-    /// The Whisper model was loaded at start-up.
-    pub model_loaded: bool,
-    pub backend: WhisperBackend,
+    /// The last attempt to load the model failed.
+    pub model_failed: bool,
+    /// Where the loaded model runs (`None` while it is not in memory: it loads with the
+    /// first transcription and leaves memory after a quiet minute).
+    pub backend: Option<WhisperBackend>,
     pub ollama_host: String,
     pub ollama_port: u16,
 }
@@ -625,6 +629,7 @@ fn device_check(id: CheckId, title: &str, devices: &[AudioDevice], missing: &str
 }
 
 fn model_checks(file: Option<ModelFileProbe>, config: &HealthConfig) -> Vec<Check> {
+    let model_present = file.is_some();
     let name = config
         .model_path
         .file_name()
@@ -641,34 +646,37 @@ fn model_checks(file: Option<ModelFileProbe>, config: &HealthConfig) -> Vec<Chec
         fix: None,
         technical,
     };
+    let download = format!(
+        "Descárgalo en Ajustes > Transcripción ({}, una sola vez).",
+        format_bytes(crate::models::catalog::recommended(crate::models::ModelKind::Speech).bytes)
+    );
     let model = match file {
         None => Check {
             status: CheckStatus::Missing,
-            detail: "No se encontró el modelo que convierte la voz en texto. Scrivano puede \
-                     grabar, pero no transcribir. Copia un archivo ggml-….bin en la carpeta \
-                     de modelos y reinicia Scrivano."
-                .to_string(),
-            fix: Some(FixAction::OpenModelsFolder),
+            detail: format!(
+                "Falta el modelo que convierte la voz en texto. Scrivano puede grabar, pero \
+                 no transcribir. {download}"
+            ),
+            fix: Some(FixAction::DownloadModel),
             ..base
         },
         Some(f) if f.size < MIN_MODEL_BYTES || !is_ggml_header(&f.header) => Check {
             status: CheckStatus::Warning,
             detail: format!(
-                "El archivo «{}» no parece un modelo válido (puede estar incompleto). \
-                 Sustitúyelo por uno nuevo.",
-                name
+                "El archivo «{}» no parece un modelo válido (puede estar incompleto). {}",
+                name, download
             ),
-            fix: Some(FixAction::OpenModelsFolder),
+            fix: Some(FixAction::DownloadModel),
             ..base
         },
-        Some(_) if !config.model_loaded => Check {
+        Some(_) if config.model_failed => Check {
             status: CheckStatus::Warning,
             detail: format!(
-                "El modelo «{}» no se pudo cargar. Prueba con otro modelo y reinicia \
-                 Scrivano.",
+                "El modelo «{}» no se pudo cargar. Elige otro o vuelve a descargarlo en \
+                 Ajustes > Transcripción.",
                 name
             ),
-            fix: Some(FixAction::OpenModelsFolder),
+            fix: Some(FixAction::DownloadModel),
             ..base
         },
         Some(f) => Check {
@@ -680,24 +688,31 @@ fn model_checks(file: Option<ModelFileProbe>, config: &HealthConfig) -> Vec<Chec
     let backend = Check {
         id: CheckId::Backend,
         group: CheckGroup::Transcription,
-        status: if config.model_loaded {
+        status: if config.backend.is_some() {
             CheckStatus::Ok
         } else {
             CheckStatus::Unknown
         },
         title: "Velocidad de transcripción".to_string(),
-        detail: match (config.model_loaded, config.backend) {
-            (false, _) => "Se sabrá cuando haya un modelo cargado.".to_string(),
-            (true, WhisperBackend::Cuda | WhisperBackend::Vulkan) => {
+        detail: match config.backend {
+            None if config.model_failed || !model_present => {
+                "Se sabrá cuando haya un modelo listo.".to_string()
+            }
+            None => "Se sabrá en la primera transcripción: Scrivano elige entonces lo más \
+                     rápido de tu equipo."
+                .to_string(),
+            Some(WhisperBackend::Cuda | WhisperBackend::Vulkan) => {
                 "Usa la tarjeta gráfica: la transcripción es más rápida.".to_string()
             }
-            (true, WhisperBackend::Cpu) => {
+            Some(WhisperBackend::Cpu) => {
                 "Usa el procesador. Funciona en cualquier equipo; tarda algo más.".to_string()
             }
         },
         optional: false,
         fix: None,
-        technical: Some(format!("Backend de Whisper: {}", config.backend.label())),
+        technical: config
+            .backend
+            .map(|b| format!("Backend de Whisper: {}", b.label())),
     };
     vec![model, backend]
 }
@@ -1020,8 +1035,8 @@ mod tests {
         HealthConfig {
             recordings_folder: PathBuf::from("/home/ana/Scrivano/recordings"),
             model_path: PathBuf::from("/home/ana/models/ggml-small.bin"),
-            model_loaded: true,
-            backend: WhisperBackend::Cpu,
+            model_failed: false,
+            backend: Some(WhisperBackend::Cpu),
             ollama_host: "localhost".to_string(),
             ollama_port: 11434,
         }
@@ -1154,10 +1169,17 @@ mod tests {
         let missing = report("no-model");
         let model = missing.get(CheckId::Model).unwrap();
         assert_eq!(model.status, CheckStatus::Missing);
-        assert_eq!(model.fix, Some(FixAction::OpenModelsFolder));
+        // The fix is the download button, not copying files by hand.
+        assert_eq!(model.fix, Some(FixAction::DownloadModel));
+        assert!(model.detail.contains("Descárgalo"), "{}", model.detail);
+        assert!(!model.detail.contains("Copia"), "{}", model.detail);
 
         let bad = report("bad-model");
         assert_eq!(status(&bad, CheckId::Model), CheckStatus::Warning);
+        assert_eq!(
+            bad.get(CheckId::Model).unwrap().fix,
+            Some(FixAction::DownloadModel)
+        );
 
         let ok = report("ok");
         let model = ok.get(CheckId::Model).unwrap();
@@ -1167,9 +1189,10 @@ mod tests {
     }
 
     #[test]
-    fn model_present_but_not_loaded_is_a_warning() {
+    fn model_that_failed_to_load_is_a_warning() {
         let cfg = HealthConfig {
-            model_loaded: false,
+            model_failed: true,
+            backend: None,
             ..config()
         };
         let report = run_checks(&fake("ok"), &cfg);
@@ -1178,9 +1201,27 @@ mod tests {
     }
 
     #[test]
+    fn a_model_not_loaded_yet_is_fine() {
+        // It loads with the first transcription and is released when idle.
+        let cfg = HealthConfig {
+            backend: None,
+            ..config()
+        };
+        let report = run_checks(&fake("ok"), &cfg);
+        assert_eq!(status(&report, CheckId::Model), CheckStatus::Ok);
+        let backend = report.get(CheckId::Backend).unwrap();
+        assert_eq!(backend.status, CheckStatus::Unknown);
+        assert!(
+            backend.detail.contains("primera transcripción"),
+            "{}",
+            backend.detail
+        );
+    }
+
+    #[test]
     fn backend_is_explained_in_plain_words() {
         let cuda = HealthConfig {
-            backend: WhisperBackend::Cuda,
+            backend: Some(WhisperBackend::Cuda),
             ..config()
         };
         let report = run_checks(&fake("ok"), &cuda);

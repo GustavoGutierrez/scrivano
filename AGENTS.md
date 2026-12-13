@@ -47,15 +47,13 @@ Some features require system libraries:
 - **Audio capture**: Requires `libpulse-dev` (PulseAudio) or PipeWire development headers
 - **Whisper compilation**: Requires `libclang-dev`
 - **Audio playback (rodio)**: Requires `libasound2-dev` (ALSA)
-- **Whisper models**: Download ggml-small.bin or ggml-medium.bin to `models/` directory
+- **Whisper models**: Not bundled. The app downloads them on demand (catalog in `src/models/catalog.rs`, pinned to a Hugging Face commit and verified by SHA-256) into `~/.local/share/scrivano/models` (`$SNAP_USER_COMMON/models` inside the snap). Files in an older `models/` folder are still found.
 
 ```bash
 # On Debian/Ubuntu - Full dependencies for all features
 sudo apt install libpulse-dev libasound2-dev libclang-dev
 
-# Download Whisper model
-mkdir -p models
-# Copy ggml-small.bin or ggml-medium.bin from whisper.cpp to models/
+# Whisper models: download them from the app (assistant or Ajustes > Transcripción)
 ```
 
 #### Feature Flags

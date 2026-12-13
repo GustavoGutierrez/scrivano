@@ -4,7 +4,6 @@ use scrivano::audio_devices::AppSettings;
 use scrivano::coordinator::Command;
 use scrivano::recording_control::{ControlHub, Origin};
 use scrivano::single_instance::{self, Role};
-use scrivano::transcription::init_whisper;
 use scrivano::ui::{App, LOGO_PNG};
 
 fn main() -> eframe::Result<()> {
@@ -35,7 +34,6 @@ fn main() -> eframe::Result<()> {
     };
 
     let settings = AppSettings::load();
-    let model_path = settings.whisper_model.clone();
     let hub = Arc::new(ControlHub::new(settings.tray_icon_mode));
     if let Some(primary) = instance {
         let hub = hub.clone();
@@ -46,16 +44,10 @@ fn main() -> eframe::Result<()> {
         }
     }
 
-    eprintln!("[main] Cargando modelo: {}", model_path);
-    // Without a model the app still opens: it can record, and "Estado y ayuda" explains
-    // how to add one (closing silently would leave the user with no clue).
-    let ctx = match init_whisper(&model_path, settings.whisper_use_gpu) {
-        Ok((ctx, _backend)) => Some(ctx),
-        Err(e) => {
-            eprintln!("[main] No se pudo cargar el modelo Whisper: {:#}", e);
-            None
-        }
-    };
+    // The speech model is loaded when there is something to transcribe (and released
+    // after a quiet minute), so the window opens at once. Without a model the app
+    // still records; "Estado y ayuda" and the assistant offer the download.
+    eprintln!("[main] Modelo de transcripción: {}", settings.whisper_model);
 
     // The tray runs on its own thread and only talks to the hub; without it, recording
     // works the same (the window minimizes instead of hiding).
@@ -85,7 +77,7 @@ fn main() -> eframe::Result<()> {
     let result = eframe::run_native(
         "Scrivano",
         options,
-        Box::new(move |cc| Box::new(App::new(cc, ctx, settings, hub))),
+        Box::new(move |cc| Box::new(App::new(cc, settings, hub))),
     );
     #[cfg(all(target_os = "linux", feature = "tray-icon"))]
     drop(tray);

@@ -11,7 +11,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use anyhow::Context;
-use whisper_rs::WhisperContext;
 
 use super::artifacts::{self, NewArtifact};
 use super::extract::{self, ExtractError, RunContext, SourceSegment};
@@ -27,10 +26,9 @@ use crate::capture::assemble::{read_track_16k, WhisperInput};
 use crate::capture::loudness::prepare_for_whisper;
 use crate::database::{Database, NewSegment, TranscriptSegment};
 use crate::processing::{merge_segments, tracks_of_recording, TrackSegment, SILENT_TRACK_PEAK};
+use crate::speech::{SpeechJob, SpeechRecognizer, IDLE_UNLOAD};
 use crate::transcript_view::format_offset;
-use crate::transcription::{
-    glossary_prompt, snap_starts_to_speech, transcribe_with_prompt, TranscriptionLanguage,
-};
+use crate::transcription::{glossary_prompt, snap_starts_to_speech, TranscriptionLanguage};
 
 /// Artifacts created automatically once a transcript exists (the others on request).
 pub const AUTO_KINDS: [ArtifactKind; 3] = [
@@ -43,7 +41,8 @@ pub const AUTO_KINDS: [ArtifactKind; 3] = [
 #[derive(Clone, Default)]
 pub struct WorkerConfig {
     pub db_path: PathBuf,
-    pub whisper: Option<Arc<WhisperContext>>,
+    /// Speech to text (`None` in tests that never transcribe).
+    pub speech: Option<Arc<dyn SpeechRecognizer>>,
     pub language: String,
     /// Model that corrects the transcript (`None` = keep Whisper's text).
     pub correction_model: Option<String>,
@@ -81,7 +80,12 @@ impl PartialEq for WorkerConfig {
             && self.timeout_secs == other.timeout_secs
             && self.auto_kinds == other.auto_kinds
             && self.glossary == other.glossary
-            && self.whisper.as_ref().map(Arc::as_ptr) == other.whisper.as_ref().map(Arc::as_ptr)
+            && match (&self.speech, &other.speech) {
+                // Same engine (data pointers only: vtables may be duplicated).
+                (Some(a), Some(b)) => std::ptr::addr_eq(Arc::as_ptr(a), Arc::as_ptr(b)),
+                (None, None) => true,
+                _ => false,
+            }
             && self.language == other.language
             && self.correction_model == other.correction_model
             && self.ai_model == other.ai_model
@@ -316,6 +320,12 @@ fn run_loop(shared: &Shared) {
             })
         };
         let Some(job) = claimed else {
+            // Nothing queued: a model that has been idle long enough leaves memory (and
+            // the graphics card) until the next transcription.
+            let speech = shared.config.lock().ok().and_then(|c| c.speech.clone());
+            if let Some(speech) = speech {
+                speech.unload_if_idle(IDLE_UNLOAD);
+            }
             let (lock, cvar) = &shared.wake;
             if let Ok(mut flag) = lock.lock() {
                 if !*flag {
@@ -470,10 +480,15 @@ fn cancelled(env: &JobEnv<'_>) -> bool {
 // ── Transcription ────────────────────────────────────────────────────────────
 
 fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), StageError> {
-    let Some(ctx) = env.config.whisper.clone() else {
+    let Some(ctx) = env
+        .config
+        .speech
+        .clone()
+        .filter(|speech| speech.model_available())
+    else {
         return Err(StageError::failed(
-            "Falta el modelo que convierte la voz en texto. El audio está guardado: añade el \
-             modelo en «Estado y ayuda» y pulsa Reintentar.",
+            "Falta el modelo que convierte la voz en texto. El audio está guardado: \
+             descárgalo en Ajustes > Transcripción y pulsa Reintentar.",
         ));
     };
     let language = TranscriptionLanguage::from_code(&env.config.language)
@@ -570,7 +585,7 @@ fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), 
 }
 
 fn whisper(
-    ctx: &Arc<WhisperContext>,
+    speech: &Arc<dyn SpeechRecognizer>,
     samples: &[f32],
     language: TranscriptionLanguage,
     env: &JobEnv<'_>,
@@ -583,16 +598,15 @@ fn whisper(
         let flag = cancel.clone();
         let prompt = glossary_prompt(&env.config.glossary);
         let handle = scope.spawn(move || {
-            transcribe_with_prompt(
-                ctx,
-                samples,
+            speech.transcribe(SpeechJob {
+                audio: samples,
                 language,
-                prompt.as_deref(),
-                move |pct| {
+                prompt: prompt.as_deref(),
+                progress: Box::new(move |pct| {
                     let _ = tx.send(pct);
-                },
-                Some(flag),
-            )
+                }),
+                cancel: Some(flag),
+            })
         });
         while !handle.is_finished() {
             if let Ok(pct) = rx.recv_timeout(Duration::from_millis(200)) {
@@ -608,7 +622,7 @@ fn whisper(
         return Err(StageError::Cancelled);
     }
     match result {
-        Ok(Ok((_, segments))) => Ok(segments),
+        Ok(Ok(segments)) => Ok(segments),
         Ok(Err(e)) => {
             eprintln!("[worker] Whisper falló: {e:#}");
             Err(StageError::failed("No se pudo convertir la voz en texto."))

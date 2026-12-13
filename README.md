@@ -16,7 +16,7 @@ Hoy está en una etapa madura: UI Nebula, historial persistente, exportación mu
    ```bash
    sudo apt install libpulse-dev libclang-dev
    ```
-2. Bajá un modelo Whisper a `models/` (por ejemplo `ggml-small.bin`).
+2. No hace falta copiar modelos: al abrir Scrivano, el asistente (o Ajustes > Transcripción) descarga el modelo recomendado (Large v3 Turbo, 574 MB) y lo comprueba. Se guarda en `~/.local/share/scrivano/models` (en el snap, `~/snap/scrivano/common/models`).
 3. Ejecutá:
    ```bash
    cargo run --release

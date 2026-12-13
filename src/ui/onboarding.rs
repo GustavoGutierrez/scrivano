@@ -1,5 +1,5 @@
-//! First-run assistant: four short steps in a centered card (welcome, permissions and
-//! sound, transcription, optional AI). "Omitir" is always available and it never blocks
+//! First-run assistant: five short steps in a centered card (welcome, permissions and
+//! sound, transcription, the speech model download, optional AI). "Omitir" is always available and it never blocks
 //! recording. It reopens from "Estado y ayuda" and Ajustes → Sistema.
 
 use std::time::{Duration, Instant};
@@ -28,14 +28,16 @@ pub(super) enum OnboardingStep {
     Welcome,
     Sound,
     Transcription,
+    Model,
     Ai,
 }
 
 impl OnboardingStep {
-    const ALL: [OnboardingStep; 4] = [
+    const ALL: [OnboardingStep; 5] = [
         OnboardingStep::Welcome,
         OnboardingStep::Sound,
         OnboardingStep::Transcription,
+        OnboardingStep::Model,
         OnboardingStep::Ai,
     ];
 
@@ -146,6 +148,9 @@ impl App {
             OnboardingStep::Welcome => self.welcome_step(ui),
             OnboardingStep::Sound => self.sound_step(ui),
             OnboardingStep::Transcription => self.transcription_step(ui),
+            OnboardingStep::Model => {
+                self.onboarding_model_ready = self.model_step(ui);
+            }
             OnboardingStep::Ai => self.ai_step(ui),
         }
         ui.add_space(SPACE_24);
@@ -168,13 +173,20 @@ impl App {
                 finish = true;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // Without a model the download is the main action and this one says the
+                // step can wait.
+                let model_pending = step == OnboardingStep::Model && !self.onboarding_model_ready;
                 let (label, icon) = match step {
                     OnboardingStep::Welcome => ("Empezar", icons::ARROW_RIGHT),
                     OnboardingStep::Ai => ("Terminar", icons::CHECK),
+                    _ if model_pending => ("Más tarde", icons::ARROW_RIGHT),
                     _ => ("Siguiente", icons::ARROW_RIGHT),
                 };
-                // One primary action per view: the permission guide's button wins.
-                let kind = if step == OnboardingStep::Sound && self.needs_permission_guide() {
+                // One primary action per view: the permission guide's or the download's
+                // button wins.
+                let kind = if (step == OnboardingStep::Sound && self.needs_permission_guide())
+                    || model_pending
+                {
                     ButtonKind::Secondary
                 } else {
                     ButtonKind::Primary
@@ -404,6 +416,23 @@ impl App {
         }
     }
 
+    /// Downloads the speech model recommended for this machine. Returns whether a model
+    /// is usable or on its way.
+    fn model_step(&mut self, ui: &mut egui::Ui) -> bool {
+        ui.label(title("Modelo de transcripción"));
+        ui.add_space(SPACE_4);
+        ui.add(
+            egui::Label::new(body_secondary(
+                ui,
+                "Para pasar la voz a texto, Scrivano usa un modelo que se descarga una sola \
+                 vez. Después funciona sin internet y nada sale de tu equipo.",
+            ))
+            .wrap(true),
+        );
+        ui.add_space(SPACE_16);
+        self.onboarding_model_block(ui)
+    }
+
     fn ai_step(&mut self, ui: &mut egui::Ui) {
         ui.label(title("IA opcional"));
         ui.add_space(SPACE_4);
@@ -455,6 +484,18 @@ impl App {
                                     | FixAction::ChangeRecordingsFolder
                             )
                         };
+                        // The download is the next step, not a missing model here.
+                        if check.id == CheckId::Model && check.fix == Some(FixAction::DownloadModel)
+                        {
+                            components::callout(
+                                ui,
+                                NoticeKind::Info,
+                                "Falta el modelo de transcripción: lo descargas en el paso \
+                                 siguiente.",
+                            );
+                            ui.add_space(SPACE_8);
+                            continue;
+                        }
                         // Granted permissions are not worth a row here ("Estado y ayuda"
                         // lists them all).
                         let granted_permission = check.group == CheckGroup::Permissions
@@ -508,9 +549,10 @@ mod tests {
         assert_eq!(OnboardingStep::Welcome.previous(), None);
         assert_eq!(OnboardingStep::Welcome.next(), Some(OnboardingStep::Sound));
         assert_eq!(
-            OnboardingStep::Ai.previous(),
-            Some(OnboardingStep::Transcription)
+            OnboardingStep::Transcription.next(),
+            Some(OnboardingStep::Model)
         );
+        assert_eq!(OnboardingStep::Ai.previous(), Some(OnboardingStep::Model));
         assert_eq!(OnboardingStep::Ai.next(), None);
     }
 }

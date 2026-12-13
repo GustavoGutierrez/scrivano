@@ -250,6 +250,11 @@ pub fn active_backend() -> WhisperBackend {
     WhisperBackend::from_code(ACTIVE_BACKEND.load(Ordering::Relaxed))
 }
 
+/// Records the backend of a context created outside [`init_whisper`].
+pub fn note_active_backend(backend: WhisperBackend) {
+    ACTIVE_BACKEND.store(backend.code(), Ordering::Relaxed);
+}
+
 fn create_context(model_path: &str, use_gpu: bool) -> Result<WhisperContext> {
     let mut params = WhisperContextParameters::default();
     params.use_gpu(use_gpu);

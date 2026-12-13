@@ -393,7 +393,7 @@ impl App {
                  quedar vacía.",
             );
         }
-        if self.whisper_ctx.is_none() {
+        if !crate::speech::SpeechRecognizer::model_available(self.speech.as_ref()) {
             self.readiness_notice(
                 ui,
                 NoticeKind::Info,

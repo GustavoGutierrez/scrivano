@@ -375,108 +375,6 @@ pub fn get_output_devices() -> Vec<AudioDevice> {
     get_devices().outputs
 }
 
-/// Returns the directory where Whisper models are stored.
-///
-/// Search order:
-/// 1. `$SNAP_USER_DATA/models` (snap runtime, user-writable).
-/// 2. `$SNAP/models` (bundled models inside snap).
-/// 3. `models/` relative to the current working directory (dev/local mode).
-/// 4. `models/` next to the running executable (installed mode, e.g. /opt/Scrivano/models/).
-///
-/// Returns the first directory that exists and contains at least one `.bin` file.
-fn find_models_dir() -> Option<std::path::PathBuf> {
-    let candidates: Vec<std::path::PathBuf> = {
-        let mut v = Vec::new();
-
-        if let Ok(snap_user_data) = std::env::var("SNAP_USER_DATA") {
-            v.push(std::path::PathBuf::from(snap_user_data).join("models"));
-        }
-
-        if let Ok(snap_dir) = std::env::var("SNAP") {
-            v.push(std::path::PathBuf::from(snap_dir).join("models"));
-        }
-
-        v.push(std::path::PathBuf::from("models"));
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(exe_dir) = exe.parent() {
-                v.push(exe_dir.join("models"));
-            }
-        }
-        v
-    };
-
-    for dir in candidates {
-        if dir.is_dir() {
-            let has_bin = std::fs::read_dir(&dir)
-                .ok()
-                .map(|mut e| {
-                    e.any(|f| {
-                        f.ok()
-                            .and_then(|f| f.path().extension().map(|e| e == "bin"))
-                            .unwrap_or(false)
-                    })
-                })
-                .unwrap_or(false);
-            if has_bin {
-                return Some(dir);
-            }
-        }
-    }
-    None
-}
-
-/// Folder where the user should put Whisper models (the one "Abrir carpeta de modelos"
-/// opens). Inside a snap it is the writable `$SNAP_USER_DATA/models`; otherwise the
-/// folder of the configured model, or `models/` in the working directory.
-pub fn user_models_dir(snap_user_data: Option<&str>, model_path: &str) -> std::path::PathBuf {
-    if let Some(data) = snap_user_data.filter(|d| !d.trim().is_empty()) {
-        return std::path::PathBuf::from(data).join("models");
-    }
-    std::path::Path::new(model_path)
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .map(std::path::Path::to_path_buf)
-        .unwrap_or_else(|| std::path::PathBuf::from("models"))
-}
-
-/// Scan the models directory and return all `.bin` files as
-/// `(display_name, absolute_path)` pairs, sorted alphabetically.
-pub fn scan_models() -> Vec<(String, String)> {
-    let mut models = Vec::new();
-
-    if let Some(models_dir) = find_models_dir() {
-        if let Ok(entries) = std::fs::read_dir(&models_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) == Some("bin") {
-                    if let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned)
-                    {
-                        // Use canonical absolute path so it works regardless of cwd
-                        let abs = path.canonicalize().unwrap_or_else(|_| path.clone());
-                        models.push((name, abs.to_string_lossy().into_owned()));
-                    }
-                }
-            }
-        }
-    }
-
-    models.sort_by(|a, b| a.0.cmp(&b.0));
-
-    if models.is_empty() {
-        // Fallback: use absolute path next to exe if possible
-        let fallback = std::env::current_exe()
-            .ok()
-            .and_then(|e| e.parent().map(|d| d.join("models/ggml-medium-q5_0.bin")))
-            .unwrap_or_else(|| std::path::PathBuf::from("models/ggml-medium-q5_0.bin"));
-        models.push((
-            "ggml-medium-q5_0.bin".to_string(),
-            fallback.to_string_lossy().into_owned(),
-        ));
-    }
-
-    models
-}
-
 /// Persisted application settings (`~/.config/Scrivano/settings.toml`).
 ///
 /// `#[serde(default)]` lets files written by older versions (missing newer keys) load
@@ -576,12 +474,11 @@ impl Default for AppSettings {
             .map(|h| format!("{}/Scrivano/recordings", h))
             .unwrap_or_else(|_| "recordings".to_string());
 
-        // Use the first available model found via the search path
-        let whisper_model = scan_models()
-            .into_iter()
-            .next()
-            .map(|(_, path)| path)
-            .unwrap_or_else(|| "models/ggml-medium-q5_0.bin".to_string());
+        // The best installed model, else where the recommended one will be downloaded.
+        let whisper_model = crate::models::ModelStore::from_env()
+            .choose_speech_model(std::path::Path::new(""))
+            .to_string_lossy()
+            .into_owned();
 
         Self {
             input_device_id: None,
@@ -642,17 +539,18 @@ impl AppSettings {
             }
         }
 
-        // If the saved model path no longer exists (e.g. after reinstall or
-        // moving the binary), find a valid model from the current search paths.
-        if !std::path::Path::new(&settings.whisper_model).exists() {
-            let available = scan_models();
-            if let Some((_, path)) = available.into_iter().next() {
-                eprintln!(
-                    "[settings] modelo '{}' no encontrado, usando '{}'",
-                    settings.whisper_model, path
-                );
-                settings.whisper_model = path;
-            }
+        // A saved model that no longer exists (reinstall, deleted file) gives way to the
+        // best installed one; older locations still count (they are used in place).
+        let chosen = crate::models::ModelStore::from_env()
+            .choose_speech_model(std::path::Path::new(&settings.whisper_model))
+            .to_string_lossy()
+            .into_owned();
+        if chosen != settings.whisper_model {
+            eprintln!(
+                "[settings] modelo '{}' no encontrado, se usa '{}'",
+                settings.whisper_model, chosen
+            );
+            settings.whisper_model = chosen;
         }
 
         settings
@@ -931,25 +829,6 @@ mod tests {
             ..AudioDevice::default()
         }];
         assert_eq!(with_input_fallback(real.clone()), real);
-    }
-
-    #[test]
-    fn user_models_dir_prefers_snap_user_data() {
-        assert_eq!(
-            user_models_dir(
-                Some("/home/u/snap/scrivano/x2"),
-                "/snap/scrivano/models/a.bin"
-            ),
-            std::path::PathBuf::from("/home/u/snap/scrivano/x2/models")
-        );
-        assert_eq!(
-            user_models_dir(None, "/opt/Scrivano/models/a.bin"),
-            std::path::PathBuf::from("/opt/Scrivano/models")
-        );
-        assert_eq!(
-            user_models_dir(Some("  "), "a.bin"),
-            std::path::PathBuf::from("models")
-        );
     }
 
     #[test]

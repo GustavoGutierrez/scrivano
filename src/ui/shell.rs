@@ -147,6 +147,12 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
 
+        self.poll_models();
+        if self.models.any_downloading() {
+            // Progress, speed and time left (the download threads also wake the UI).
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+
         if let Some(worker) = self.worker.clone() {
             worker.update_config(self.worker_config());
             // Jobs never compete with a capture: they wait until it ends.

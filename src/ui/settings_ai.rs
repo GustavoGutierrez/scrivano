@@ -304,6 +304,20 @@ impl App {
                 "Si una petición tarda más, se detiene y puedes reintentarla.",
             ));
         });
+
+        ui.add_space(SPACE_16);
+        components::card_frame(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            components::card_title_help(
+                ui,
+                icons::CPU,
+                "IA integrada (sin Ollama)",
+                "Modelos de texto que Scrivano podrá usar directamente, sin instalar Ollama. \
+                 Puedes descargarlos ya: funcionan sin internet una vez descargados.",
+            );
+            ui.add_space(SPACE_8);
+            self.model_catalog_list(ui, crate::models::ModelKind::Text, None);
+        });
         self.sx.draft = Some(draft);
     }
 

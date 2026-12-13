@@ -17,7 +17,7 @@ use egui_phosphor::regular as icons;
 use super::components::{self, ActionButton, ButtonKind, IconTextStyle, NoticeKind};
 use super::theme::*;
 use super::{App, SettingsSection, ShellView};
-use crate::audio_devices::{user_models_dir, with_input_fallback, with_output_fallback};
+use crate::audio_devices::{with_input_fallback, with_output_fallback};
 use crate::health::{
     connect_command, default_probe, fake_flags_from_env, plug_spec, run_checks, summary_label,
     Check, CheckGroup, CheckId, CheckStatus, FixAction, HealthConfig, HealthReport,
@@ -72,6 +72,7 @@ pub(super) fn fix_presentation(fix: FixAction) -> (&'static str, &'static str) {
     match fix {
         FixAction::OpenPermissions => (icons::SHIELD_CHECK, "Abrir permisos de Scrivano"),
         FixAction::OpenModelsFolder => (icons::FOLDER_OPEN, "Abrir carpeta de modelos"),
+        FixAction::DownloadModel => (icons::DOWNLOAD_SIMPLE, "Descargar modelo"),
         FixAction::OpenRecordingsFolder => (icons::FOLDER_OPEN, "Abrir carpeta"),
         FixAction::ChangeRecordingsFolder => (icons::GEAR, "Elegir otra carpeta"),
         FixAction::ChooseDevices => (icons::GEAR, "Elegir dispositivos"),
@@ -103,8 +104,14 @@ impl App {
         HealthConfig {
             recordings_folder: PathBuf::from(&self.settings.recordings_folder),
             model_path: PathBuf::from(&self.settings.whisper_model),
-            model_loaded: self.whisper_ctx.is_some(),
-            backend: crate::transcription::active_backend(),
+            model_failed: matches!(
+                crate::speech::SpeechRecognizer::state(self.speech.as_ref()),
+                crate::speech::LoadState::Failed(_)
+            ),
+            backend: match crate::speech::SpeechRecognizer::state(self.speech.as_ref()) {
+                crate::speech::LoadState::Loaded(backend) => Some(backend),
+                _ => None,
+            },
             ollama_host,
             ollama_port,
         }
@@ -252,12 +259,13 @@ impl App {
         match fix {
             FixAction::OpenPermissions => self.open_permission_page(ctx),
             FixAction::OpenModelsFolder => {
-                let snap_user_data = std::env::var("SNAP_USER_DATA").ok();
-                open_folder_in_background(&user_models_dir(
-                    snap_user_data.as_deref(),
-                    &self.settings.whisper_model,
-                ));
+                let dir = self.models.store().dir().to_path_buf();
+                if let Err(e) = std::fs::create_dir_all(&dir) {
+                    eprintln!("[health] no se pudo crear la carpeta de modelos: {e}");
+                }
+                open_folder_in_background(&dir);
             }
+            FixAction::DownloadModel => self.open_settings(SettingsSection::Transcription),
             FixAction::OpenRecordingsFolder => {
                 open_folder_in_background(&PathBuf::from(&self.settings.recordings_folder));
             }

@@ -12,7 +12,7 @@
 //! `settings_ai.rs`, Sistema in `settings_system.rs`.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::time::Instant;
@@ -25,11 +25,13 @@ use crate::audio_devices::AppSettings;
 use crate::capture::{CaptureMode, TrackKind};
 use crate::folder_picker::PickOutcome;
 use crate::model_catalog::{self, ModelFile, SpeedReport};
+use crate::models::catalog::ModelKind;
 use crate::notebook::llm::ConnectionCheck;
 use crate::notebook::model::ArtifactKind;
 use crate::notebook::prompts::{self, PromptStore, PromptText};
 use crate::settings_store::{self, TranscribeWhen, LANGUAGES};
 use crate::shortcuts::Shortcut;
+use crate::speech::{LoadState, SpeechRecognizer};
 use crate::transcription::TranscriptionLanguage;
 
 use super::components::{self, ActionButton, ButtonKind, IconTextStyle, NoticeKind};
@@ -56,7 +58,7 @@ struct AudioSnapshot {
 
 /// The shared draft of the settings screen.
 pub(super) struct Draft {
-    baseline: AppSettings,
+    pub(super) baseline: AppSettings,
     pub(super) settings: AppSettings,
     prompts_baseline: HashMap<ArtifactKind, PromptText>,
     pub(super) prompts: HashMap<ArtifactKind, PromptText>,
@@ -419,13 +421,10 @@ impl App {
         {
             self.ollama_selected_index = i;
         }
-        if let Some(i) = self
-            .available_models
-            .iter()
-            .position(|(_, p)| *p == self.settings.whisper_model)
-        {
-            self.selected_model_index = i;
-        }
+        self.speech.configure(
+            Path::new(&self.settings.whisper_model),
+            self.settings.whisper_use_gpu,
+        );
         if theme_changed && self.settings.theme_mode == ThemeMode::System {
             self.refresh_desktop_theme();
         }
@@ -877,161 +876,69 @@ impl App {
     }
 
     fn whisper_model_card(&mut self, ui: &mut egui::Ui, draft: &mut Draft) {
-        let models: Vec<ModelFile> = self
-            .available_models
-            .iter()
-            .map(|(name, path)| ModelFile::from_path(name, path))
-            .collect();
         let chosen_path = draft.settings.whisper_model.clone();
-        let chosen = models
-            .iter()
-            .find(|m| m.path == chosen_path)
-            .cloned()
-            .unwrap_or_else(|| {
-                let name = std::path::Path::new(&chosen_path)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| chosen_path.clone());
-                ModelFile::from_path(&name, &chosen_path)
-            });
-        let loaded = self.loaded_model.as_deref() == Some(chosen.path.as_str());
+        let chosen_exists = Path::new(&chosen_path).is_file();
+        let chosen_name = Path::new(&chosen_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|name| match crate::models::catalog::by_file(name) {
+                Some(model) => model.name.to_string(),
+                None => ModelFile::from_path(name, &chosen_path).display_name(),
+            })
+            .unwrap_or_default();
         let benchmarking = self.sx.bench.is_some();
         let recording = self.is_recording();
         let mut start_bench = false;
-        let mut open_folder = false;
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let p = palette(ui);
-            ui.horizontal(|ui| {
-                components::card_title_help(
-                    ui,
-                    icons::WAVEFORM,
-                    "Modelo de transcripción",
-                    "El archivo que convierte la voz en texto en tu equipo. Los más grandes \
-                     entienden mejor, pero tardan más. Un cambio de modelo se aplica al \
-                     reiniciar Scrivano.",
-                );
-                let (label, color) = match (chosen.exists(), loaded) {
-                    (false, _) => ("No se encuentra", p.destructive),
-                    (true, true) => ("En uso", p.action),
-                    (true, false) => ("Instalado", p.info),
-                };
-                components::status_badge(ui, label, color);
-            });
-            ui.add_space(SPACE_8);
-            ui.horizontal_wrapped(|ui| {
-                let width = components::field_width(ui);
-                let mut picked = None;
-                components::combo_box(
-                    ui,
-                    "whisper_model_settings",
-                    body(truncate_ui_text(&chosen.display_name(), 48)),
-                    width,
-                    |ui| {
-                        for model in &models {
-                            let label = match model.size {
-                                Some(size) => format!(
-                                    "{} · {}",
-                                    model.display_name(),
-                                    model_catalog::format_size(size)
-                                ),
-                                None => format!("{} · falta el archivo", model.display_name()),
-                            };
-                            if components::combo_option(ui, model.path == chosen.path, body(label))
-                                .on_hover_text(&model.path)
-                                .clicked()
-                            {
-                                picked = Some(model.path.clone());
-                            }
-                        }
-                    },
-                );
-                if let Some(path) = picked {
-                    draft.settings.whisper_model = path;
-                }
-                let tooltip = if recording {
-                    "No disponible mientras grabas"
-                } else if !chosen.exists() {
-                    "Falta el archivo del modelo"
-                } else if benchmarking {
-                    "Probando…"
-                } else {
-                    "Mide cuánto tarda en pasar a texto 30 segundos de tu última grabación"
-                };
-                if ui
-                    .add(
-                        ActionButton::new(ButtonKind::Secondary, "Probar modelo")
-                            .icon(icons::GAUGE)
-                            .enabled(!recording && chosen.exists() && !benchmarking)
-                            .tooltip(tooltip),
-                    )
-                    .clicked()
-                {
-                    start_bench = true;
-                }
-            });
-            ui.add_space(SPACE_4);
-            let size = chosen
-                .size
-                .map(model_catalog::format_size)
-                .unwrap_or_else(|| "no se encuentra".to_string());
-            ui.label(meta(ui, format!("{} · {}", chosen.file_name, size)));
-            if self.loaded_model.is_some() && !loaded {
-                ui.add_space(SPACE_8);
-                let style = IconTextStyle::body(ui.visuals().text_color()).icon_color(p.warning);
-                let text = "Este modelo se usará al guardar y reiniciar Scrivano.";
-                components::icon_text(ui, icons::WARNING, text, style);
-            }
-            self.bench_result_view(ui, &chosen.path);
-            ui.add_space(SPACE_12);
-            components::collapsible(
+            components::card_title_help(
                 ui,
-                "whisper_model_list",
-                body(format!("Modelos en la carpeta ({})", models.len())),
-                false,
-                |ui| {
-                    if models.is_empty() {
-                        ui.label(meta(
-                            ui,
-                            "No hay ninguno. Copia un archivo ggml-….bin en la carpeta de \
-                             modelos y reinicia Scrivano.",
-                        ));
-                    }
-                    for model in &models {
-                        let state = if !model.exists() {
-                            "falta el archivo"
-                        } else if self.loaded_model.as_deref() == Some(model.path.as_str()) {
-                            "en uso"
-                        } else {
-                            "instalado"
-                        };
-                        let size = model
-                            .size
-                            .map(model_catalog::format_size)
-                            .unwrap_or_default();
-                        let text = format!("{} · {size} · {state}", model.display_name());
-                        let style = IconTextStyle::meta(palette(ui).text_secondary);
-                        components::icon_text(ui, icons::FILE, &text, style)
-                            .on_hover_text(&model.path);
-                    }
-                    ui.add_space(SPACE_8);
-                    if components::secondary_button(
-                        ui,
-                        Some(icons::FOLDER_OPEN),
-                        "Abrir carpeta de modelos",
-                    )
-                    .clicked()
-                    {
-                        open_folder = true;
-                    }
-                },
+                icons::WAVEFORM,
+                "Modelo de transcripción",
+                "El modelo que convierte la voz en texto en tu equipo, sin internet. Se \
+                 descarga una sola vez. Los más grandes entienden mejor, pero ocupan más y \
+                 tardan algo más.",
             );
+            if chosen_exists {
+                ui.horizontal(|ui| {
+                    ui.label(body(format!("Modelo elegido: {chosen_name}")));
+                    let tooltip = if recording {
+                        "No disponible mientras grabas"
+                    } else if benchmarking {
+                        "Probando…"
+                    } else {
+                        "Mide cuánto tarda en pasar a texto 30 segundos de tu última grabación"
+                    };
+                    if ui
+                        .add(
+                            ActionButton::new(ButtonKind::Secondary, "Probar modelo")
+                                .icon(icons::GAUGE)
+                                .enabled(!recording && !benchmarking)
+                                .tooltip(tooltip),
+                        )
+                        .clicked()
+                    {
+                        start_bench = true;
+                    }
+                });
+                self.bench_result_view(ui, &chosen_path);
+            } else {
+                components::callout(
+                    ui,
+                    NoticeKind::Warning,
+                    "No hay ningún modelo instalado: Scrivano graba, pero no puede pasar la \
+                     voz a texto. Descarga el recomendado.",
+                );
+            }
+            ui.add_space(SPACE_16);
+            if let Some(path) =
+                self.model_catalog_list(ui, ModelKind::Speech, Some(chosen_path.as_str()))
+            {
+                draft.settings.whisper_model = path.to_string_lossy().into_owned();
+            }
         });
-        if open_folder {
-            self.apply_fix(crate::health::FixAction::OpenModelsFolder, ui.ctx());
-        }
         if start_bench {
-            self.start_benchmark(draft, &chosen.path);
+            self.start_benchmark(draft, &chosen_path);
         }
     }
 
@@ -1075,8 +982,8 @@ impl App {
 
     fn start_benchmark(&mut self, draft: &Draft, model_path: &str) {
         let (tx, rx) = mpsc::channel();
-        let loaded = if self.loaded_model.as_deref() == Some(model_path) {
-            self.whisper_ctx.clone()
+        let loaded = if self.speech.model_path() == Path::new(model_path) {
+            self.speech.loaded_context()
         } else {
             None
         };
@@ -1122,7 +1029,7 @@ impl App {
     }
 
     fn whisper_backend_card(&mut self, ui: &mut egui::Ui, draft: &mut Draft) {
-        use crate::transcription::{active_backend, COMPILED_GPU};
+        use crate::transcription::COMPILED_GPU;
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             components::card_title_help(
@@ -1132,10 +1039,12 @@ impl App {
                 "Dónde se hace la transcripción. La tarjeta gráfica (GPU) suele ser mucho más \
                  rápida. Si no hay una compatible, Scrivano usa el procesador (CPU).",
             );
-            let now = if self.whisper_ctx.is_some() {
-                format!("Ahora se usa: {}", active_backend().label())
-            } else {
-                "Ahora no hay ningún modelo cargado.".to_string()
+            let now = match self.speech.state() {
+                LoadState::Loaded(backend) => format!("Ahora se usa: {}", backend.label()),
+                LoadState::Failed(_) => "No se pudo cargar el modelo elegido.".to_string(),
+                LoadState::Unloaded => "El modelo se carga al transcribir y se libera de la \
+                                        memoria tras un minuto sin uso."
+                    .to_string(),
             };
             ui.label(body(now));
             ui.add_space(SPACE_8);
@@ -1146,7 +1055,11 @@ impl App {
                         gpu.label()
                     );
                     components::checkbox(ui, &mut draft.settings.whisper_use_gpu, body(text));
-                    ui.label(meta(ui, "El cambio se aplica al reiniciar Scrivano."));
+                    ui.label(meta(
+                        ui,
+                        "La primera vez, Scrivano comprueba si en tu equipo es más rápida la \
+                         tarjeta gráfica o el procesador, y usa la más rápida.",
+                    ));
                 }
                 None => {
                     ui.label(meta(

@@ -263,7 +263,7 @@ impl App {
         let ai = self.ai_model();
         WorkerConfig {
             db_path: super::capture::db_path(),
-            whisper: self.whisper_ctx.clone(),
+            speech: Some(self.speech.clone() as std::sync::Arc<dyn crate::speech::SpeechRecognizer>),
             language: self.settings.language_default.clone(),
             correction_model: self.correction_model(),
             ai_model: ai,

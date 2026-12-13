@@ -24,10 +24,9 @@ use std::{
 };
 
 use eframe::egui;
-use whisper_rs::WhisperContext;
 
 use crate::appearance::{detect_desktop_theme, ResolvedTheme};
-use crate::audio_devices::{get_devices, saved_device_index, scan_models, AppSettings};
+use crate::audio_devices::{get_devices, saved_device_index, AppSettings};
 use crate::coordinator::SessionId;
 use crate::database::{Database, RecordingEntry, Summary, TranscriptSegment};
 use crate::library_index::{DateGroup, LibraryRow, Selection};
@@ -50,6 +49,9 @@ mod detail;
 mod health;
 #[path = "ui/library.rs"]
 mod library;
+/// Downloadable models (catalog lists, assistant step).
+#[path = "ui/models_ui.rs"]
+mod models_ui;
 #[path = "ui/notebook.rs"]
 mod notebook;
 #[path = "ui/onboarding.rs"]
@@ -184,8 +186,17 @@ struct LibraryRowsCache {
 type AppliedTheme = (ResolvedTheme, Option<eframe::Theme>);
 
 pub struct App {
-    /// `None` when no model could be loaded: recording still works, transcription not.
-    whisper_ctx: Option<Arc<WhisperContext>>,
+    /// Speech to text: loads its model on demand and releases it when idle. Without a
+    /// model recording still works, transcription not.
+    speech: Arc<crate::speech::WhisperRecognizer>,
+    /// Model downloads and what is installed (see `models_ui.rs`).
+    models: crate::models::DownloadManager,
+    /// What this computer can run (detected in the background at start).
+    machine: Arc<std::sync::Mutex<Option<crate::models::MachineProfile>>>,
+    /// Models UI state (confirmations).
+    mx: models_ui::ModelsUi,
+    /// The assistant's model step found a usable model (or one downloading).
+    onboarding_model_ready: bool,
     // ── Navigation ────────────────────────────────────────────────────────────
     shell_view: ShellView,
     settings_section: SettingsSection,
@@ -240,8 +251,6 @@ pub struct App {
     /// Monitor source of every output (sink name → source the server reported).
     output_monitors: HashMap<String, String>,
     default_sink: Option<String>,
-    available_models: Vec<(String, String)>,
-    selected_model_index: usize,
     // ── Ollama ────────────────────────────────────────────────────────────────
     ollama_available: bool,
     ollama_models: Vec<String>,
@@ -334,8 +343,6 @@ pub struct App {
     prompts: Arc<crate::notebook::prompts::PromptStore>,
     /// Settings screen: draft, dialogs and background checks (see `settings.rs`).
     sx: settings::SettingsUi,
-    /// Path of the Whisper model loaded at start (`None` when none could be loaded).
-    loaded_model: Option<String>,
     /// In-app keyboard shortcuts (defaults plus the ones changed in Ajustes → Sistema).
     keymap: crate::shortcuts::Keymap,
     /// Our X11 window id, so native dialogs (folder chooser) open on top of it.
@@ -345,7 +352,6 @@ pub struct App {
 impl App {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
-        ctx: Option<WhisperContext>,
         settings: AppSettings,
         hub: Arc<ControlHub>,
     ) -> Self {
@@ -386,13 +392,6 @@ impl App {
                 .and_then(|app| capture::SOURCE_APPS.iter().position(|a| *a == app)),
             confirm_system: false,
         };
-
-        let available_models = scan_models();
-        let current_model = settings.whisper_model.clone();
-        let selected_model_index = available_models
-            .iter()
-            .position(|(_, path)| *path == current_model)
-            .unwrap_or(0);
 
         let ollama_available = ollama::is_available();
         let ollama_models = if ollama_available {
@@ -439,10 +438,26 @@ impl App {
         let ollama_port_text = settings.ollama_port.to_string();
         let prompts = settings::load_prompts(&settings);
 
-        let loaded_model = ctx.is_some().then(|| settings.whisper_model.clone());
+        let speech = Arc::new(crate::speech::WhisperRecognizer::new(
+            &settings.whisper_model,
+            settings.whisper_use_gpu,
+            Some(AppSettings::config_dir().join("speech-backend.toml")),
+        ));
+        let repaint = cc.egui_ctx.clone();
+        let models = crate::models::DownloadManager::new(
+            crate::models::ModelStore::from_env(),
+            Arc::new(crate::models::online::UreqFetch::new()),
+            Arc::new(crate::models::free_space_near),
+            Arc::new(move || repaint.request_repaint()),
+        );
+        let machine = models_ui::detect_machine_in_background(&cc.egui_ctx);
         let keymap = crate::shortcuts::Keymap::from_settings(&settings.shortcuts);
         let mut app = Self {
-            whisper_ctx: ctx.map(Arc::new),
+            speech,
+            models,
+            machine,
+            mx: models_ui::ModelsUi::default(),
+            onboarding_model_ready: false,
             shell_view: ShellView::Library,
             settings_section: SettingsSection::Audio,
             show_recorder,
@@ -479,8 +494,6 @@ impl App {
             settings,
             output_monitors,
             default_sink,
-            available_models,
-            selected_model_index,
             ollama_available,
             ollama_models,
             ollama_selected_index,
@@ -540,7 +553,6 @@ impl App {
             egui_ctx: Some(cc.egui_ctx.clone()),
             prompts: Arc::new(prompts),
             sx: settings::SettingsUi::default(),
-            loaded_model,
             keymap,
             x11_window: {
                 use raw_window_handle::HasWindowHandle;
