@@ -422,6 +422,7 @@ impl App {
     fn apply_saved_settings(&mut self, saved: AppSettings) {
         let theme_changed = saved.theme_mode != self.settings.theme_mode;
         self.settings = saved;
+        crate::capture::loudness::set_voice_clarity(self.settings.voice_clarity);
         crate::ollama::set_endpoint(&self.settings.ollama_host, self.settings.ollama_port);
         crate::ollama::set_remote_allowed(self.settings.ollama_remote_allowed);
         self.hub.set_tray_mode(self.settings.tray_icon_mode);
@@ -731,6 +732,29 @@ impl App {
         });
         ui.add_space(SPACE_16);
         self.audio_test_card(ui, recording);
+        ui.add_space(SPACE_16);
+        components::card_frame(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            components::card_title_help(
+                ui,
+                icons::WAVEFORM,
+                "Calidad de la voz",
+                "Solo cambia lo que escuchas en Scrivano. La pista original del micrófono se \
+                 guarda siempre sin tocar.",
+            );
+            let mut clarity = self.settings.voice_clarity;
+            if components::checkbox(ui, &mut clarity, body("Voz más clara"))
+                .on_hover_text(
+                    "Para micrófonos de auriculares que suenan apagados: baja el retumbe y \
+                     realza las consonantes. Se aplica a las grabaciones nuevas.",
+                )
+                .changed()
+            {
+                self.settings.voice_clarity = clarity;
+                crate::capture::loudness::set_voice_clarity(clarity);
+                self.persist_capture_choices();
+            }
+        });
         ui.add_space(SPACE_16);
         components::collapsible(
             ui,

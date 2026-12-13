@@ -447,6 +447,9 @@ pub struct AppSettings {
     pub live_view: crate::capture::analysis::LiveView,
     /// "Reducir movimiento" (Ajustes → Sistema): numbers instead of animated bars.
     pub reduce_motion: bool,
+    /// "Voz más clara" (Ajustes → Audio): equalizer on the microphone track of the
+    /// listening mix (raw tracks are never changed).
+    pub voice_clarity: bool,
     /// Interface scale (1.0 = 100 %), Ajustes → Sistema.
     pub ui_scale: f32,
     /// When a finished recording is converted to text.
@@ -525,6 +528,7 @@ impl Default for AppSettings {
             tray_icon_mode: crate::tray_model::TrayIconMode::default(),
             live_view: crate::capture::analysis::LiveView::default(),
             reduce_motion: false,
+            voice_clarity: false,
             ui_scale: 1.0,
             transcribe_when: crate::settings_store::TranscribeWhen::default(),
             glossary: String::new(),
@@ -958,6 +962,21 @@ mod tests {
         let back: AppSettings = toml::from_str(&text).expect("deserialize");
         assert_eq!(back.live_view, crate::capture::analysis::LiveView::Spectrum);
         assert!(back.reduce_motion);
+    }
+
+    #[test]
+    fn voice_clarity_defaults_off_and_round_trips() {
+        let old: AppSettings =
+            toml::from_str("recordings_folder = \"/tmp/rec\"\n").expect("old settings");
+        assert!(!old.voice_clarity);
+        let settings = AppSettings {
+            voice_clarity: true,
+            ..AppSettings::default()
+        };
+        let text = toml::to_string_pretty(&settings).expect("serialize");
+        assert!(text.contains("voice_clarity = true"), "{text}");
+        let back: AppSettings = toml::from_str(&text).expect("deserialize");
+        assert!(back.voice_clarity);
     }
 
     #[test]
