@@ -119,6 +119,7 @@ pub fn outcome_from_uris<'a>(uris: impl IntoIterator<Item = &'a str>) -> PickOut
         .map_or(PickOutcome::Unavailable, PickOutcome::Chosen)
 }
 
+#[cfg(target_os = "linux")]
 /// Maps a portal error: a closed dialog is [`PickOutcome::Cancelled`] (GNOME reports
 /// Escape as "other"), anything else means the portal is not usable.
 pub fn outcome_from_error(error: &ashpd::Error) -> PickOutcome {
@@ -131,6 +132,13 @@ pub fn outcome_from_error(error: &ashpd::Error) -> PickOutcome {
     }
 }
 
+/// Without the XDG portal (macOS) there is no chooser yet: the text field remains.
+#[cfg(not(target_os = "linux"))]
+fn pick_blocking(_request: &PickRequest) -> PickOutcome {
+    PickOutcome::Unavailable
+}
+
+#[cfg(target_os = "linux")]
 fn pick_blocking(request: &PickRequest) -> PickOutcome {
     use ashpd::desktop::file_chooser::SelectedFiles;
     use ashpd::WindowIdentifier;
@@ -209,6 +217,7 @@ mod tests {
         assert_eq!(outcome_from_uris(["sftp://x/y"]), PickOutcome::Unavailable);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn closing_the_dialog_is_not_an_error() {
         use ashpd::desktop::ResponseError;
@@ -230,6 +239,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn without_a_session_bus_the_picker_reports_unavailable() {
         // An unreachable bus: the request fails at once instead of hanging. The
