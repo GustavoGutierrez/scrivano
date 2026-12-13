@@ -128,10 +128,21 @@ pub fn fts_match_expression(query: &str) -> Option<String> {
     Some(
         terms
             .iter()
-            .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+            .map(|t| fts_term(t))
             .collect::<Vec<_>>()
             .join(" OR "),
     )
+}
+
+/// One quoted FTS5 term. Words of five letters or more match as a prefix, without a
+/// final "s", so "presupuestos" finds "presupuesto" and "reunion" finds "reuniones".
+fn fts_term(term: &str) -> String {
+    let quoted = |t: &str| format!("\"{}\"", t.replace('"', "\"\""));
+    if term.chars().count() < 5 {
+        return quoted(term);
+    }
+    let stem = term.strip_suffix('s').unwrap_or(term);
+    format!("{}*", quoted(stem))
 }
 
 /// Stable 64-bit FNV-1a hash in hex (input hashes of jobs; not cryptographic).
@@ -217,12 +228,12 @@ mod tests {
     fn fts_expressions_quote_terms_and_drop_noise() {
         assert_eq!(
             fts_match_expression("¿Qué dijo Laura sobre la versión 1.4?").as_deref(),
-            Some("\"laura\" OR \"version\"")
+            Some("\"laura\"* OR \"version\"*")
         );
         // FTS syntax typed by the user is never interpreted.
         assert_eq!(
             fts_match_expression("presupuesto\" OR NEAR(x").as_deref(),
-            Some("\"presupuesto\" OR \"or\" OR \"near\"")
+            Some("\"presupuesto\"* OR \"or\" OR \"near\"")
         );
         assert_eq!(fts_match_expression("¿y que?"), None);
     }

@@ -200,6 +200,27 @@ pub fn retrieve_context(
             }
         }
     }
+    // Questions that name nothing said word for word ("¿de qué se habló?") still need
+    // the meeting: fill the rest of the budget with whole stretches of transcript, the
+    // newest meetings first, in spoken order.
+    let mut order = recordings_in_scope(conn, scope)?;
+    order.reverse();
+    'fill: for recording_id in order {
+        for segment in segments_of(conn, recording_id)? {
+            if chosen.iter().any(|c| c.segment.id == segment.id) {
+                continue;
+            }
+            let len = segment.display_text().chars().count();
+            if used + len > max_chars {
+                break 'fill;
+            }
+            used += len;
+            chosen.push(ContextSegment {
+                segment,
+                matched: false,
+            });
+        }
+    }
     chosen.sort_by(|a, b| {
         a.segment
             .recording_id
@@ -210,15 +231,21 @@ pub fn retrieve_context(
     Ok(chosen)
 }
 
-/// The segment and the ones right before and after it in the same recording.
-fn neighbours_of(conn: &Connection, segment: &TranscriptSegment) -> Result<Vec<TranscriptSegment>> {
+/// Every segment of a recording, in spoken order.
+fn segments_of(conn: &Connection, recording_id: i64) -> Result<Vec<TranscriptSegment>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {SEGMENT_COLUMNS} FROM transcript_segments WHERE recording_id = ?1
          ORDER BY start_sec, id"
     ))?;
-    let all: Vec<TranscriptSegment> = stmt
-        .query_map([segment.recording_id], segment_from_row)?
+    let all = stmt
+        .query_map([recording_id], segment_from_row)?
         .collect::<Result<_>>()?;
+    Ok(all)
+}
+
+/// The segment and the ones right before and after it in the same recording.
+fn neighbours_of(conn: &Connection, segment: &TranscriptSegment) -> Result<Vec<TranscriptSegment>> {
+    let all = segments_of(conn, segment.recording_id)?;
     let Some(index) = all.iter().position(|s| s.id == segment.id) else {
         return Ok(vec![segment.clone()]);
     };
@@ -338,6 +365,75 @@ mod tests {
         )
         .expect("context");
         assert_eq!(small.len(), 3, "only the best match and its neighbours fit");
+    }
+
+    #[test]
+    fn a_general_question_about_one_meeting_gets_its_whole_transcript() {
+        let (_d, db, alpha, _b, _t) = library();
+        // Every word is a stopword: no keyword hit at all.
+        let context = retrieve_context(
+            db.conn(),
+            "¿De qué se habló en esta reunión?",
+            &Scope::Recording(alpha),
+            8,
+            10_000,
+        )
+        .expect("context");
+        let texts: Vec<&str> = context.iter().map(|c| c.segment.display_text()).collect();
+        assert_eq!(
+            texts,
+            vec![
+                "Buenos días a todos.",
+                "El presupuesto de Alfa es de diez mil.",
+                "Laura revisa la versión.",
+                "Cerramos."
+            ]
+        );
+        assert!(context.iter().all(|c| !c.matched));
+    }
+
+    #[test]
+    fn keyword_hits_come_first_and_the_rest_fills_the_budget_in_order() {
+        let (_d, db, alpha, _b, _t) = library();
+        // The "Laura" group (3 segments, 71 chars) leaves room for "Buenos días a todos.".
+        let context = retrieve_context(db.conn(), "laura", &Scope::Recording(alpha), 8, 100)
+            .expect("context");
+        let texts: Vec<&str> = context.iter().map(|c| c.segment.display_text()).collect();
+        assert_eq!(
+            texts,
+            vec![
+                "Buenos días a todos.",
+                "El presupuesto de Alfa es de diez mil.",
+                "Laura revisa la versión.",
+                "Cerramos."
+            ]
+        );
+        assert_eq!(context.iter().filter(|c| c.matched).count(), 1);
+        // Too little room for the rest: only the hit and its neighbours.
+        let tight =
+            retrieve_context(db.conn(), "laura", &Scope::Recording(alpha), 8, 80).expect("context");
+        assert_eq!(tight.len(), 3);
+    }
+
+    #[test]
+    fn without_hits_the_library_falls_back_to_the_newest_meetings() {
+        let (_d, db, _alpha, beta, _t) = library();
+        let context = retrieve_context(db.conn(), "¿Qué se decidió?", &Scope::Library, 8, 40)
+            .expect("context");
+        assert!(!context.is_empty());
+        assert!(context.iter().all(|c| c.segment.recording_id == beta));
+    }
+
+    #[test]
+    fn plural_and_longer_forms_of_a_word_match() {
+        let (_d, db, alpha, _b, _t) = library();
+        let hits = search_segments(db.conn(), "presupuestos", &Scope::Recording(alpha), 10)
+            .expect("search");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(
+            hits[0].segment.display_text(),
+            "El presupuesto de Alfa es de diez mil."
+        );
     }
 
     #[test]
