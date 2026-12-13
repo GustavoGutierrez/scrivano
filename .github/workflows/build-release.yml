@@ -22,7 +22,7 @@ jobs:
             rustflags: ""
           # macOS ARM64 (Apple Silicon)
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-15
             artifact: scrivano-aarch64-apple-darwin
             rustflags: ""
 
@@ -34,6 +34,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Install system dependencies (Linux)
         if: runner.os == 'Linux'
@@ -126,7 +128,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: artifacts/scrivano-linux-x86_64
-          tag_name: ${{ github.event_name == 'release' && github.event.release.tag_name || github.ref_name }}
+          tag_name: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag || github.ref_name }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -135,6 +137,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: artifacts/scrivano-macos-arm64
-          tag_name: ${{ github.event_name == 'release' && github.event.release.tag_name || github.ref_name }}
+          tag_name: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag || github.ref_name }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
