@@ -141,7 +141,7 @@ pub fn find_sidecar(explicit: Option<&Path>) -> Option<PathBuf> {
 /// `GGML_VK_VISIBLE_DEVICES` aborts the process; `LLAMA_CACHE` would point at
 /// `~/.cache/llama.cpp`).
 fn inherited(key: &str) -> bool {
-    const EXACT: [&str; 21] = [
+    const EXACT: [&str; 27] = [
         "PATH",
         "HOME",
         "USER",
@@ -159,6 +159,13 @@ fn inherited(key: &str) -> bool {
         // Which GPU on laptops with two (Mesa, NVIDIA PRIME).
         "DRI_PRIME",
         "MESA_VK_DEVICE_SELECT",
+        "__NV_PRIME_RENDER_OFFLOAD",
+        "__VK_LAYER_NV_OPTIMUS",
+        "__GLX_VENDOR_LIBRARY_NAME",
+        // The NVIDIA Vulkan driver lists no GPU without the display session.
+        "DISPLAY",
+        "XAUTHORITY",
+        "WAYLAND_DISPLAY",
         // Windows essentials.
         "SYSTEMROOT",
         "WINDIR",
@@ -918,6 +925,10 @@ mod tests {
             ("KMP_AFFINITY", "x"),
             ("OPENAI_API_KEY", "secret"),
             ("DISPLAY", ":0"),
+            ("XAUTHORITY", "/run/user/1000/gdm/Xauthority"),
+            ("WAYLAND_DISPLAY", "wayland-0"),
+            ("__NV_PRIME_RENDER_OFFLOAD", "1"),
+            ("__VK_LAYER_NV_optimus", "NVIDIA_only"),
         ]
         .map(|(k, v)| (k.to_string(), v.to_string()));
         let env = sidecar_env(vars, false, 120);
@@ -931,6 +942,11 @@ mod tests {
                 "LD_LIBRARY_PATH",
                 "SNAP_USER_COMMON",
                 "VK_ICD_FILENAMES",
+                "DISPLAY",
+                "XAUTHORITY",
+                "WAYLAND_DISPLAY",
+                "__NV_PRIME_RENDER_OFFLOAD",
+                "__VK_LAYER_NV_optimus",
                 ENV_IDLE_SECS
             ]
         );
