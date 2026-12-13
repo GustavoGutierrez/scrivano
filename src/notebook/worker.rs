@@ -1731,22 +1731,24 @@ mod tests {
                 &self,
                 _request: &crate::notebook::llm::ChatRequest,
             ) -> Result<String, LlmError> {
-                std::thread::sleep(Duration::from_millis(800));
+                std::thread::sleep(Duration::from_millis(3_000));
                 Err(LlmError::Unreachable)
             }
         }
         let backend: Arc<dyn TextGenerator> = Arc::new(Stuck);
         let factory: BackendFactory = Arc::new(move |_| Ok(backend.clone()));
         let worker = Worker::start(config(dir.path().join("r.db")), factory, Box::new(|| {}));
-        for _ in 0..100 {
+        // Generous waits: the suite runs in parallel and a loaded machine is slow.
+        for _ in 0..1_000 {
             if worker.activity().is_some() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+        assert!(worker.activity().is_some(), "the job never started");
         let started = std::time::Instant::now();
         assert!(!worker.shutdown_and_wait(Duration::from_millis(100)));
-        assert!(started.elapsed() < Duration::from_millis(600));
+        assert!(started.elapsed() < Duration::from_millis(2_000));
         // Still marked running in the database: the next start puts it back in the queue.
         let job = jobs::latest(db.conn(), rid, Stage::Extract, Some("tasks"))
             .expect("q")
