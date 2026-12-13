@@ -2,8 +2,8 @@
 
 Status: approved by the owner through the mockups and the spec.
 Supersedes: the "Nebula Dark" system from `PRPs/prp-ui-redesign.md`.
-Spec: `/home/meridian/Descargas/Scrivano/Scrivano.md` (sections 2 "Sistema visual" and 3),
-mockups in `/home/meridian/Descargas/Scrivano/vistas/`.
+Spec: the owner's design spec `Scrivano.md` (sections 2 "Sistema visual" and 3),
+and its mockups (kept outside the repository).
 
 ## 1. Project Overview
 
