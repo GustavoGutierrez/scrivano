@@ -76,13 +76,13 @@ pub fn describe_model_file(file_name: &str) -> (String, Option<String>) {
     (family, quant)
 }
 
-/// Decimal size in Spanish format: "539 MB", "1,6 GB".
+/// Decimal size in the interface language: "539 MB", "1,6 GB" (English "1.6 GB").
 pub fn format_size(bytes: u64) -> String {
     const MB: f64 = 1_000_000.0;
     const GB: f64 = 1_000_000_000.0;
     let b = bytes as f64;
     if b >= GB {
-        format!("{:.1} GB", b / GB).replace('.', ",")
+        format!("{} GB", local_decimal(b / GB, 1))
     } else if b >= MB {
         format!("{:.0} MB", b / MB)
     } else {
@@ -90,9 +90,9 @@ pub fn format_size(bytes: u64) -> String {
     }
 }
 
-/// One decimal with a Spanish comma.
-fn es_decimal(value: f64) -> String {
-    format!("{value:.1}").replace('.', ",")
+/// `value` with `decimals` decimals in the interface language (Spanish comma).
+fn local_decimal(value: f64, decimals: usize) -> String {
+    crate::i18n::format_decimal(crate::i18n::lang(), value, decimals)
 }
 
 /// Result of "Probar modelo".
@@ -117,20 +117,30 @@ impl SpeedReport {
     /// Main sentence: "Unas 4,2 veces más rápido que el tiempo real".
     pub fn plain_speed(&self) -> String {
         let Some(rtf) = self.rtf().filter(|r| *r > 0.0) else {
-            return "No se pudo medir la velocidad.".to_string();
+            return crate::tr!(
+                es: "No se pudo medir la velocidad.",
+                en: "The speed could not be measured."
+            )
+            .to_string();
         };
         let factor = 1.0 / rtf;
         if (0.9..=1.1).contains(&factor) {
-            "Más o menos al ritmo del tiempo real".to_string()
+            crate::tr!(
+                es: "Más o menos al ritmo del tiempo real",
+                en: "About as fast as real time"
+            )
+            .to_string()
         } else if factor > 1.0 {
-            format!(
-                "Unas {} veces más rápido que el tiempo real",
-                es_decimal(factor)
+            let times = local_decimal(factor, 1);
+            crate::trf!(
+                es: "Unas {times} veces más rápido que el tiempo real",
+                en: "About {times} times faster than real time"
             )
         } else {
-            format!(
-                "Unas {} veces más lento que el tiempo real",
-                es_decimal(rtf)
+            let times = local_decimal(rtf, 1);
+            crate::trf!(
+                es: "Unas {times} veces más lento que el tiempo real",
+                en: "About {times} times slower than real time"
             )
         }
     }
@@ -139,32 +149,53 @@ impl SpeedReport {
     pub fn hour_estimate(&self) -> Option<String> {
         let minutes = (self.rtf()? * 60.0).ceil().max(1.0) as u64;
         Some(if minutes >= 120 {
-            format!(
-                "Una reunión de 1 hora tardaría unas {} horas en pasarse a texto.",
-                minutes / 60
+            let hours = minutes / 60;
+            crate::trf!(
+                es: "Una reunión de 1 hora tardaría unas {hours} horas en pasarse a texto.",
+                en: "A 1-hour meeting would take about {hours} hours to transcribe."
             )
         } else {
-            format!("Una reunión de 1 hora tardaría unos {minutes} minutos en pasarse a texto.")
+            crate::trn!(
+                minutes,
+                es: [
+                    "Una reunión de 1 hora tardaría {minutes} minuto en pasarse a texto.",
+                    "Una reunión de 1 hora tardaría unos {minutes} minutos en pasarse a texto."
+                ],
+                en: [
+                    "A 1-hour meeting would take {minutes} minute to transcribe.",
+                    "A 1-hour meeting would take about {minutes} minutes to transcribe."
+                ]
+            )
         })
     }
 
     /// Secondary line with the numbers.
     pub fn details(&self) -> String {
-        let mut parts = vec![format!(
-            "Factor de tiempo real (RTF): {}",
-            format!("{:.2}", self.rtf().unwrap_or(0.0)).replace('.', ",")
+        let rtf = local_decimal(self.rtf().unwrap_or(0.0), 2);
+        let mut parts = vec![crate::trf!(
+            es: "Factor de tiempo real (RTF): {rtf}",
+            en: "Real-time factor (RTF): {rtf}"
         )];
         parts.push(match self.load_secs {
-            Some(load) => format!("carga {} s", es_decimal(load)),
-            None => "modelo ya cargado".to_string(),
+            Some(load) => {
+                let load = local_decimal(load, 1);
+                crate::trf!(es: "carga {load} s", en: "load {load} s")
+            }
+            None => crate::tr!(es: "modelo ya cargado", en: "model already loaded").to_string(),
         });
-        parts.push(format!(
-            "{} s de audio en {} {}",
-            self.audio_secs.round(),
-            self.tracks,
-            if self.tracks == 1 { "pista" } else { "pistas" }
+        let audio = self.audio_secs.round();
+        let tracks = self.tracks;
+        parts.push(crate::trn!(
+            tracks,
+            es: ["{audio} s de audio en {tracks} pista", "{audio} s de audio en {tracks} pistas"],
+            en: ["{audio} s of audio in {tracks} track", "{audio} s of audio in {tracks} tracks"]
         ));
-        parts.push(format!("{} hilos", self.threads));
+        let threads = self.threads;
+        parts.push(crate::trn!(
+            threads,
+            es: ["{threads} hilo", "{threads} hilos"],
+            en: ["{threads} thread", "{threads} threads"]
+        ));
         parts.push(self.backend.label().to_string());
         parts.join(" · ")
     }
@@ -183,7 +214,10 @@ pub fn first_seconds(samples: &[f32], secs: f64) -> &[f32] {
 /// No recording with readable audio.
 pub fn bench_samples(db: &Database) -> anyhow::Result<Vec<Vec<f32>>> {
     let cancel = AtomicBool::new(false);
-    for entry in db.list_recordings().context("biblioteca")? {
+    for entry in db
+        .list_recordings()
+        .context(crate::tr!(es: "biblioteca", en: "library"))?
+    {
         let tracks = crate::processing::tracks_of_recording(db, entry.id).unwrap_or_default();
         let mut found = Vec::new();
         if tracks.is_empty() {
@@ -209,7 +243,10 @@ pub fn bench_samples(db: &Database) -> anyhow::Result<Vec<Vec<f32>>> {
             return Ok(found);
         }
     }
-    anyhow::bail!("no hay grabaciones con audio")
+    anyhow::bail!(crate::tr!(
+        es: "no hay grabaciones con audio",
+        en: "there are no recordings with audio"
+    ))
 }
 
 /// Loads `model_path` (unless `loaded` is that model already) and transcribes every
@@ -293,6 +330,22 @@ mod tests {
         assert_eq!(format_size(539_212_467), "539 MB");
         assert_eq!(format_size(1_620_000_000), "1,6 GB");
         assert_eq!(format_size(12), "1 kB");
+    }
+
+    #[test]
+    fn english_uses_points_and_english_words() {
+        use crate::i18n::{with_lang, Lang};
+        with_lang(Lang::En, || {
+            assert_eq!(format_size(1_620_000_000), "1.6 GB");
+            let fast = report(60.0, 14.3);
+            assert_eq!(fast.plain_speed(), "About 4.2 times faster than real time");
+            assert!(fast.details().contains("60 s of audio in 2 tracks"));
+            assert!(fast.details().ends_with("8 threads · CPU"));
+            assert_eq!(
+                fast.hour_estimate().as_deref(),
+                Some("A 1-hour meeting would take about 15 minutes to transcribe.")
+            );
+        });
     }
 
     #[test]

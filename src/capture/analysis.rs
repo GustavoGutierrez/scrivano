@@ -53,8 +53,8 @@ impl LiveView {
 
     pub fn label(self) -> &'static str {
         match self {
-            LiveView::Waveform => "Onda",
-            LiveView::Spectrum => "Espectro",
+            LiveView::Waveform => crate::tr!(es: "Onda", en: "Waveform"),
+            LiveView::Spectrum => crate::tr!(es: "Espectro", en: "Spectrum"),
         }
     }
 

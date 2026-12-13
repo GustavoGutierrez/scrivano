@@ -53,7 +53,7 @@ pub fn export_segments(segments: &[TranscriptSegment], names: &VoiceNames) -> Ve
             id: s.id,
             start_sec: s.start_sec,
             end_sec: s.end_sec,
-            speaker: names.of_segment(s).map(str::to_string),
+            speaker: names.label_of_segment(s).map(str::to_string),
             text: s.display_text().trim().to_string(),
         })
         .collect()
@@ -117,38 +117,49 @@ pub fn to_txt(doc: &ExportDoc) -> String {
 /// Markdown with metadata, AI results (when valid) and the transcript.
 pub fn to_markdown(doc: &ExportDoc) -> String {
     let mut out = format!("# {}\n\n", doc.title);
-    out.push_str(&format!(
-        "- **Fecha:** {}\n- **Duración:** {}\n",
-        doc.created_at, doc.duration
+    let (created_at, duration) = (&doc.created_at, &doc.duration);
+    out.push_str(&trf!(
+        es: "- **Fecha:** {created_at}\n- **Duración:** {duration}\n",
+        en: "- **Date:** {created_at}\n- **Duration:** {duration}\n",
     ));
     if let Some(app) = doc.source_app.as_deref().filter(|a| !a.trim().is_empty()) {
-        out.push_str(&format!("- **Origen:** {app}\n"));
+        out.push_str(&trf!(es: "- **Origen:** {app}\n", en: "- **Source:** {app}\n"));
     }
     if let Some(tags) = doc.tags.as_deref().filter(|t| !t.trim().is_empty()) {
-        out.push_str(&format!("- **Etiquetas:** {tags}\n"));
+        out.push_str(&trf!(es: "- **Etiquetas:** {tags}\n", en: "- **Tags:** {tags}\n"));
     }
     if let Some(exec) = &doc.executive {
-        out.push_str("\n## Resumen ejecutivo\n\n");
+        out.push_str(tr!(
+            es: "\n## Resumen ejecutivo\n\n",
+            en: "\n## Executive summary\n\n",
+        ));
         if let Some(objective) = &exec.objective {
-            out.push_str(&format!("**Objetivo:** {objective}\n\n"));
+            out.push_str(&trf!(
+                es: "**Objetivo:** {objective}\n\n",
+                en: "**Objective:** {objective}\n\n",
+            ));
         }
         for p in &exec.points {
             out.push_str(&format!("- {}\n", p.text));
         }
         if !exec.agreements.is_empty() {
-            out.push_str("\n**Acuerdos**\n\n");
+            out.push_str(tr!(es: "\n**Acuerdos**\n\n", en: "\n**Agreements**\n\n"));
             for p in &exec.agreements {
                 out.push_str(&format!("- {}\n", p.text));
             }
         }
         if !exec.risks.is_empty() {
-            out.push_str("\n**Riesgos**\n\n");
+            out.push_str(tr!(es: "\n**Riesgos**\n\n", en: "\n**Risks**\n\n"));
             for p in &exec.risks {
                 out.push_str(&format!("- {}\n", p.text));
             }
         }
         if let Some(next) = &exec.next_step {
-            out.push_str(&format!("\n**Próximo paso:** {}\n", next.text));
+            let next = &next.text;
+            out.push_str(&trf!(
+                es: "\n**Próximo paso:** {next}\n",
+                en: "\n**Next step:** {next}\n",
+            ));
         }
     }
     let visible: Vec<&ActionRow> = doc
@@ -157,7 +168,7 @@ pub fn to_markdown(doc: &ExportDoc) -> String {
         .filter(|t| t.status != crate::notebook::model::TaskStatus::Descartada)
         .collect();
     if !visible.is_empty() {
-        out.push_str("\n## Próximos pasos\n\n");
+        out.push_str(tr!(es: "\n## Próximos pasos\n\n", en: "\n## Next steps\n\n"));
         for t in visible {
             let done = if t.status == crate::notebook::model::TaskStatus::Hecha {
                 "x"
@@ -175,7 +186,7 @@ pub fn to_markdown(doc: &ExportDoc) -> String {
         }
     }
     if let Some(decisions) = doc.decisions.as_ref().filter(|d| !d.decisions.is_empty()) {
-        out.push_str("\n## Decisiones\n");
+        out.push_str(tr!(es: "\n## Decisiones\n", en: "\n## Decisions\n"));
         for state in DecisionState::ALL {
             let items: Vec<_> = decisions
                 .decisions
@@ -189,14 +200,15 @@ pub fn to_markdown(doc: &ExportDoc) -> String {
             for d in items {
                 out.push_str(&format!("- {}", d.text));
                 if !d.reasons.is_empty() {
-                    out.push_str(&format!(" (motivo: {})", d.reasons.join("; ")));
+                    let reasons = d.reasons.join("; ");
+                    out.push_str(&trf!(es: " (motivo: {reasons})", en: " (reason: {reasons})"));
                 }
                 out.push('\n');
             }
         }
     }
     if !doc.highlights.is_empty() {
-        out.push_str("\n## Marcas\n\n");
+        out.push_str(tr!(es: "\n## Marcas\n\n", en: "\n## Markers\n\n"));
         for (secs, label) in &doc.highlights {
             out.push_str(&format!("- **{}**", format_offset(*secs)));
             if let Some(label) = label {
@@ -205,7 +217,7 @@ pub fn to_markdown(doc: &ExportDoc) -> String {
             out.push('\n');
         }
     }
-    out.push_str("\n## Transcripción\n\n");
+    out.push_str(tr!(es: "\n## Transcripción\n\n", en: "\n## Transcript\n\n"));
     if doc.segments.is_empty() {
         out.push_str(&doc.fallback_text);
         out.push('\n');
@@ -332,14 +344,14 @@ pub fn tasks_csv(tasks: &[ActionRow], meeting: &str, times: &dyn Fn(i64) -> Opti
     let mut out = String::from("\u{feff}");
     out.push_str(&csv_row(
         &[
-            "Tarea",
-            "Responsable",
-            "Fecha",
-            "Fecha dicha",
-            "Estado",
-            "Cita",
-            "Reunión",
-            "Minuto",
+            tr!(es: "Tarea", en: "Task"),
+            tr!(es: "Responsable", en: "Owner"),
+            tr!(es: "Fecha", en: "Due date"),
+            tr!(es: "Fecha dicha", en: "Date as said"),
+            tr!(es: "Estado", en: "Status"),
+            tr!(es: "Cita", en: "Quote"),
+            tr!(es: "Reunión", en: "Meeting"),
+            tr!(es: "Minuto", en: "Minute"),
         ]
         .map(String::from),
     ));
@@ -440,13 +452,24 @@ impl JiraColumns {
 fn jira_description(draft: &JiraDraft, source: &str) -> String {
     let mut text = draft.description.trim().to_string();
     if !draft.acceptance_criteria.is_empty() {
-        text.push_str("\n\nCriterios de aceptación:");
+        text.push_str(tr!(
+            es: "\n\nCriterios de aceptación:",
+            en: "\n\nAcceptance criteria:",
+        ));
         for c in &draft.acceptance_criteria {
-            let mark = if c.suggested { " (sugerido)" } else { "" };
+            let mark = if c.suggested {
+                tr!(es: " (sugerido)", en: " (suggested)")
+            } else {
+                ""
+            };
             text.push_str(&format!("\n- {}{mark}", c.text));
         }
     }
-    text.push_str(&format!("\n\nFuente: {source} — «{}»", draft.quote));
+    let quote = &draft.quote;
+    text.push_str(&trf!(
+        es: "\n\nFuente: {source} — «{quote}»",
+        en: "\n\nSource: {source} - \"{quote}\"",
+    ));
     text
 }
 
@@ -620,6 +643,21 @@ mod tests {
         ));
         assert!(md.contains("- **08:24** — etiqueta"));
         assert!(md.contains("**[08:24]** Laura: Preparo la etiqueta."));
+    }
+
+    #[test]
+    fn markdown_and_csv_headings_follow_english() {
+        crate::i18n::with_lang(crate::i18n::Lang::En, || {
+            let md = to_markdown(&doc());
+            assert!(md.contains("- **Date:** 2026-10-20 10:00:00\n- **Duration:** 42:15\n"));
+            assert!(md.contains("**Objective:** Cerrar la versión 1.4"));
+            assert!(md.contains("(reason: el cliente lo pidió)"));
+            assert!(md.contains("\n## Transcript\n\n"));
+            let csv = tasks_csv(&doc().tasks, "x", &|_| None);
+            assert!(csv
+                .trim_start_matches('\u{feff}')
+                .starts_with("Task,Owner,Due date,Date as said,Status,Quote,Meeting,Minute\r\n"));
+        });
     }
 
     #[test]

@@ -90,14 +90,21 @@ impl MachineProfile {
     pub fn summary(&self) -> String {
         let mut parts = Vec::new();
         if self.ram_bytes > 0 {
-            parts.push(format!("{} de memoria", memory_label(self.ram_bytes)));
+            let memory = memory_label(self.ram_bytes);
+            parts.push(crate::trf!(es: "{memory} de memoria", en: "{memory} of memory"));
         }
         match &self.gpu {
             Some(gpu) => parts.push(match gpu.vram_bytes {
                 Some(vram) => format!("{} ({})", gpu.name, memory_label(vram)),
                 None => gpu.name.clone(),
             }),
-            None => parts.push("sin tarjeta gráfica dedicada".to_string()),
+            None => parts.push(
+                crate::tr!(
+                    es: "sin tarjeta gráfica dedicada",
+                    en: "no dedicated graphics card"
+                )
+                .to_string(),
+            ),
         }
         parts.join(" · ")
     }
@@ -136,6 +143,7 @@ pub fn from_files(root: &Path, threads: usize) -> MachineProfile {
             let file = |name: &str| fs::read_to_string(device.join(name)).unwrap_or_default();
             let vram = file("mem_info_vram_total").trim().parse::<u64>().ok();
             match file("vendor").trim() {
+                // PCI vendor id (data). i18n-ignore
                 "0x10de" => Some(GpuInfo {
                     vendor: GpuVendor::Nvidia,
                     name: nvidia_name(root).unwrap_or_else(|| "NVIDIA".to_string()),

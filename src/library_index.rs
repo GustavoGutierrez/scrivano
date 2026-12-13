@@ -88,13 +88,13 @@ impl DateGroup {
         DateGroup::Earlier,
     ];
 
-    /// User-facing Spanish label.
+    /// User-facing label in the interface language.
     pub fn label(self) -> &'static str {
         match self {
-            DateGroup::Today => "Hoy",
-            DateGroup::Yesterday => "Ayer",
-            DateGroup::ThisWeek => "Esta semana",
-            DateGroup::Earlier => "Anteriores",
+            DateGroup::Today => tr!(es: "Hoy", en: "Today"),
+            DateGroup::Yesterday => tr!(es: "Ayer", en: "Yesterday"),
+            DateGroup::ThisWeek => tr!(es: "Esta semana", en: "This week"),
+            DateGroup::Earlier => tr!(es: "Anteriores", en: "Earlier"),
         }
     }
 }
@@ -281,29 +281,30 @@ pub fn visible_rows(offsets: &[f32], top: f32, bottom: f32) -> Range<usize> {
     first..end
 }
 
-const WEEKDAYS_ES: [&str; 7] = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"];
-
-/// Short time label for a library row: `15:30`, `Ayer, 15:30`, `mié 15:30` or `03/10/2026`.
+/// Short time label for a library row, in the interface language: `15:30`,
+/// `Ayer, 15:30` / `Yesterday, 15:30`, `mié 15:30` / `Wed 15:30`, or the date
+/// (`03/10/2026` / `Oct 3, 2026`).
 pub fn row_time_label(created_at: &str, today: NaiveDate) -> String {
     let Some(dt) = parse_created_at(created_at) else {
         return created_at.to_string();
     };
     let time = dt.format("%H:%M");
+    let lang = crate::i18n::lang();
     match date_group(dt.date(), today) {
         DateGroup::Today => time.to_string(),
-        DateGroup::Yesterday => format!("Ayer, {}", time),
+        DateGroup::Yesterday => format!("{}, {}", DateGroup::Yesterday.label(), time),
         DateGroup::ThisWeek => {
-            let day = WEEKDAYS_ES[dt.weekday().num_days_from_monday() as usize];
-            format!("{} {}", day, time)
+            format!("{} {}", crate::i18n::weekday_short(lang, dt.date()), time)
         }
-        DateGroup::Earlier => dt.format("%d/%m/%Y").to_string(),
+        DateGroup::Earlier => crate::i18n::format_date(lang, dt.date()),
     }
 }
 
-/// Long date label for the detail header, e.g. `12/12/2026 · 15:30`.
+/// Long date label for the detail header, e.g. `12/12/2026 · 15:30` or
+/// `Dec 12, 2026 · 15:30`.
 pub fn long_date_label(created_at: &str) -> String {
     match parse_created_at(created_at) {
-        Some(dt) => dt.format("%d/%m/%Y · %H:%M").to_string(),
+        Some(dt) => crate::i18n::format_date_time(crate::i18n::lang(), dt),
         None => created_at.to_string(),
     }
 }
@@ -458,6 +459,32 @@ mod tests {
         assert_eq!(row_time_label("2026-12-08 09:05:00", today), "mar 09:05");
         assert_eq!(row_time_label("2026-10-03 09:05:00", today), "03/10/2026");
         assert_eq!(row_time_label("???", today), "???");
+    }
+
+    #[test]
+    fn date_labels_follow_the_interface_language() {
+        use crate::i18n::{with_lang, Lang};
+        let today = date(2026, 12, 10);
+        with_lang(Lang::En, || {
+            assert_eq!(DateGroup::Today.label(), "Today");
+            assert_eq!(DateGroup::Yesterday.label(), "Yesterday");
+            assert_eq!(DateGroup::ThisWeek.label(), "This week");
+            assert_eq!(DateGroup::Earlier.label(), "Earlier");
+            assert_eq!(
+                row_time_label("2026-12-09 16:20:00", today),
+                "Yesterday, 16:20"
+            );
+            assert_eq!(row_time_label("2026-12-08 09:05:00", today), "Tue 09:05");
+            assert_eq!(row_time_label("2026-10-03 09:05:00", today), "Oct 3, 2026");
+            assert_eq!(
+                long_date_label("2026-12-13 15:30:00"),
+                "Dec 13, 2026 · 15:30"
+            );
+        });
+        with_lang(Lang::Es, || {
+            assert_eq!(DateGroup::Today.label(), "Hoy");
+            assert_eq!(long_date_label("2026-12-13 15:30:00"), "13/12/2026 · 15:30");
+        });
     }
 
     fn ids(values: &[i64]) -> BTreeSet<i64> {

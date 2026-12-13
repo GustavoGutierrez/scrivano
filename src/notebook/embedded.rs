@@ -336,15 +336,25 @@ impl Spawner for ProcessSpawner {
     fn spawn(&self, force_cpu: bool) -> Result<Box<dyn Transport>, LlmError> {
         let program = find_sidecar(self.explicit.as_deref()).ok_or_else(|| {
             LlmError::Embedded(
-                "No se encontró el motor de la IA integrada (scrivano-llm). Reinstala \
-                 Scrivano o elige otro proveedor en Ajustes → IA."
-                    .to_string(),
+                tr!(
+                    es: "No se encontró el motor de la IA integrada (scrivano-llm). Reinstala \
+                 Scrivano o elige otro proveedor en Ajustes → IA.",
+                    en: "The integrated AI engine (scrivano-llm) was not found. Reinstall \
+                     Scrivano or choose another provider in Settings > AI."
+                )
+                .to_string(),
             )
         })?;
         let transport =
             ProcessTransport::start(&program, force_cpu, self.idle_secs).map_err(|e| {
                 eprintln!("[llm] no se pudo iniciar scrivano-llm: {e}");
-                LlmError::Embedded("No se pudo iniciar la IA integrada.".to_string())
+                LlmError::Embedded(
+                    tr!(
+                        es: "No se pudo iniciar la IA integrada.",
+                        en: "Could not start the integrated AI."
+                    )
+                    .to_string(),
+                )
             })?;
         Ok(Box::new(transport))
     }
@@ -405,9 +415,12 @@ impl LoadReport {
     pub fn device_label(&self) -> String {
         let gpu = self.gpu_name.as_deref().unwrap_or("Vulkan");
         match self.device {
-            DeviceKind::Gpu => format!("Tarjeta gráfica ({gpu})"),
-            DeviceKind::Mixed => format!("Tarjeta gráfica ({gpu}) y procesador"),
-            DeviceKind::Cpu => "Procesador (CPU)".to_string(),
+            DeviceKind::Gpu => trf!(es: "Tarjeta gráfica ({gpu})", en: "Graphics card ({gpu})"),
+            DeviceKind::Mixed => trf!(
+                es: "Tarjeta gráfica ({gpu}) y procesador",
+                en: "Graphics card ({gpu}) and processor"
+            ),
+            DeviceKind::Cpu => tr!(es: "Procesador (CPU)", en: "Processor (CPU)").to_string(),
         }
     }
 }
@@ -526,10 +539,15 @@ impl EmbeddedLlama {
         max_tokens: u32,
     ) -> Result<(String, RunReport), LlmError> {
         let _lease = self.gpu.map(|gpu| gpu.acquire(GpuUser::TextModel));
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| LlmError::Embedded("La IA integrada no responde.".to_string()))?;
+        let mut inner = self.inner.lock().map_err(|_| {
+            LlmError::Embedded(
+                tr!(
+                    es: "La IA integrada no responde.",
+                    en: "The integrated AI is not responding."
+                )
+                .to_string(),
+            )
+        })?;
         let mut attempts = 0;
         loop {
             attempts += 1;
@@ -551,9 +569,13 @@ impl EmbeddedLlama {
                         continue;
                     }
                     return Err(LlmError::Embedded(
-                        "La IA integrada se cerró inesperadamente. Inténtalo de nuevo; si \
-                         vuelve a pasar, elige un modelo más ligero en Ajustes → IA."
-                            .to_string(),
+                        tr!(
+                            es: "La IA integrada se cerró inesperadamente. Inténtalo de nuevo; si \
+                         vuelve a pasar, elige un modelo más ligero en Ajustes → IA.",
+                            en: "The integrated AI closed unexpectedly. Try again; if it \
+                             happens again, choose a lighter model in Settings > AI."
+                        )
+                        .to_string(),
                     ));
                 }
             }
@@ -593,9 +615,13 @@ impl EmbeddedLlama {
                 running.transport.kill();
                 inner.running = None;
                 return Err(Failure::Error(LlmError::Embedded(
-                    "La IA integrada tardó demasiado. Puedes reintentarlo o subir el tiempo \
-                     máximo en Ajustes → IA."
-                        .to_string(),
+                    tr!(
+                        es: "La IA integrada tardó demasiado. Puedes reintentarlo o subir el tiempo \
+                     máximo en Ajustes → IA.",
+                        en: "The integrated AI took too long. You can retry or raise the time \
+                         limit in Settings > AI."
+                    )
+                    .to_string(),
                 )));
             }
             match running.transport.recv(left.min(self.config.stall_timeout)) {
@@ -665,16 +691,24 @@ impl EmbeddedLlama {
                 Received::Message(Response::Ready { .. }) => {
                     transport.kill();
                     return Err(Failure::Error(LlmError::Embedded(
-                        "El motor de la IA integrada no corresponde a esta versión de \
-                         Scrivano. Reinstala Scrivano."
-                            .to_string(),
+                        tr!(
+                            es: "El motor de la IA integrada no corresponde a esta versión de \
+                         Scrivano. Reinstala Scrivano.",
+                            en: "The integrated AI engine does not match this version of \
+                             Scrivano. Reinstall Scrivano."
+                        )
+                        .to_string(),
                     )));
                 }
                 _ => {
                     transport.kill();
                     return Err(if cpu {
                         Failure::Error(LlmError::Embedded(
-                            "La IA integrada no pudo arrancar en este equipo.".to_string(),
+                            tr!(
+                                es: "La IA integrada no pudo arrancar en este equipo.",
+                                en: "The integrated AI could not start on this computer."
+                            )
+                            .to_string(),
                         ))
                     } else {
                         Failure::Crashed
@@ -729,9 +763,13 @@ impl EmbeddedLlama {
                         return Err(Failure::Crashed);
                     }
                     return Err(Failure::Error(LlmError::Embedded(
-                        "No se pudo cargar el modelo de la IA integrada. Comprueba que está \
-                         descargado en Ajustes → IA."
-                            .to_string(),
+                        tr!(
+                            es: "No se pudo cargar el modelo de la IA integrada. Comprueba que está \
+                         descargado en Ajustes → IA.",
+                            en: "Could not load the integrated AI model. Check that it is \
+                             downloaded in Settings > AI."
+                        )
+                        .to_string(),
                     )));
                 }
                 Received::Message(_) => {}
@@ -749,8 +787,10 @@ impl EmbeddedLlama {
         // which would make a first-time measurement look several times slower.
         self.generate(vec![Message::user("Hola")], None, 4)?;
         let messages = vec![
-            Message::system("Responde en español, en una sola frase."),
+            // AI prompt (owned by the prompt texts, not the interface). i18n-ignore
+            Message::system("Responde en español, en una sola frase."), // i18n-ignore
             Message::user(
+                // i18n-ignore
                 "Resume esta reunión: «Ana revisará el presupuesto el jueves y Luis \
                  publicará la versión el viernes».",
             ),
@@ -798,13 +838,24 @@ impl Drop for EmbeddedLlama {
 fn generation_error(code: ErrorCode) -> LlmError {
     LlmError::Embedded(
         match code {
-            ErrorCode::ContextOverflow => {
-                "La reunión no cabe en la memoria de la IA integrada. Sube el tamaño del \
-                 contexto en Ajustes → IA."
-            }
-            ErrorCode::Schema => "La IA integrada no pudo preparar el formato de la respuesta.",
-            ErrorCode::NotLoaded => "La IA integrada no tenía el modelo cargado.",
-            _ => "La IA integrada falló al escribir la respuesta.",
+            ErrorCode::ContextOverflow => tr!(
+                es: "La reunión no cabe en la memoria de la IA integrada. Sube el tamaño del \
+                 contexto en Ajustes → IA.",
+                en: "The meeting does not fit in the integrated AI's memory. Raise the context \
+                 size in Settings > AI."
+            ),
+            ErrorCode::Schema => tr!(
+                es: "La IA integrada no pudo preparar el formato de la respuesta.",
+                en: "The integrated AI could not prepare the answer format."
+            ),
+            ErrorCode::NotLoaded => tr!(
+                es: "La IA integrada no tenía el modelo cargado.",
+                en: "The integrated AI did not have the model loaded."
+            ),
+            _ => tr!(
+                es: "La IA integrada falló al escribir la respuesta.",
+                en: "The integrated AI failed while writing the answer."
+            ),
         }
         .to_string(),
     )
@@ -829,13 +880,25 @@ impl SpeedTest {
 /// Plain-language speed for a generation rate (tokens per second).
 pub fn speed_verdict(tokens_per_second: f64) -> &'static str {
     if tokens_per_second >= 25.0 {
-        "Muy rápida: un resumen tarda unos segundos."
+        tr!(
+            es: "Muy rápida: un resumen tarda unos segundos.",
+            en: "Very fast: a summary takes a few seconds."
+        )
     } else if tokens_per_second >= 10.0 {
-        "Rápida: un resumen tarda menos de un minuto."
+        tr!(
+            es: "Rápida: un resumen tarda menos de un minuto.",
+            en: "Fast: a summary takes less than a minute."
+        )
     } else if tokens_per_second >= 4.0 {
-        "Aceptable: un resumen puede tardar uno o dos minutos."
+        tr!(
+            es: "Aceptable: un resumen puede tardar uno o dos minutos.",
+            en: "Acceptable: a summary may take one or two minutes."
+        )
     } else {
-        "Lenta en este equipo: prueba un modelo más ligero."
+        tr!(
+            es: "Lenta en este equipo: prueba un modelo más ligero.",
+            en: "Slow on this computer: try a lighter model."
+        )
     }
 }
 

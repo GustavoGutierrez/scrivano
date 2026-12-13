@@ -281,7 +281,11 @@ impl WhisperRecognizer {
     /// this model and driver were never measured).
     fn create(&self, model: &Path, use_gpu: bool) -> Result<(WhisperContext, WhisperBackend)> {
         if !model.is_file() {
-            anyhow::bail!("no existe el modelo {}", model.display());
+            let model = model.display();
+            anyhow::bail!(crate::trf!(
+                es: "no existe el modelo {model}",
+                en: "the model {model} does not exist"
+            ));
         }
         let model_str = model.to_string_lossy();
         let gpu_possible = use_gpu && COMPILED_GPU.is_some() && gpu_device_present();
@@ -353,7 +357,10 @@ fn measure(model: &str) -> Result<(WhisperContext, WhisperBackend, Measurement)>
         .and_then(|(ctx, _)| time_probe(ctx, &audio).and_then(|_| time_probe(ctx, &audio)));
     let cpu = if cpu_needs_measuring(gpu_ms) {
         let (ctx, _) = crate::transcription::init_whisper(model, false)?;
-        let ms = time_probe(&ctx, &audio).context("el modelo no transcribe en la CPU")?;
+        let ms = time_probe(&ctx, &audio).context(crate::tr!(
+            es: "el modelo no transcribe en la CPU",
+            en: "the model does not transcribe on the CPU"
+        ))?;
         Some((ctx, ms))
     } else {
         None

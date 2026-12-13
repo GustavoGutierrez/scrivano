@@ -20,8 +20,14 @@ pub const QUIET_LIVE_SECS: f64 = 10.0;
 /// Below this (dBFS RMS) a 20 ms frame is a pause, not speech, for the live check.
 pub const LIVE_SPEECH_GATE_DBFS: f32 = -50.0;
 
-/// Where the volume is changed by hand (no arrows: the font may lack them).
-pub const SYSTEM_SETTINGS_PATH: &str = "Configuración > Sonido > Entrada";
+/// Where the volume is changed by hand (no arrows: the font may lack them). Spanish
+/// reference: show [`system_settings_path`], which follows the interface language.
+pub const SYSTEM_SETTINGS_PATH: &str = "Configuración > Sonido > Entrada"; // i18n-ignore
+
+/// [`SYSTEM_SETTINGS_PATH`] in the interface language.
+pub fn system_settings_path() -> &'static str {
+    tr!(es: "Configuración > Sonido > Entrada", en: "Settings > Sound > Input")
+}
 
 /// Volume of an input as the audio server reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,14 +100,30 @@ impl TestVoice {
 /// Warning shown above the controls, if any.
 pub fn warning_text(volume: Option<&SourceVolume>, test: Option<&TestVoice>) -> Option<String> {
     match volume {
-        Some(v) if v.muted => Some("Tu micrófono está silenciado: no se grabará tu voz.".into()),
-        Some(v) if v.is_low() => Some(format!(
-            "Tu micrófono está muy bajo ({}). Tu voz se grabará suave y poco nítida.",
-            percent_label(v.percent)
-        )),
+        Some(v) if v.muted => Some(
+            tr!(
+                es: "Tu micrófono está silenciado: no se grabará tu voz.",
+                en: "Your microphone is muted: your voice won't be recorded.",
+            )
+            .into(),
+        ),
+        Some(v) if v.is_low() => {
+            let percent = percent_label(v.percent);
+            Some(trf!(
+                es: "Tu micrófono está muy bajo ({percent}). Tu voz se grabará suave y \
+                 poco nítida.",
+                en: "Your microphone is very low ({percent}). Your voice will be recorded faint \
+                 and unclear.",
+            ))
+        }
         _ if test.is_some_and(TestVoice::is_quiet) => Some(
-            "En la prueba tu voz se oyó muy baja. Acércate al micrófono o súbele el volumen."
-                .into(),
+            tr!(
+                es: "En la prueba tu voz se oyó muy baja. Acércate al micrófono o súbele \
+                 el volumen.",
+                en: "In the test your voice was very quiet. Move closer to the microphone or turn \
+                 it up.",
+            )
+            .into(),
         ),
         _ => None,
     }
@@ -112,17 +134,20 @@ pub fn can_raise(volume: Option<&SourceVolume>) -> bool {
     volume.is_some_and(|v| v.muted || v.percent < TARGET_VOLUME_PERCENT)
 }
 
-/// "49 %" (Spanish typography: a space before the sign).
+/// "49 %" in Spanish (a space before the sign), "49%" in English.
 pub fn percent_label(percent: u32) -> String {
-    format!("{percent} %")
+    trf!(es: "{percent} %", en: "{percent}%")
 }
 
 /// Help next to the button.
 pub fn help_text() -> String {
-    format!(
-        "Sube el volumen de entrada de este micrófono al 100 % y quita el silencio si lo \
-         tiene. Es lo mismo que hacerlo en {SYSTEM_SETTINGS_PATH}. Puedes volver a bajarlo \
-         allí cuando quieras."
+    let path = system_settings_path();
+    trf!(
+        es: "Sube el volumen de entrada de este micrófono al 100 % y quita el silencio si lo \
+         tiene. Es lo mismo que hacerlo en {path}. Puedes volver a bajarlo \
+         allí cuando quieras.",
+        en: "Raises this microphone's input volume to 100% and unmutes it if needed. It's the \
+         same as doing it in {path}. You can turn it down there whenever you want.",
     )
 }
 
@@ -130,20 +155,22 @@ pub fn help_text() -> String {
 /// `true` when it worked.
 pub fn result_text(outcome: &Result<SourceVolume, String>) -> (bool, String) {
     match outcome {
-        Ok(v) if !v.muted && v.percent >= TARGET_VOLUME_PERCENT => (
-            true,
-            format!(
-                "Listo: el micrófono está ahora al {}.",
-                percent_label(v.percent)
-            ),
-        ),
-        _ => (
-            false,
-            format!(
-                "No se pudo cambiar desde Scrivano. Ábrelo en {SYSTEM_SETTINGS_PATH} y sube \
-                 el volumen del micrófono."
-            ),
-        ),
+        Ok(v) if !v.muted && v.percent >= TARGET_VOLUME_PERCENT => (true, {
+            let percent = percent_label(v.percent);
+            trf!(
+                es: "Listo: el micrófono está ahora al {percent}.",
+                en: "Done: the microphone is now at {percent}.",
+            )
+        }),
+        _ => (false, {
+            let path = system_settings_path();
+            trf!(
+                es: "No se pudo cambiar desde Scrivano. Ábrelo en {path} y sube \
+                 el volumen del micrófono.",
+                en: "Couldn't change it from Scrivano. Open {path} and turn up the \
+                 microphone volume.",
+            )
+        }),
     }
 }
 
@@ -183,8 +210,13 @@ impl LiveVoiceCheck {
     }
 }
 
-/// Text of the recording card while the live voice is quiet.
-pub const LIVE_QUIET_TEXT: &str = "Voz baja: acércate al micrófono o súbele el volumen.";
+/// Text of the recording card while the live voice is quiet (interface language).
+pub fn live_quiet_text() -> &'static str {
+    tr!(
+        es: "Voz baja: acércate al micrófono o súbele el volumen.",
+        en: "Quiet voice: move closer to the microphone or turn it up.",
+    )
+}
 
 #[cfg(test)]
 mod tests {

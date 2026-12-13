@@ -20,7 +20,10 @@ impl App {
             }
         }
         let Some(player) = self.audio_player.as_mut() else {
-            self.show_error("No se encontró una salida de sonido para reproducir el audio.");
+            self.show_error(tr!(
+                es: "No se encontró una salida de sonido para reproducir el audio.",
+                en: "No sound output was found to play the audio.",
+            ));
             return;
         };
         if self.current_playing_id == Some(entry.id) {
@@ -51,17 +54,26 @@ impl App {
         };
         if !std::path::Path::new(&wav_path).exists() {
             eprintln!("[playback] WAV file not found: {}", wav_path);
-            self.show_error("No se encontró el archivo de audio de esta grabación.");
+            self.show_error(tr!(
+                es: "No se encontró el archivo de audio de esta grabación.",
+                en: "The audio file of this recording wasn't found.",
+            ));
             return;
         }
         let Some(player) = self.audio_player.as_mut() else {
-            self.show_error("No se encontró una salida de sonido para reproducir el audio.");
+            self.show_error(tr!(
+                es: "No se encontró una salida de sonido para reproducir el audio.",
+                en: "No sound output was found to play the audio.",
+            ));
             return;
         };
         player.set_speed(self.playback_speed);
         if let Err(e) = player.play(&wav_path) {
             eprintln!("[playback] Error starting playback: {e:#}");
-            self.show_error("No se pudo reproducir el audio. Comprueba que el archivo existe.");
+            self.show_error(tr!(
+                es: "No se pudo reproducir el audio. Comprueba que el archivo existe.",
+                en: "Couldn't play the audio. Check that the file exists.",
+            ));
             return;
         }
         self.current_playing_id = Some(entry.id);
@@ -88,7 +100,7 @@ impl App {
     pub(super) fn export_recording_transcript(&mut self, entry: &RecordingEntry, format: &str) {
         let doc = match &self.db {
             Some(db) => crate::export::load_doc(db, entry),
-            None => Err(anyhow::anyhow!("sin biblioteca")),
+            None => Err(anyhow::anyhow!("sin biblioteca")), // i18n-ignore (log only)
         };
         let content = doc.map(|doc| match format {
             "md" => (export::to_markdown(&doc), "md"),
@@ -104,7 +116,10 @@ impl App {
                     "[export] no se pudo preparar la exportación de {}: {e}",
                     entry.id
                 );
-                self.show_error("No se pudo leer la grabación para exportarla.");
+                self.show_error(tr!(
+                    es: "No se pudo leer la grabación para exportarla.",
+                    en: "Couldn't read the recording to export it.",
+                ));
             }
         }
     }
@@ -135,14 +150,19 @@ impl App {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                self.show_info(&format!("Se guardó «{}» junto a la grabación.", name));
+                self.show_info(&trf!(
+                    es: "Se guardó «{name}» junto a la grabación.",
+                    en: "Saved \"{name}\" next to the recording.",
+                ));
             }
             Err(e) => {
                 eprintln!("[export] error exportando {}: {e}", entry.id);
-                self.show_error(
-                    "No se pudo guardar la exportación. Comprueba que la carpeta de \
+                self.show_error(tr!(
+                    es: "No se pudo guardar la exportación. Comprueba que la carpeta de \
                      grabaciones existe y tiene espacio.",
-                );
+                    en: "Couldn't save the export. Check that the recordings folder exists \
+                     and has free space.",
+                ));
             }
         }
     }

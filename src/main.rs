@@ -34,6 +34,8 @@ fn main() -> eframe::Result<()> {
     };
 
     let settings = AppSettings::load();
+    // Before any window text (tray menu, notifications) is built.
+    scrivano::i18n::set_lang(settings.ui_language.resolve());
     scrivano::capture::loudness::set_voice_clarity(settings.voice_clarity);
     let hub = Arc::new(ControlHub::new(settings.tray_icon_mode));
     if let Some(primary) = instance {

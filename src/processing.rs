@@ -168,14 +168,25 @@ fn register_recording(
     events: &[CaptureEvent],
     db_path: &Path,
 ) -> Result<SavedRecording> {
-    std::fs::create_dir_all(&details.recordings_folder)
-        .context("No se pudo crear la carpeta de grabaciones")?;
+    std::fs::create_dir_all(&details.recordings_folder).context(crate::tr!(
+        es: "No se pudo crear la carpeta de grabaciones",
+        en: "Could not create the recordings folder"
+    ))?;
     let (filename, txt_path, wav_path) = recording_paths(&details.recordings_folder);
-    write_mix(&tracks, &wav_path).context("No se pudo guardar el audio mezclado")?;
+    write_mix(&tracks, &wav_path).context(crate::tr!(
+        es: "No se pudo guardar el audio mezclado",
+        en: "Could not save the mixed audio"
+    ))?;
     // The transcript file exists from the start: the library and exports rely on it.
-    std::fs::write(&txt_path, "").context("No se pudo crear el archivo de texto")?;
+    std::fs::write(&txt_path, "").context(crate::tr!(
+        es: "No se pudo crear el archivo de texto",
+        en: "Could not create the text file"
+    ))?;
 
-    let db = Database::open(&db_path.to_path_buf()).context("No se pudo abrir la biblioteca")?;
+    let db = Database::open(&db_path.to_path_buf()).context(crate::tr!(
+        es: "No se pudo abrir la biblioteca",
+        en: "Could not open the library"
+    ))?;
     let duration_secs = samples_to_secs(duration_samples);
     let txt = txt_path.to_string_lossy().into_owned();
     let recording_id = db.insert_recording(NewRecording {
@@ -231,8 +242,10 @@ fn register_recording(
             )?;
         }
     }
-    mark_finished(&details.session_dir, Some(recording_id))
-        .context("No se pudo marcar la sesión como guardada")?;
+    mark_finished(&details.session_dir, Some(recording_id)).context(crate::tr!(
+        es: "No se pudo marcar la sesión como guardada",
+        en: "Could not mark the session as saved"
+    ))?;
     Ok(SavedRecording {
         recording_id,
         txt_path,
@@ -280,14 +293,22 @@ pub fn save_session(
                 }
             }
             Ok(_) => {}
-            Err(e) => errors.push(format!("{}: {e}", track.speaker_label())),
+            Err(e) => errors.push(format!("{}: {e}", track.display_label())),
         }
     }
     if tracks.is_empty() {
         anyhow::bail!(if errors.is_empty() {
-            "No llegó audio de ninguna fuente, así que no hay nada que guardar.".to_string()
+            crate::tr!(
+                es: "No llegó audio de ninguna fuente, así que no hay nada que guardar.",
+                en: "No audio arrived from any source, so there is nothing to save."
+            )
+            .to_string()
         } else {
-            format!("No se pudo guardar el audio ({}).", errors.join("; "))
+            let errors = errors.join("; ");
+            crate::trf!(
+                es: "No se pudo guardar el audio ({errors}).",
+                en: "Could not save the audio ({errors})."
+            )
         });
     }
     let end = tracks
@@ -306,11 +327,20 @@ pub fn recover_session(
     recordings_folder: &Path,
     db_path: &Path,
 ) -> Result<SavedRecording> {
-    let scan = scan_session(session_dir).context("No se pudo leer la grabación interrumpida")?;
+    let scan = scan_session(session_dir).context(crate::tr!(
+        es: "No se pudo leer la grabación interrumpida",
+        en: "Could not read the interrupted recording"
+    ))?;
     if !scan.has_audio() {
-        anyhow::bail!("La grabación interrumpida no tiene audio que se pueda recuperar.");
+        anyhow::bail!(crate::tr!(
+            es: "La grabación interrumpida no tiene audio que se pueda recuperar.",
+            en: "The interrupted recording has no audio that can be recovered."
+        ));
     }
-    let repaired = repair_session(&scan).context("No se pudo reparar una parte del audio")?;
+    let repaired = repair_session(&scan).context(crate::tr!(
+        es: "No se pudo reparar una parte del audio",
+        en: "Could not repair part of the audio"
+    ))?;
     let total = scan.length_samples();
     let mut events = Vec::new();
     let mut tracks = Vec::new();
@@ -321,10 +351,13 @@ pub fn recover_session(
                 wall_time: crate::library_index::local_now_string(),
                 kind: EventKind::Gap,
                 track: Some(track),
-                note: Some(format!(
-                    "Sin audio recuperable durante {:.1} s",
-                    samples_to_secs(end - start)
-                )),
+                note: Some({
+                    let secs = samples_to_secs(end - start);
+                    crate::trf!(
+                        es: "Sin audio recuperable durante {secs:.1} s",
+                        en: "No recoverable audio for {secs:.1} s"
+                    )
+                }),
             });
         }
         let parts: Vec<PartRef> = parts
@@ -349,7 +382,9 @@ pub fn recover_session(
                 .title
                 .clone()
                 .filter(|t| !t.trim().is_empty())
-                .unwrap_or_else(|| "Grabación recuperada".to_string()),
+                .unwrap_or_else(|| {
+                    crate::tr!(es: "Grabación recuperada", en: "Recovered recording").to_string()
+                }),
         ),
         source_app: manifest.source_app.clone(),
         created_at: manifest.started_at.clone(),

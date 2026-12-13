@@ -38,7 +38,7 @@ pub fn bus_label(bus: &str) -> Option<&'static str> {
     match bus.trim().to_ascii_lowercase().as_str() {
         "usb" => Some("USB"),
         "bluetooth" => Some("Bluetooth"),
-        "pci" | "isa" => Some("Integrado"),
+        "pci" | "isa" => Some(tr!(es: "Integrado", en: "Built-in")),
         "firewire" => Some("FireWire"),
         "hdmi" => Some("HDMI"),
         _ => None,
@@ -324,7 +324,7 @@ fn probe_with_pactl() -> AudioProbe {
 pub fn with_input_fallback(mut devices: Vec<AudioDevice>) -> Vec<AudioDevice> {
     if devices.is_empty() {
         devices.push(AudioDevice {
-            name: "Micrófono predeterminado".to_string(),
+            name: tr!(es: "Micrófono predeterminado", en: "Default microphone").to_string(),
             id: "default".to_string(),
             is_input: true,
             detail: "default".to_string(),
@@ -339,7 +339,7 @@ pub fn with_input_fallback(mut devices: Vec<AudioDevice>) -> Vec<AudioDevice> {
 pub fn with_output_fallback(mut devices: Vec<AudioDevice>) -> Vec<AudioDevice> {
     if devices.is_empty() {
         devices.push(AudioDevice {
-            name: "Salida predeterminada".to_string(),
+            name: tr!(es: "Salida predeterminada", en: "Default output").to_string(),
             id: "default".to_string(),
             is_input: false,
             detail: "@DEFAULT_MONITOR@".to_string(),
@@ -429,6 +429,9 @@ pub struct AppSettings {
     pub custom_prompt_decisions: String,
     /// Visual theme: follow the desktop, light or dark.
     pub theme_mode: ThemeMode,
+    /// Interface language (Ajustes → Sistema): follow the system locale, Spanish or
+    /// English. Independent of the transcription language.
+    pub ui_language: crate::i18n::UiLanguage,
     /// The first-run assistant was finished or skipped.
     pub onboarding_completed: bool,
     /// What a recording captures: microphone and/or system output.
@@ -520,6 +523,7 @@ impl Default for AppSettings {
             custom_prompt_tasks: String::new(),
             custom_prompt_decisions: String::new(),
             theme_mode: ThemeMode::default(),
+            ui_language: crate::i18n::UiLanguage::default(),
             onboarding_completed: false,
             capture_mode: crate::capture::CaptureMode::default(),
             system_capture_confirmed: false,
@@ -932,6 +936,24 @@ mod tests {
         let text = toml::to_string_pretty(&done).expect("serialize");
         let back: AppSettings = toml::from_str(&text).expect("deserialize");
         assert!(back.onboarding_completed);
+    }
+
+    #[test]
+    fn ui_language_round_trips_and_old_files_follow_the_system() {
+        let old: AppSettings =
+            toml::from_str("recordings_folder = \"/tmp/rec\"\n").expect("old settings");
+        assert_eq!(old.ui_language, crate::i18n::UiLanguage::System);
+        for value in [crate::i18n::UiLanguage::En, crate::i18n::UiLanguage::Es] {
+            let settings = AppSettings {
+                ui_language: value,
+                ..AppSettings::default()
+            };
+            let text = toml::to_string_pretty(&settings).expect("serialize");
+            let back: AppSettings = toml::from_str(&text).expect("deserialize");
+            assert_eq!(back.ui_language, value);
+        }
+        let english: AppSettings = toml::from_str("ui_language = \"en\"\n").expect("parse");
+        assert_eq!(english.ui_language, crate::i18n::UiLanguage::En);
     }
 
     #[test]

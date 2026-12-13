@@ -27,6 +27,7 @@ impl eframe::App for App {
         let focus_regained = ctx.input(|i| i.focused) && !self.window_focused;
         self.sync_theme(ctx, frame);
         self.sync_scale(ctx);
+        self.sync_language();
         if focus_regained {
             self.recheck_health_soon(ctx);
         }
@@ -118,6 +119,17 @@ impl App {
             ctx.set_zoom_factor(scale);
             self.sx.applied_scale = Some(scale);
         }
+    }
+
+    /// Interface language: set every frame (an atomic store), so a change in the
+    /// settings shows on the next frame. The system locale is read once at startup.
+    fn sync_language(&mut self) {
+        let lang = match self.ui_language_shown() {
+            crate::i18n::UiLanguage::System => self.system_lang,
+            crate::i18n::UiLanguage::Es => crate::i18n::Lang::Es,
+            crate::i18n::UiLanguage::En => crate::i18n::Lang::En,
+        };
+        crate::i18n::set_lang(lang);
     }
 
     /// Re-reads the desktop theme (used when the user picks "Sistema").
@@ -270,13 +282,13 @@ impl App {
                             components::ghost_icon_button(
                                 ui,
                                 icons::ARROW_SQUARE_OUT,
-                                "Volver a la grabación",
+                                tr!(es: "Volver a la grabación", en: "Back to recording"),
                             )
                         } else {
                             components::ghost_button(
                                 ui,
                                 Some(icons::ARROW_SQUARE_OUT),
-                                "Volver a la grabación",
+                                tr!(es: "Volver a la grabación", en: "Back to recording"),
                             )
                         };
                         if back.clicked() {
@@ -350,8 +362,10 @@ impl App {
             .show(ctx, |ui| {
                 if narrow && !self.library_open_narrow {
                     let tooltip = match self.shell_view {
-                        ShellView::Library => "Mostrar biblioteca",
-                        ShellView::Settings => "Mostrar secciones de ajustes",
+                        ShellView::Library => tr!(es: "Mostrar biblioteca", en: "Show library"),
+                        ShellView::Settings => {
+                            tr!(es: "Mostrar secciones de ajustes", en: "Show settings sections")
+                        }
                     };
                     if components::ghost_icon_button(ui, icons::SIDEBAR_SIMPLE, tooltip).clicked() {
                         self.library_open_narrow = true;
@@ -380,15 +394,32 @@ impl App {
             Some(entry) => self.show_detail(ui, &entry),
             None => {
                 let message = if self.recordings.is_empty() {
-                    "Pulsa «Nueva grabación» para grabar tu primera reunión."
+                    tr!(
+                        es: "Pulsa «Nueva grabación» para grabar tu primera reunión.",
+                        en: "Press \"New recording\" to record your first meeting.",
+                    )
                 } else {
-                    "Elige una grabación de la biblioteca para ver su audio, texto y resúmenes."
+                    tr!(
+                        es: "Elige una grabación de la biblioteca para ver su audio, texto y \
+                         resúmenes.",
+                        en: "Choose a recording in the library to see its audio, text and \
+                         summaries.",
+                    )
                 };
-                components::empty_state(ui, icons::WAVEFORM, "Ninguna grabación abierta", message);
+                components::empty_state(
+                    ui,
+                    icons::WAVEFORM,
+                    tr!(es: "Ninguna grabación abierta", en: "No recording open"),
+                    message,
+                );
                 ui.vertical_centered(|ui| {
                     ui.add_space(SPACE_16);
-                    if components::primary_button(ui, Some(icons::PLUS), "Nueva grabación")
-                        .clicked()
+                    if components::primary_button(
+                        ui,
+                        Some(icons::PLUS),
+                        tr!(es: "Nueva grabación", en: "New recording"),
+                    )
+                    .clicked()
                     {
                         self.open_recorder();
                     }
@@ -415,9 +446,12 @@ impl App {
                 .request_repaint_after(Duration::from_secs_f64(INFO_NOTICE_SECS));
         }
         let action = if !notice.undo_trash.is_empty() {
-            Some((icons::ARROW_U_UP_LEFT, "Deshacer"))
+            Some((icons::ARROW_U_UP_LEFT, tr!(es: "Deshacer", en: "Undo")))
         } else if notice.open_health {
-            Some((icons::LIFEBUOY, "Ver cómo arreglarlo"))
+            Some((
+                icons::LIFEBUOY,
+                tr!(es: "Ver cómo arreglarlo", en: "See how to fix it"),
+            ))
         } else {
             None
         };

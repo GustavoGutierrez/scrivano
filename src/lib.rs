@@ -1,5 +1,8 @@
 #![allow(dead_code)]
 
+// First, so `tr!`, `trf!` and `trn!` are in textual scope for every module below.
+#[macro_use]
+pub mod i18n;
 pub mod appearance;
 pub mod audio;
 pub mod audio_chunker;

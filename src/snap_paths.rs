@@ -121,10 +121,16 @@ pub enum SnapLocation {
     Blocked,
 }
 
-/// Plain-Spanish explanation of [`SnapLocation::Blocked`].
-pub const SNAP_BLOCKED_MESSAGE: &str = "Por las reglas de seguridad de Snap, Scrivano solo \
+/// Plain explanation of [`SnapLocation::Blocked`] in the interface language.
+pub fn snap_blocked_message() -> &'static str {
+    crate::tr!(
+        es: "Por las reglas de seguridad de Snap, Scrivano solo \
      puede guardar en carpetas de tu carpeta personal que no estén ocultas, o en discos \
-     externos (/media).";
+     externos (/media).",
+        en: "Because of Snap security rules, Scrivano can only save to folders in your home \
+     folder that are not hidden, or to external disks (/media)."
+    )
+}
 
 /// Classifies `path` (absolute) for a snap: the snap's current data and `common`
 /// folders, non-hidden folders of the real home, external disks (`/media`, `/mnt`,

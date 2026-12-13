@@ -28,8 +28,8 @@ impl TrayIconMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            TrayIconMode::WhileRecording => "Solo al grabar",
-            TrayIconMode::Always => "Siempre",
+            TrayIconMode::WhileRecording => tr!(es: "Solo al grabar", en: "Only while recording"),
+            TrayIconMode::Always => tr!(es: "Siempre", en: "Always"),
         }
     }
 }
@@ -109,11 +109,15 @@ pub fn status_text(state: &TrayState) -> String {
     let time = clock_text(state.elapsed_secs);
     match state.phase {
         Phase::Idle => "Scrivano".to_string(),
-        Phase::Starting => "Preparando la grabación…".to_string(),
-        Phase::Recording => format!("Grabando {time}"),
-        Phase::Paused => format!("En pausa {time}"),
-        Phase::Saving => "Guardando el audio…".to_string(),
-        Phase::Failed => "No se pudo guardar el audio".to_string(),
+        Phase::Starting => {
+            tr!(es: "Preparando la grabación…", en: "Preparing the recording…").to_string()
+        }
+        Phase::Recording => trf!(es: "Grabando {time}", en: "Recording {time}"),
+        Phase::Paused => trf!(es: "En pausa {time}", en: "Paused {time}"),
+        Phase::Saving => tr!(es: "Guardando el audio…", en: "Saving the audio…").to_string(),
+        Phase::Failed => {
+            tr!(es: "No se pudo guardar el audio", en: "Couldn't save the audio").to_string()
+        }
     }
 }
 
@@ -167,7 +171,10 @@ pub fn menu_entries(state: &TrayState) -> Vec<TrayEntry> {
             Phase::Failed => {
                 entries.push(TrayEntry::Status(status_text(state)));
                 entries.push(TrayEntry::Separator);
-                entries.push(show("Abrir Scrivano para recuperar"));
+                entries.push(show(tr!(
+                    es: "Abrir Scrivano para recuperar",
+                    en: "Open Scrivano to recover",
+                )));
                 return entries;
             }
             _ => {
@@ -175,7 +182,7 @@ pub fn menu_entries(state: &TrayState) -> Vec<TrayEntry> {
                 entries.push(TrayEntry::Separator);
             }
         }
-        entries.push(show("Abrir Scrivano"));
+        entries.push(show(tr!(es: "Abrir Scrivano", en: "Open Scrivano")));
         return entries;
     };
     let idle = state.pending.is_none();
@@ -187,10 +194,18 @@ pub fn menu_entries(state: &TrayState) -> Vec<TrayEntry> {
     entries.push(TrayEntry::Status(status_text(state)));
     entries.push(TrayEntry::Separator);
     if state.phase == Phase::Recording {
-        entries.push(control(Action::Pause, "Pausar", idle));
-        entries.push(control(Action::Mark, "Añadir marcador", idle));
+        entries.push(control(Action::Pause, tr!(es: "Pausar", en: "Pause"), idle));
+        entries.push(control(
+            Action::Mark,
+            tr!(es: "Añadir marcador", en: "Add marker"),
+            idle,
+        ));
     } else {
-        entries.push(control(Action::Resume, "Reanudar", idle));
+        entries.push(control(
+            Action::Resume,
+            tr!(es: "Reanudar", en: "Resume"),
+            idle,
+        ));
     }
     let finish_enabled = match state.pending {
         None => true,
@@ -199,11 +214,11 @@ pub fn menu_entries(state: &TrayState) -> Vec<TrayEntry> {
     };
     entries.push(control(
         Action::Finish,
-        "Finalizar grabación",
+        tr!(es: "Finalizar grabación", en: "Finish recording"),
         finish_enabled,
     ));
     entries.push(TrayEntry::Separator);
-    entries.push(show("Abrir Scrivano"));
+    entries.push(show(tr!(es: "Abrir Scrivano", en: "Open Scrivano")));
     entries
 }
 
@@ -276,6 +291,19 @@ mod tests {
             ]
         );
         assert!(items(&entries).iter().all(|(_, _, enabled)| *enabled));
+    }
+
+    #[test]
+    fn menu_and_status_follow_english() {
+        crate::i18n::with_lang(crate::i18n::Lang::En, || {
+            let entries = menu_entries(&state(Phase::Recording));
+            assert_eq!(entries[0], TrayEntry::Status("Recording 18:42".into()));
+            assert_eq!(
+                labels(&entries),
+                ["Pause", "Add marker", "Finish recording", "Open Scrivano"]
+            );
+            assert_eq!(TrayIconMode::Always.label(), "Always");
+        });
     }
 
     #[test]

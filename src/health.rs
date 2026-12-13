@@ -89,11 +89,11 @@ impl CheckGroup {
 
     pub fn label(self) -> &'static str {
         match self {
-            CheckGroup::Permissions => "Permisos",
-            CheckGroup::Sound => "Sonido",
-            CheckGroup::Transcription => "Transcripción",
-            CheckGroup::Storage => "Almacenamiento",
-            CheckGroup::Ai => "IA opcional",
+            CheckGroup::Permissions => tr!(es: "Permisos", en: "Permissions"),
+            CheckGroup::Sound => tr!(es: "Sonido", en: "Sound"),
+            CheckGroup::Transcription => tr!(es: "Transcripción", en: "Transcription"),
+            CheckGroup::Storage => tr!(es: "Almacenamiento", en: "Storage"),
+            CheckGroup::Ai => tr!(es: "IA opcional", en: "Optional AI"),
         }
     }
 }
@@ -229,87 +229,144 @@ impl HealthReport {
 /// Label of the sidebar indicator for `problems` problems.
 pub fn summary_label(problems: usize) -> String {
     match problems {
-        0 => "Todo listo".to_string(),
-        1 => "Revisa 1 problema".to_string(),
-        n => format!("Revisa {} problemas", n),
+        0 => tr!(es: "Todo listo", en: "All set").to_string(),
+        n => trn!(
+            n,
+            es: ["Revisa {n} problema", "Revisa {n} problemas"],
+            en: ["{n} issue to review", "{n} issues to review"]
+        ),
     }
 }
 
 /// Plain message for a capture that stopped on its own.
 pub fn capture_failure_message(failure: CaptureFailure, saved_audio: bool) -> &'static str {
     match (failure, saved_audio) {
-        (CaptureFailure::ServerUnavailable, _) => {
-            "No se pudo grabar: Scrivano no consigue usar el sonido del equipo. Suele deberse \
-             a un permiso que falta."
-        }
-        (CaptureFailure::SourceUnavailable, _) => {
-            "No se pudo abrir el micrófono elegido. Comprueba que está conectado o elige otro \
-             en Ajustes, sección Audio."
-        }
-        (CaptureFailure::Interrupted, true) => {
-            "La grabación se detuvo porque se perdió el sonido. Se guarda lo grabado hasta \
-             ese momento."
-        }
-        (CaptureFailure::Interrupted, false) => {
-            "La grabación se detuvo porque se perdió el sonido y no llegó a guardarse nada."
-        }
+        (CaptureFailure::ServerUnavailable, _) => tr!(
+            es: "No se pudo grabar: Scrivano no consigue usar el sonido del equipo. Suele deberse \
+             a un permiso que falta.",
+            en: "Could not record: Scrivano cannot use this computer's sound. This is usually \
+             caused by a missing permission."
+        ),
+        (CaptureFailure::SourceUnavailable, _) => tr!(
+            es: "No se pudo abrir el micrófono elegido. Comprueba que está conectado o elige otro \
+             en Ajustes, sección Audio.",
+            en: "Could not open the chosen microphone. Check that it is connected or choose \
+             another one in Settings, Audio section."
+        ),
+        (CaptureFailure::Interrupted, true) => tr!(
+            es: "La grabación se detuvo porque se perdió el sonido. Se guarda lo grabado hasta \
+             ese momento.",
+            en: "The recording stopped because the sound was lost. What was recorded up to \
+             then is saved."
+        ),
+        (CaptureFailure::Interrupted, false) => tr!(
+            es: "La grabación se detuvo porque se perdió el sonido y no llegó a guardarse nada.",
+            en: "The recording stopped because the sound was lost, and nothing was saved."
+        ),
     }
 }
 
 // ── Snap permissions ─────────────────────────────────────────────────────────
 
-/// A snap permission Scrivano uses, with its plain-language meaning.
+/// A snap permission Scrivano uses. Its texts (in the active language) come from
+/// [`PlugSpec::title`], [`PlugSpec::missing`] and [`PlugSpec::settings_label`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlugSpec {
     pub plug: &'static str,
-    pub title: &'static str,
-    /// What the user loses without it.
-    pub missing: &'static str,
     pub optional: bool,
-    /// Name of the switch in Configuración → Aplicaciones → Scrivano (GNOME, Spanish).
-    pub settings_label: &'static str,
 }
 
 /// Permissions checked inside the snap, most important first.
 pub const PLUGS: [PlugSpec; 5] = [
     PlugSpec {
         plug: "audio-record",
-        title: "Micrófono",
-        missing: "Scrivano no puede usar el micrófono, así que no se oirá tu voz.",
         optional: false,
-        settings_label: "Grabar sonidos",
     },
     PlugSpec {
         plug: "pulseaudio",
-        title: "Sonido del equipo",
-        missing: "Scrivano no puede grabar lo que suena en el equipo (la otra persona en una \
-                  videollamada) ni ver tus dispositivos de sonido.",
         optional: false,
-        settings_label: "Reproducir y grabar sonidos",
     },
     PlugSpec {
         plug: "audio-playback",
-        title: "Escuchar grabaciones",
-        missing: "No podrás escuchar tus grabaciones dentro de Scrivano.",
         optional: false,
-        settings_label: "Reproducir sonidos",
     },
     PlugSpec {
         plug: "home",
-        title: "Guardar en tu carpeta personal",
-        missing: "Scrivano no puede guardar las grabaciones en tu carpeta personal.",
         optional: false,
-        settings_label: "Acceder a archivos en su carpeta personal",
     },
     PlugSpec {
         plug: "removable-media",
-        title: "Memorias USB y discos externos",
-        missing: "Opcional: solo hace falta si guardas grabaciones en una memoria USB o un \
-                  disco externo.",
         optional: true,
-        settings_label: "Read/write files on removable storage devices",
     },
 ];
+
+impl PlugSpec {
+    /// Plain-language name of the permission.
+    pub fn title(&self) -> &'static str {
+        match self.plug {
+            "audio-record" => tr!(es: "Micrófono", en: "Microphone"),
+            "pulseaudio" => tr!(es: "Sonido del equipo", en: "Computer sound"),
+            "audio-playback" => tr!(es: "Escuchar grabaciones", en: "Play recordings"),
+            "home" => tr!(es: "Guardar en tu carpeta personal", en: "Save in your home folder"),
+            "removable-media" => {
+                tr!(es: "Memorias USB y discos externos", en: "USB drives and external disks")
+            }
+            other => other,
+        }
+    }
+
+    /// What the user loses without it.
+    pub fn missing(&self) -> &'static str {
+        match self.plug {
+            "audio-record" => tr!(
+                es: "Scrivano no puede usar el micrófono, así que no se oirá tu voz.",
+                en: "Scrivano cannot use the microphone, so your voice will not be heard."
+            ),
+            "pulseaudio" => tr!(
+                es: "Scrivano no puede grabar lo que suena en el equipo (la otra persona en una \
+                  videollamada) ni ver tus dispositivos de sonido.",
+                en: "Scrivano cannot record what plays on this computer (the other person in a \
+                  video call) or see your sound devices."
+            ),
+            "audio-playback" => tr!(
+                es: "No podrás escuchar tus grabaciones dentro de Scrivano.",
+                en: "You will not be able to play your recordings in Scrivano."
+            ),
+            "home" => tr!(
+                es: "Scrivano no puede guardar las grabaciones en tu carpeta personal.",
+                en: "Scrivano cannot save recordings in your home folder."
+            ),
+            "removable-media" => tr!(
+                es: "Opcional: solo hace falta si guardas grabaciones en una memoria USB o un \
+                  disco externo.",
+                en: "Optional: only needed if you save recordings on a USB drive or an \
+                  external disk."
+            ),
+            _ => "",
+        }
+    }
+
+    /// Name of the switch in Settings → Apps → Scrivano (GNOME, in the active language).
+    pub fn settings_label(&self) -> &'static str {
+        match self.plug {
+            "audio-record" => tr!(es: "Grabar sonidos", en: "Record audio"),
+            "pulseaudio" => tr!(es: "Reproducir y grabar sonidos", en: "Play and record audio"),
+            "audio-playback" => tr!(es: "Reproducir sonidos", en: "Play audio"),
+            "home" => tr!(
+                es: "Acceder a archivos en su carpeta personal",
+                en: "Access files in your home folder"
+            ),
+            // GNOME shows this one in English in both languages.
+            "removable-media" => "Read/write files on removable storage devices",
+            other => other,
+        }
+    }
+}
+
+/// A UI name quoted the way the active language does: «Aplicaciones» / "Apps".
+pub fn quoted(name: &str) -> String {
+    trf!(es: "«{name}»", en: "\"{name}\"")
+}
 
 /// Spec of `plug`, if Scrivano uses it.
 pub fn plug_spec(plug: &str) -> Option<&'static PlugSpec> {
@@ -332,25 +389,28 @@ pub fn recording_hours_that_fit(free_bytes: u64) -> f64 {
     free_bytes as f64 / BYTES_PER_RECORDING_HOUR as f64
 }
 
-/// "menos de 1 hora", "alrededor de 1 hora", "unas 2,5 horas", "unas 170 horas".
+/// "menos de 1 hora", "alrededor de 1 hora", "unas 2,5 horas", "unas 170 horas"
+/// ("less than 1 hour", "about 1 hour", "about 2.5 hours" in English).
 pub fn format_hours(hours: f64) -> String {
     if !hours.is_finite() || hours < 1.0 {
-        "menos de 1 hora".to_string()
+        tr!(es: "menos de 1 hora", en: "less than 1 hour").to_string()
     } else if hours < 10.0 {
         let rounded = (hours * 10.0).floor() / 10.0;
         if rounded == 1.0 {
-            "alrededor de 1 hora".to_string()
-        } else if rounded.fract() == 0.0 {
-            format!("unas {} horas", rounded as u64)
+            tr!(es: "alrededor de 1 hora", en: "about 1 hour").to_string()
         } else {
-            format!("unas {} horas", format!("{:.1}", rounded).replace('.', ","))
+            let decimals = if rounded.fract() == 0.0 { 0 } else { 1 };
+            let n = crate::i18n::format_decimal(crate::i18n::lang(), rounded, decimals);
+            trf!(es: "unas {n} horas", en: "about {n} hours")
         }
     } else {
-        format!("unas {} horas", hours.floor() as u64)
+        let n = hours.floor() as u64;
+        trf!(es: "unas {n} horas", en: "about {n} hours")
     }
 }
 
-/// Sizes in Spanish notation: "850 KB", "514 MB", "1,2 GB", "120 GB".
+/// Sizes with the language's decimal separator: "850 KB", "514 MB", "1,2 GB" (es) or
+/// "1.2 GB" (en), "120 GB".
 pub fn format_bytes(bytes: u64) -> String {
     const KB: f64 = 1_000.0;
     const MB: f64 = 1_000_000.0;
@@ -359,7 +419,10 @@ pub fn format_bytes(bytes: u64) -> String {
     if b >= GB {
         let gb = b / GB;
         if gb < 10.0 {
-            format!("{} GB", format!("{:.1}", gb).replace('.', ","))
+            format!(
+                "{} GB",
+                crate::i18n::format_decimal(crate::i18n::lang(), gb, 1)
+            )
         } else {
             format!("{} GB", gb.round() as u64)
         }
@@ -389,10 +452,11 @@ pub fn free_space(folder: &Path) -> Option<u64> {
 
 /// "Espacio libre: 120 GB (unas 173 horas de grabación)".
 pub fn free_space_label(free_bytes: u64) -> String {
-    format!(
-        "Espacio libre: {} ({} de grabación)",
-        format_bytes(free_bytes),
-        format_hours(recording_hours_that_fit(free_bytes))
+    let size = format_bytes(free_bytes);
+    let hours = format_hours(recording_hours_that_fit(free_bytes));
+    trf!(
+        es: "Espacio libre: {size} ({hours} de grabación)",
+        en: "Free space: {size} ({hours} of recording)"
     )
 }
 
@@ -506,9 +570,12 @@ pub fn run_checks(probe: &dyn HealthProbe, config: &HealthConfig) -> HealthRepor
             id: CheckId::NotSnap,
             group: CheckGroup::Permissions,
             status: CheckStatus::Ok,
-            title: "Permisos".to_string(),
-            detail: "Scrivano no está instalado como snap: no necesita permisos especiales."
-                .to_string(),
+            title: tr!(es: "Permisos", en: "Permissions").to_string(),
+            detail: tr!(
+                es: "Scrivano no está instalado como snap: no necesita permisos especiales.",
+                en: "Scrivano is not installed as a snap: it needs no special permissions."
+            )
+            .to_string(),
             optional: false,
             fix: None,
             technical: None,
@@ -556,37 +623,58 @@ pub fn run_checks(probe: &dyn HealthProbe, config: &HealthConfig) -> HealthRepor
 
 fn plug_check(spec: &PlugSpec, connected: Option<bool>) -> Check {
     let (status, detail) = match connected {
-        Some(true) => (CheckStatus::Ok, "Permiso concedido.".to_string()),
-        Some(false) if spec.optional => (CheckStatus::Warning, spec.missing.to_string()),
-        Some(false) => (CheckStatus::Missing, spec.missing.to_string()),
+        Some(true) => (
+            CheckStatus::Ok,
+            tr!(es: "Permiso concedido.", en: "Permission granted.").to_string(),
+        ),
+        Some(false) if spec.optional => (CheckStatus::Warning, spec.missing().to_string()),
+        Some(false) => (CheckStatus::Missing, spec.missing().to_string()),
         None => (
             CheckStatus::Unknown,
-            "No se pudo comprobar este permiso.".to_string(),
+            tr!(
+                es: "No se pudo comprobar este permiso.",
+                en: "This permission could not be checked."
+            )
+            .to_string(),
         ),
     };
     Check {
         id: CheckId::Plug(spec.plug),
         group: CheckGroup::Permissions,
         status,
-        title: spec.title.to_string(),
+        title: spec.title().to_string(),
         detail,
         optional: spec.optional,
         fix: (connected == Some(false)).then_some(FixAction::OpenPermissions),
-        technical: Some(format!(
-            "Interfaz snap «{}»: {}",
-            spec.plug,
-            match connected {
-                Some(true) => "conectada",
-                Some(false) => "desconectada",
-                None => "estado desconocido (snapctl no disponible)",
-            }
-        )),
+        technical: Some({
+            let plug = quoted(spec.plug);
+            let state = match connected {
+                Some(true) => tr!(es: "conectada", en: "connected"),
+                Some(false) => tr!(es: "desconectada", en: "disconnected"),
+                None => tr!(
+                    es: "estado desconocido (snapctl no disponible)",
+                    en: "unknown state (snapctl not available)"
+                ),
+            };
+            trf!(es: "Interfaz snap {plug}: {state}", en: "Snap interface {plug}: {state}")
+        }),
     }
 }
 
-/// Titles of the device checks (distinct from the "Micrófono" permission).
-const MICROPHONE_TITLE: &str = "Micrófono disponible";
-const OUTPUT_TITLE: &str = "Altavoces o auriculares";
+/// Title of the microphone device check (distinct from the "Micrófono" permission).
+fn microphone_title() -> &'static str {
+    tr!(es: "Micrófono disponible", en: "Microphone available")
+}
+
+/// Title of the output device check.
+fn output_title() -> &'static str {
+    tr!(es: "Altavoces o auriculares", en: "Speakers or headphones")
+}
+
+/// Title of the sound service check.
+fn audio_server_title() -> &'static str {
+    tr!(es: "Servicio de sonido", en: "Sound service")
+}
 
 fn audio_checks(audio: &AudioProbe, in_snap: bool) -> Vec<Check> {
     let mut checks = Vec::new();
@@ -595,30 +683,48 @@ fn audio_checks(audio: &AudioProbe, in_snap: bool) -> Vec<Check> {
             id: CheckId::AudioServer,
             group: CheckGroup::Sound,
             status: CheckStatus::Missing,
-            title: "Servicio de sonido".to_string(),
+            title: audio_server_title().to_string(),
             detail: if in_snap {
-                "Scrivano no consigue comunicarse con el sonido del equipo. Suele deberse a \
-                 un permiso que falta."
-                    .to_string()
+                tr!(
+                    es: "Scrivano no consigue comunicarse con el sonido del equipo. Suele \
+                         deberse a un permiso que falta.",
+                    en: "Scrivano cannot reach this computer's sound. This is usually caused by \
+                 a missing permission."
+                )
+                .to_string()
             } else {
-                "Scrivano no consigue comunicarse con el sonido del equipo. Prueba a \
-                 reiniciar la sesión."
-                    .to_string()
+                tr!(
+                    es: "Scrivano no consigue comunicarse con el sonido del equipo. Prueba a \
+                 reiniciar la sesión.",
+                    en: "Scrivano cannot reach this computer's sound. Try logging out and \
+                 back in."
+                )
+                .to_string()
             },
             optional: false,
             fix: in_snap.then_some(FixAction::OpenPermissions),
-            technical: Some("`pactl info` falló o no respondió a tiempo.".to_string()),
+            technical: Some(
+                tr!(
+                    es: "`pactl info` falló o no respondió a tiempo.",
+                    en: "`pactl info` failed or did not answer in time."
+                )
+                .to_string(),
+            ),
         });
         for (id, title) in [
-            (CheckId::Microphone, MICROPHONE_TITLE),
-            (CheckId::Output, OUTPUT_TITLE),
+            (CheckId::Microphone, microphone_title()),
+            (CheckId::Output, output_title()),
         ] {
             checks.push(Check {
                 id,
                 group: CheckGroup::Sound,
                 status: CheckStatus::Unknown,
                 title: title.to_string(),
-                detail: "No se pudo comprobar porque el sonido del equipo no responde.".to_string(),
+                detail: tr!(
+                    es: "No se pudo comprobar porque el sonido del equipo no responde.",
+                    en: "Could not be checked because this computer's sound does not answer."
+                )
+                .to_string(),
                 optional: false,
                 fix: None,
                 technical: None,
@@ -631,25 +737,37 @@ fn audio_checks(audio: &AudioProbe, in_snap: bool) -> Vec<Check> {
         id: CheckId::AudioServer,
         group: CheckGroup::Sound,
         status: CheckStatus::Ok,
-        title: "Servicio de sonido".to_string(),
-        detail: "El sonido del equipo responde.".to_string(),
+        title: audio_server_title().to_string(),
+        detail: tr!(
+            es: "El sonido del equipo responde.",
+            en: "This computer's sound answers."
+        )
+        .to_string(),
         optional: false,
         fix: None,
         technical: None,
     });
     checks.push(device_check(
         CheckId::Microphone,
-        MICROPHONE_TITLE,
+        microphone_title(),
         &audio.inputs,
-        "No se encontró ningún micrófono. Conecta uno (o unos auriculares con micrófono) y \
+        tr!(
+            es: "No se encontró ningún micrófono. Conecta uno (o unos auriculares con micrófono) y \
          comprueba de nuevo.",
+            en: "No microphone was found. Connect one (or a headset with a microphone) and \
+         check again."
+        ),
     ));
     checks.push(device_check(
         CheckId::Output,
-        OUTPUT_TITLE,
+        output_title(),
         &audio.outputs,
-        "No se encontraron altavoces ni auriculares. Sin ellos no se puede grabar el sonido \
-         del equipo.",
+        tr!(
+            es: "No se encontraron altavoces ni auriculares. Sin ellos no se puede grabar \
+                 el sonido del equipo.",
+            en: "No speakers or headphones were found. Without them, this computer's sound \
+         cannot be recorded."
+        ),
     ));
     checks
 }
@@ -657,20 +775,26 @@ fn audio_checks(audio: &AudioProbe, in_snap: bool) -> Vec<Check> {
 fn device_check(id: CheckId, title: &str, devices: &[AudioDevice], missing: &str) -> Check {
     let (status, detail, fix) = match devices {
         [] => (CheckStatus::Missing, missing.to_string(), None),
-        [only] => (
-            CheckStatus::Ok,
-            format!("Se encontró «{}».", only.name),
-            Some(FixAction::ChooseDevices),
-        ),
-        [first, rest @ ..] => (
-            CheckStatus::Ok,
-            format!(
-                "Se encontraron {}: «{}» y otros.",
-                rest.len() + 1,
-                first.name
-            ),
-            Some(FixAction::ChooseDevices),
-        ),
+        [only] => {
+            let name = quoted(&only.name);
+            (
+                CheckStatus::Ok,
+                trf!(es: "Se encontró {name}.", en: "Found {name}."),
+                Some(FixAction::ChooseDevices),
+            )
+        }
+        [first, rest @ ..] => {
+            let count = rest.len() + 1;
+            let name = quoted(&first.name);
+            (
+                CheckStatus::Ok,
+                trf!(
+                    es: "Se encontraron {count}: {name} y otros.",
+                    en: "Found {count}: {name} and others."
+                ),
+                Some(FixAction::ChooseDevices),
+            )
+        }
     };
     Check {
         id,
@@ -696,53 +820,69 @@ fn model_checks(file: Option<ModelFileProbe>, config: &HealthConfig) -> Vec<Chec
         .model_path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "modelo".to_string());
+        .unwrap_or_else(|| tr!(es: "modelo", en: "model").to_string());
     let technical = Some(config.model_path.display().to_string());
     let base = Check {
         id: CheckId::Model,
         group: CheckGroup::Transcription,
         status: CheckStatus::Ok,
-        title: "Modelo de transcripción".to_string(),
+        title: tr!(es: "Modelo de transcripción", en: "Transcription model").to_string(),
         detail: String::new(),
         optional: false,
         fix: None,
         technical,
     };
-    let download = format!(
-        "Descárgalo en Ajustes > Transcripción ({}, una sola vez).",
-        format_bytes(crate::models::catalog::recommended(crate::models::ModelKind::Speech).bytes)
+    let size =
+        format_bytes(crate::models::catalog::recommended(crate::models::ModelKind::Speech).bytes);
+    let download = trf!(
+        es: "Descárgalo en Ajustes > Transcripción ({size}, una sola vez).",
+        en: "Download it in Settings > Transcription ({size}, only once)."
     );
     let model = match file {
         None => Check {
             status: CheckStatus::Missing,
-            detail: format!(
-                "Falta el modelo que convierte la voz en texto. Scrivano puede grabar, pero \
-                 no transcribir. {download}"
+            detail: trf!(
+                es: "Falta el modelo que convierte la voz en texto. Scrivano puede grabar, pero \
+                 no transcribir. {download}",
+                en: "The model that turns speech into text is missing. Scrivano can record, \
+                 but not transcribe. {download}"
             ),
             fix: Some(FixAction::DownloadModel),
             ..base
         },
         Some(f) if f.size < MIN_MODEL_BYTES || !is_ggml_header(&f.header) => Check {
             status: CheckStatus::Warning,
-            detail: format!(
-                "El archivo «{}» no parece un modelo válido (puede estar incompleto). {}",
-                name, download
-            ),
+            detail: {
+                let file = quoted(&name);
+                trf!(
+                    es: "El archivo {file} no parece un modelo válido (puede estar incompleto). \
+                     {download}",
+                    en: "The file {file} does not look like a valid model (it may be \
+                     incomplete). {download}"
+                )
+            },
             fix: Some(FixAction::DownloadModel),
             ..base
         },
         Some(_) if config.model_failed => Check {
             status: CheckStatus::Warning,
-            detail: format!(
-                "El modelo «{}» no se pudo cargar. Elige otro o vuelve a descargarlo en \
-                 Ajustes > Transcripción.",
-                name
-            ),
+            detail: {
+                let model = quoted(&name);
+                trf!(
+                    es: "El modelo {model} no se pudo cargar. Elige otro o vuelve a descargarlo \
+                     en Ajustes > Transcripción.",
+                    en: "The model {model} could not be loaded. Choose another one or download \
+                     it again in Settings > Transcription."
+                )
+            },
             fix: Some(FixAction::DownloadModel),
             ..base
         },
         Some(f) => Check {
-            detail: format!("Listo: {} ({}).", name, format_bytes(f.size)),
+            detail: {
+                let size = format_bytes(f.size);
+                trf!(es: "Listo: {name} ({size}).", en: "Ready: {name} ({size}).")
+            },
             ..base
         },
     };
@@ -755,26 +895,34 @@ fn model_checks(file: Option<ModelFileProbe>, config: &HealthConfig) -> Vec<Chec
         } else {
             CheckStatus::Unknown
         },
-        title: "Velocidad de transcripción".to_string(),
+        title: tr!(es: "Velocidad de transcripción", en: "Transcription speed").to_string(),
         detail: match config.backend {
-            None if config.model_failed || !model_present => {
-                "Se sabrá cuando haya un modelo listo.".to_string()
-            }
-            None => "Se sabrá en la primera transcripción: Scrivano elige entonces lo más \
-                     rápido de tu equipo."
-                .to_string(),
-            Some(WhisperBackend::Cuda | WhisperBackend::Vulkan) => {
-                "Usa la tarjeta gráfica: la transcripción es más rápida.".to_string()
-            }
-            Some(WhisperBackend::Cpu) => {
-                "Usa el procesador. Funciona en cualquier equipo; tarda algo más.".to_string()
-            }
-        },
+            None if config.model_failed || !model_present => tr!(
+                es: "Se sabrá cuando haya un modelo listo.",
+                en: "Known once a model is ready."
+            ),
+            None => tr!(
+                es: "Se sabrá en la primera transcripción: Scrivano elige entonces lo más \
+                     rápido de tu equipo.",
+                en: "Known at the first transcription: Scrivano then picks the fastest \
+                     option on your computer."
+            ),
+            Some(WhisperBackend::Cuda | WhisperBackend::Vulkan) => tr!(
+                es: "Usa la tarjeta gráfica: la transcripción es más rápida.",
+                en: "Uses the graphics card: transcription is faster."
+            ),
+            Some(WhisperBackend::Cpu) => tr!(
+                es: "Usa el procesador. Funciona en cualquier equipo; tarda algo más.",
+                en: "Uses the processor. Works on any computer; takes a bit longer."
+            ),
+        }
+        .to_string(),
         optional: false,
         fix: None,
-        technical: config
-            .backend
-            .map(|b| format!("Backend de Whisper: {}", b.label())),
+        technical: config.backend.map(|b| {
+            let backend = b.label();
+            trf!(es: "Backend de Whisper: {backend}", en: "Whisper backend: {backend}")
+        }),
     };
     vec![model, backend]
 }
@@ -784,7 +932,7 @@ fn storage_check(storage: StorageProbe, folder: &Path) -> Check {
         id: CheckId::Storage,
         group: CheckGroup::Storage,
         status: CheckStatus::Ok,
-        title: "Espacio para grabaciones".to_string(),
+        title: tr!(es: "Espacio para grabaciones", en: "Space for recordings").to_string(),
         detail: String::new(),
         optional: false,
         fix: Some(FixAction::OpenRecordingsFolder),
@@ -793,9 +941,12 @@ fn storage_check(storage: StorageProbe, folder: &Path) -> Check {
     if !storage.writable {
         return Check {
             status: CheckStatus::Missing,
-            detail: "No se puede guardar en la carpeta de grabaciones. Elige otra carpeta en \
-                     Ajustes."
-                .to_string(),
+            detail: tr!(
+                es: "No se puede guardar en la carpeta de grabaciones. Elige otra carpeta en \
+                     Ajustes.",
+                en: "Cannot save in the recordings folder. Choose another folder in Settings."
+            )
+            .to_string(),
             fix: Some(FixAction::ChangeRecordingsFolder),
             ..base
         };
@@ -803,28 +954,32 @@ fn storage_check(storage: StorageProbe, folder: &Path) -> Check {
     match storage.free_bytes {
         None => Check {
             status: CheckStatus::Unknown,
-            detail: "Se puede guardar, pero no se pudo saber cuánto espacio queda.".to_string(),
+            detail: tr!(
+                es: "Se puede guardar, pero no se pudo saber cuánto espacio queda.",
+                en: "Saving works, but the free space could not be measured."
+            )
+            .to_string(),
             ..base
         },
         Some(free) => {
             let hours = format_hours(recording_hours_that_fit(free));
+            let size = format_bytes(free);
             if free < LOW_DISK_BYTES {
                 Check {
                     status: CheckStatus::Warning,
-                    detail: format!(
-                        "Queda poco espacio: {} libres, {} de grabación. Libera espacio o \
-                         elige otra carpeta.",
-                        format_bytes(free),
-                        hours
+                    detail: trf!(
+                        es: "Queda poco espacio: {size} libres, {hours} de grabación. Libera \
+                         espacio o elige otra carpeta.",
+                        en: "Low on space: {size} free, {hours} of recording. Free up space or \
+                         choose another folder."
                     ),
                     ..base
                 }
             } else {
                 Check {
-                    detail: format!(
-                        "Hay {} libres: caben {} de grabación.",
-                        format_bytes(free),
-                        hours
+                    detail: trf!(
+                        es: "Hay {size} libres: caben {hours} de grabación.",
+                        en: "{size} free: room for {hours} of recording."
                     ),
                     ..base
                 }
@@ -838,7 +993,7 @@ fn ollama_check(ollama: &OllamaProbe, config: &HealthConfig) -> Check {
         id: CheckId::Ollama,
         group: CheckGroup::Ai,
         status: CheckStatus::Ok,
-        title: "IA local (Ollama)".to_string(),
+        title: tr!(es: "IA local (Ollama)", en: "Local AI (Ollama)").to_string(),
         detail: String::new(),
         optional: true,
         fix: None,
@@ -850,26 +1005,34 @@ fn ollama_check(ollama: &OllamaProbe, config: &HealthConfig) -> Check {
     match (ollama.reachable, ollama.models.len()) {
         (false, _) => Check {
             status: CheckStatus::Missing,
-            detail: "No está instalado o no está en marcha. Es opcional: sirve para mejorar \
-                     el texto y crear resúmenes con IA, sin salir de tu equipo."
-                .to_string(),
+            detail: tr!(
+                es: "No está instalado o no está en marcha. Es opcional: sirve para mejorar \
+                     el texto y crear resúmenes con IA, sin salir de tu equipo.",
+                en: "Not installed or not running. It is optional: it improves the text and \
+                     writes AI summaries without leaving your computer."
+            )
+            .to_string(),
             fix: Some(FixAction::OpenOllamaDownload),
             ..base
         },
         (true, 0) => Check {
             status: CheckStatus::Warning,
-            detail: "Ollama funciona, pero no tiene modelos. Instala uno (por ejemplo, \
-                     llama3.2) para crear resúmenes."
-                .to_string(),
+            detail: tr!(
+                es: "Ollama funciona, pero no tiene modelos. Instala uno (por ejemplo, \
+                     llama3.2) para crear resúmenes.",
+                en: "Ollama works, but has no models. Install one (for example, llama3.2) to \
+                     write summaries."
+            )
+            .to_string(),
             fix: Some(FixAction::OpenOllamaDownload),
             ..base
         },
-        (true, 1) => Check {
-            detail: "Funciona con 1 modelo instalado.".to_string(),
-            ..base
-        },
         (true, n) => Check {
-            detail: format!("Funciona con {} modelos instalados.", n),
+            detail: trn!(
+                n,
+                es: ["Funciona con {n} modelo instalado.", "Funciona con {n} modelos instalados."],
+                en: ["Works with {n} installed model.", "Works with {n} installed models."]
+            ),
             ..base
         },
     }
@@ -880,7 +1043,7 @@ fn embedded_check(model: &str, installed: bool, cpu_only: bool, engine: &EngineP
         id: CheckId::Ai,
         group: CheckGroup::Ai,
         status: CheckStatus::Ok,
-        title: "IA integrada".to_string(),
+        title: tr!(es: "IA integrada", en: "Integrated AI").to_string(),
         detail: String::new(),
         optional: true,
         fix: None,
@@ -889,10 +1052,15 @@ fn embedded_check(model: &str, installed: bool, cpu_only: bool, engine: &EngineP
     if !installed {
         return Check {
             status: CheckStatus::Missing,
-            detail: format!(
-                "Falta descargar el modelo «{model}». Es opcional: sirve para crear \
-                 resúmenes, tareas y decisiones sin salir de tu equipo."
-            ),
+            detail: {
+                let model = quoted(model);
+                trf!(
+                    es: "Falta descargar el modelo {model}. Es opcional: sirve para crear \
+                     resúmenes, tareas y decisiones sin salir de tu equipo.",
+                    en: "The model {model} still needs to be downloaded. It is optional: it \
+                     writes summaries, tasks and decisions without leaving your computer."
+                )
+            },
             fix: Some(FixAction::OpenAiSettings),
             ..base
         };
@@ -900,9 +1068,13 @@ fn embedded_check(model: &str, installed: bool, cpu_only: bool, engine: &EngineP
     if engine.path.is_none() {
         return Check {
             status: CheckStatus::Missing,
-            detail: "Falta el motor de la IA integrada en esta instalación. Reinstala \
-                     Scrivano o elige otro proveedor en Ajustes → IA."
-                .to_string(),
+            detail: tr!(
+                es: "Falta el motor de la IA integrada en esta instalación. Reinstala \
+                     Scrivano o elige otro proveedor en Ajustes → IA.",
+                en: "This installation is missing the integrated AI engine. Reinstall \
+                     Scrivano or choose another provider in Settings > AI."
+            )
+            .to_string(),
             fix: Some(FixAction::OpenAiSettings),
             ..base
         };
@@ -910,19 +1082,29 @@ fn embedded_check(model: &str, installed: bool, cpu_only: bool, engine: &EngineP
     if !engine.started {
         return Check {
             status: CheckStatus::Warning,
-            detail: "El motor de la IA integrada no arranca en este equipo. Prueba «Usar solo \
-                     el procesador» o elige otro proveedor en Ajustes → IA."
-                .to_string(),
+            detail: tr!(
+                es: "El motor de la IA integrada no arranca en este equipo. Prueba «Usar solo \
+                     el procesador» o elige otro proveedor en Ajustes → IA.",
+                en: "The integrated AI engine does not start on this computer. Try \
+                     \"Use the processor only\" or choose another provider in Settings > AI."
+            )
+            .to_string(),
             fix: Some(FixAction::OpenAiSettings),
             ..base
         };
     }
     let place = match (&engine.gpu, cpu_only) {
-        (Some(gpu), false) => format!("en la tarjeta gráfica ({gpu})"),
-        _ => "en el procesador".to_string(),
+        (Some(gpu), false) => {
+            trf!(es: "en la tarjeta gráfica ({gpu})", en: "on the graphics card ({gpu})")
+        }
+        _ => tr!(es: "en el procesador", en: "on the processor").to_string(),
     };
+    let model = quoted(model);
     Check {
-        detail: format!("Lista: «{model}» funcionará {place}."),
+        detail: trf!(
+            es: "Lista: {model} funcionará {place}.",
+            en: "Ready: {model} will run {place}."
+        ),
         ..base
     }
 }
@@ -932,7 +1114,7 @@ fn server_check(host: &str, port: u16, model: &str, reachable: bool) -> Check {
         id: CheckId::Ai,
         group: CheckGroup::Ai,
         status: CheckStatus::Ok,
-        title: "Servidor local de IA".to_string(),
+        title: tr!(es: "Servidor local de IA", en: "Local AI server").to_string(),
         detail: String::new(),
         optional: true,
         fix: Some(FixAction::OpenAiSettings),
@@ -941,19 +1123,29 @@ fn server_check(host: &str, port: u16, model: &str, reachable: bool) -> Check {
     match (reachable, model.trim().is_empty()) {
         (false, _) => Check {
             status: CheckStatus::Missing,
-            detail: "El servidor local no responde. Ponlo en marcha o revisa su dirección en \
-                     Ajustes → IA."
-                .to_string(),
+            detail: tr!(
+                es: "El servidor local no responde. Ponlo en marcha o revisa su dirección en \
+                     Ajustes → IA.",
+                en: "The local server does not answer. Start it or check its address in \
+                     Settings > AI."
+            )
+            .to_string(),
             ..base
         },
         (true, true) => Check {
             status: CheckStatus::Warning,
-            detail: "El servidor responde, pero falta elegir el modelo en Ajustes → IA."
-                .to_string(),
+            detail: tr!(
+                es: "El servidor responde, pero falta elegir el modelo en Ajustes → IA.",
+                en: "The server answers, but no model is chosen yet in Settings > AI."
+            )
+            .to_string(),
             ..base
         },
         (true, false) => Check {
-            detail: format!("Funciona con el modelo «{}».", model.trim()),
+            detail: {
+                let model = quoted(model.trim());
+                trf!(es: "Funciona con el modelo {model}.", en: "Works with the model {model}.")
+            },
             fix: None,
             ..base
         },
@@ -1128,6 +1320,8 @@ impl HealthProbe for FakeProbe {
                 Vec::new()
             } else {
                 vec![
+                    // Simulated device names, shown as the system would report them.
+                    // i18n-ignore
                     device("Micrófono interno", "alsa_input.pci.analog-stereo", true),
                     device("Auriculares USB", "alsa_input.usb-headset.mono", true),
                 ]
@@ -1596,11 +1790,11 @@ mod tests {
     #[test]
     fn plug_specs_have_settings_labels() {
         assert_eq!(
-            plug_spec("audio-record").map(|s| s.settings_label),
+            plug_spec("audio-record").map(|s| s.settings_label()),
             Some("Grabar sonidos")
         );
         assert_eq!(
-            plug_spec("pulseaudio").map(|s| s.settings_label),
+            plug_spec("pulseaudio").map(|s| s.settings_label()),
             Some("Reproducir y grabar sonidos")
         );
         assert!(plug_spec("x11").is_none());
@@ -1644,5 +1838,56 @@ mod tests {
         assert!(SystemProbe
             .model_file(&dir.path().join("nope.bin"))
             .is_none());
+    }
+
+    #[test]
+    fn texts_are_translated_to_english() {
+        use crate::i18n::{with_lang, Lang};
+        with_lang(Lang::En, || {
+            assert_eq!(summary_label(0), "All set");
+            assert_eq!(summary_label(1), "1 issue to review");
+            assert_eq!(summary_label(3), "3 issues to review");
+            assert_eq!(format_hours(0.4), "less than 1 hour");
+            assert_eq!(format_hours(1.74), "about 1.7 hours");
+            assert_eq!(format_bytes(1_200_000_000), "1.2 GB");
+            assert_eq!(
+                free_space_label(120_000_000_000),
+                "Free space: 120 GB (about 173 hours of recording)"
+            );
+            assert_eq!(
+                plug_spec("audio-record").map(|s| s.settings_label()),
+                Some("Record audio")
+            );
+            assert_eq!(CheckGroup::Ai.label(), "Optional AI");
+
+            let report = run_checks(&fake("ok"), &config());
+            let mic = report.get(CheckId::Microphone).expect("mic");
+            assert_eq!(mic.detail, "Found 2: \"Micrófono interno\" and others.");
+            let ollama = report.get(CheckId::Ollama).expect("ollama");
+            assert_eq!(ollama.detail, "Works with 2 installed models.");
+            let ai = run_checks(&fake("ok"), &embedded(true, true));
+            assert_eq!(
+                ai.get(CheckId::Ai).expect("ai").detail,
+                "Ready: \"Qwen 3.5 4B\" will run on the processor."
+            );
+        });
+    }
+
+    #[test]
+    fn ollama_model_count_uses_singular_for_one() {
+        let one = OllamaProbe {
+            reachable: true,
+            models: vec!["llama3.2".to_string()],
+        };
+        assert_eq!(
+            ollama_check(&one, &config()).detail,
+            "Funciona con 1 modelo instalado."
+        );
+        crate::i18n::with_lang(crate::i18n::Lang::En, || {
+            assert_eq!(
+                ollama_check(&one, &config()).detail,
+                "Works with 1 installed model."
+            );
+        });
     }
 }

@@ -208,6 +208,7 @@ fn notebook_end_to_end_with_real_models() {
                 &context,
                 &titles,
                 &speaker,
+                "español",
             )
             .unwrap_or_else(|e| {
                 println!("ask error: {e}");

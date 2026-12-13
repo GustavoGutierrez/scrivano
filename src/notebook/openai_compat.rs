@@ -95,9 +95,13 @@ impl OpenAiCompatibleBackend {
         }
         self.models()?.into_iter().next().ok_or_else(|| {
             LlmError::Blocked(
-                "El servidor local no tiene ningún modelo cargado. Carga uno en el servidor \
-                 y vuelve a intentarlo."
-                    .to_string(),
+                tr!(
+                    es: "El servidor local no tiene ningún modelo cargado. Carga uno en el servidor \
+                 y vuelve a intentarlo.",
+                    en: "The local server has no model loaded. Load one on the server and try \
+                     again."
+                )
+                .to_string(),
             )
         })
     }

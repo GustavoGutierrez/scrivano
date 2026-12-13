@@ -52,10 +52,14 @@ pub enum Tier {
 pub struct CatalogModel {
     /// Stable identifier (settings, measurements).
     pub id: &'static str,
-    /// Name people read.
+    /// Name people read, in Spanish (see [`CatalogModel::display_name`]).
     pub name: &'static str,
-    /// One sentence in plain Spanish.
+    /// [`name`](Self::name) in English.
+    pub name_en: &'static str,
+    /// One sentence in plain Spanish (see [`CatalogModel::description`]).
     pub about: &'static str,
+    /// [`about`](Self::about) in English.
+    pub about_en: &'static str,
     pub engine: Engine,
     pub tier: Tier,
     /// Hugging Face repository (`owner/name`).
@@ -94,6 +98,22 @@ impl CatalogModel {
         self.tier != Tier::Legacy
     }
 
+    /// Name in the interface language.
+    pub fn display_name(&self) -> &'static str {
+        match crate::i18n::lang() {
+            crate::i18n::Lang::Es => self.name,
+            crate::i18n::Lang::En => self.name_en,
+        }
+    }
+
+    /// One plain sentence about the model, in the interface language.
+    pub fn description(&self) -> &'static str {
+        match crate::i18n::lang() {
+            crate::i18n::Lang::Es => self.about,
+            crate::i18n::Lang::En => self.about_en,
+        }
+    }
+
     /// "MIT", "Apache 2.0": the license for people.
     pub fn license_label(&self) -> String {
         match self.license {
@@ -109,7 +129,9 @@ pub const CATALOG: [CatalogModel; 7] = [
     CatalogModel {
         id: "whisper-large-v3-turbo-q5_0",
         name: "Large v3 Turbo",
-        about: "Muy preciso y rápido. La mejor opción para casi todos los equipos.",
+        name_en: "Large v3 Turbo",
+        about: "Muy preciso y rápido. La mejor opción para casi todos los equipos.", // i18n-ignore
+        about_en: "Very accurate and fast. The best choice for almost any computer.",
         engine: Engine::WhisperCpp,
         tier: Tier::Recommended,
         repo: "ggerganov/whisper.cpp",
@@ -122,22 +144,26 @@ pub const CATALOG: [CatalogModel; 7] = [
     },
     CatalogModel {
         id: "whisper-large-v3-turbo-q8_0",
-        name: "Large v3 Turbo (máxima calidad)",
-        about: "Algo más fiel que el recomendado, pero ocupa más y tarda un poco más.",
+        name: "Large v3 Turbo (máxima calidad)", // i18n-ignore
+        name_en: "Large v3 Turbo (best quality)",
+        about: "Algo más fiel que el recomendado, pero ocupa más y tarda un poco más.", // i18n-ignore
+        about_en: "A bit more faithful than the recommended one, but larger and a little slower.",
         engine: Engine::WhisperCpp,
         tier: Tier::Quality,
         repo: "ggerganov/whisper.cpp",
         commit: "5359861c739e955e79d9a303bcbc70fb988958b1",
         file: "ggml-large-v3-turbo-q8_0.bin",
         bytes: 874_188_075,
-        sha256: "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1",
+        sha256: "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1", // i18n-ignore
         license: "mit",
         min_ram: 6 * GB,
     },
     CatalogModel {
         id: "whisper-small-q5_1",
         name: "Small",
-        about: "Ligero, para equipos con poca memoria y sin tarjeta gráfica. Comete más errores.",
+        name_en: "Small",
+        about: "Ligero, para equipos con poca memoria y sin tarjeta gráfica. Comete más errores.", // i18n-ignore
+        about_en: "Light, for computers with little memory and no graphics card. Makes more mistakes.",
         engine: Engine::WhisperCpp,
         tier: Tier::Light,
         repo: "ggerganov/whisper.cpp",
@@ -151,7 +177,9 @@ pub const CATALOG: [CatalogModel; 7] = [
     CatalogModel {
         id: "whisper-medium-q5_0",
         name: "Medium",
-        about: "El modelo de versiones anteriores de Scrivano.",
+        name_en: "Medium",
+        about: "El modelo de versiones anteriores de Scrivano.", // i18n-ignore
+        about_en: "The model used by earlier versions of Scrivano.",
         engine: Engine::WhisperCpp,
         tier: Tier::Legacy,
         repo: "ggerganov/whisper.cpp",
@@ -165,7 +193,9 @@ pub const CATALOG: [CatalogModel; 7] = [
     CatalogModel {
         id: "qwen3.5-4b-q4_k_m",
         name: "Qwen 3.5 4B",
-        about: "Buen equilibrio entre calidad y velocidad para resúmenes y tareas. Necesita unos 5 GB de memoria.",
+        name_en: "Qwen 3.5 4B",
+        about: "Buen equilibrio entre calidad y velocidad para resúmenes y tareas. Necesita unos 5 GB de memoria.", // i18n-ignore
+        about_en: "Good balance of quality and speed for summaries and tasks. Needs about 5 GB of memory.",
         engine: Engine::LlamaCpp,
         tier: Tier::Recommended,
         repo: "unsloth/Qwen3.5-4B-GGUF",
@@ -179,7 +209,9 @@ pub const CATALOG: [CatalogModel; 7] = [
     CatalogModel {
         id: "gemma-4-e4b-it-q4_k_m",
         name: "Gemma 4 E4B",
-        about: "Redacta bien e inventa menos, pero ocupa más: unos 5 GB en la tarjeta gráfica u 8 GB de memoria.",
+        name_en: "Gemma 4 E4B",
+        about: "Redacta bien e inventa menos, pero ocupa más: unos 5 GB en la tarjeta gráfica u 8 GB de memoria.", // i18n-ignore
+        about_en: "Writes well and makes up less, but is larger: about 5 GB on the graphics card or 8 GB of memory.",
         engine: Engine::LlamaCpp,
         tier: Tier::Quality,
         repo: "unsloth/gemma-4-E4B-it-GGUF",
@@ -193,7 +225,9 @@ pub const CATALOG: [CatalogModel; 7] = [
     CatalogModel {
         id: "qwen3.5-2b-q4_k_m",
         name: "Qwen 3.5 2B",
-        about: "Ligero, para equipos con menos de 8 GB de memoria. Comete más errores.",
+        name_en: "Qwen 3.5 2B",
+        about: "Ligero, para equipos con menos de 8 GB de memoria. Comete más errores.", // i18n-ignore
+        about_en: "Light, for computers with less than 8 GB of memory. Makes more mistakes.",
         engine: Engine::LlamaCpp,
         tier: Tier::Light,
         repo: "unsloth/Qwen3.5-2B-GGUF",

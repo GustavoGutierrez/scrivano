@@ -99,11 +99,21 @@ impl TrackKind {
         }
     }
 
-    /// Voice label stored with transcript segments (spec §7 "Voces").
+    /// Voice label stored with transcript segments (spec §7 "Voces"). This is data (a
+    /// voice key saved in the library), always in Spanish: show
+    /// [`display_label`](Self::display_label) instead.
     pub fn speaker_label(self) -> &'static str {
         match self {
-            TrackKind::Mic => "Micrófono",
-            TrackKind::System => "Sistema",
+            TrackKind::Mic => "Micrófono",  // i18n-ignore
+            TrackKind::System => "Sistema", // i18n-ignore
+        }
+    }
+
+    /// Name of the track in the interface language ("Micrófono" / "Microphone").
+    pub fn display_label(self) -> &'static str {
+        match self {
+            TrackKind::Mic => crate::tr!(es: "Micrófono", en: "Microphone"),
+            TrackKind::System => crate::tr!(es: "Sistema", en: "System audio"),
         }
     }
 }
@@ -148,9 +158,9 @@ impl CaptureMode {
     /// Plain-Spanish label used by the segmented control.
     pub fn label(self) -> &'static str {
         match self {
-            CaptureMode::MicAndSystem => "Micrófono + sistema",
-            CaptureMode::MicOnly => "Solo micrófono",
-            CaptureMode::SystemOnly => "Solo sistema",
+            CaptureMode::MicAndSystem => crate::tr!(es: "Micrófono + sistema", en: "Mic + system"),
+            CaptureMode::MicOnly => crate::tr!(es: "Solo micrófono", en: "Mic only"),
+            CaptureMode::SystemOnly => crate::tr!(es: "Solo sistema", en: "System only"),
         }
     }
 
@@ -265,6 +275,18 @@ mod tests {
         assert_eq!(TrackKind::Mic.speaker_label(), "Micrófono");
         assert_eq!(TrackKind::System.speaker_label(), "Sistema");
         assert_eq!(TrackKind::from_key("other"), None);
+    }
+
+    #[test]
+    fn display_labels_follow_the_language_but_stored_keys_do_not() {
+        use crate::i18n::{with_lang, Lang};
+        with_lang(Lang::En, || {
+            assert_eq!(TrackKind::Mic.display_label(), "Microphone");
+            assert_eq!(TrackKind::System.display_label(), "System audio");
+            assert_eq!(TrackKind::Mic.speaker_label(), "Micrófono");
+            assert_eq!(CaptureMode::MicOnly.label(), "Mic only");
+        });
+        assert_eq!(TrackKind::Mic.display_label(), "Micrófono");
     }
 
     #[test]

@@ -30,27 +30,51 @@ pub struct ChatRequest {
     pub num_ctx: Option<usize>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+/// A failed model call. `Display` is the message shown to the person, in the active
+/// interface language (`Blocked` and `Embedded` carry text already written in it).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LlmError {
-    #[error("No se pudo conectar con la IA local. Comprueba que Ollama está en marcha.")]
     Unreachable,
-    #[error("La IA respondió con un error ({0}).")]
     Http(u16),
-    #[error("La IA devolvió una respuesta que no se pudo leer.")]
     BadResponse,
-    #[error("Cancelaste el envío al proveedor remoto.")]
     Declined,
-    #[error("{0}")]
     Blocked(String),
     /// The embedded AI (sidecar) failed; the text explains what to do.
-    #[error("{0}")]
     Embedded(String),
-    #[error(
-        "No se pudo conectar con el servidor local de IA. Comprueba que está en marcha y su \
-         dirección en Ajustes → IA."
-    )]
     ServerUnreachable,
 }
+
+impl std::fmt::Display for LlmError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LlmError::Unreachable => f.write_str(tr!(
+                es: "No se pudo conectar con la IA local. Comprueba que Ollama está en marcha.",
+                en: "Could not connect to the local AI. Check that Ollama is running."
+            )),
+            LlmError::Http(code) => f.write_str(&trf!(
+                es: "La IA respondió con un error ({code}).",
+                en: "The AI answered with an error ({code})."
+            )),
+            LlmError::BadResponse => f.write_str(tr!(
+                es: "La IA devolvió una respuesta que no se pudo leer.",
+                en: "The AI returned an answer that could not be read."
+            )),
+            LlmError::Declined => f.write_str(tr!(
+                es: "Cancelaste el envío al proveedor remoto.",
+                en: "You cancelled sending to the remote provider."
+            )),
+            LlmError::Blocked(text) | LlmError::Embedded(text) => f.write_str(text),
+            LlmError::ServerUnreachable => f.write_str(tr!(
+                es: "No se pudo conectar con el servidor local de IA. Comprueba que está en marcha y su \
+         dirección en Ajustes → IA.",
+                en: "Could not connect to the local AI server. Check that it is running and its \
+                 address in Settings > AI."
+            )),
+        }
+    }
+}
+
+impl std::error::Error for LlmError {}
 
 /// A language model that answers with JSON following a schema.
 pub trait TextGenerator: Send + Sync {
@@ -127,15 +151,23 @@ pub fn check_endpoint(host: &str, port: u16, allow_remote: bool) -> Result<Endpo
         && (bare.parse::<IpAddr>().is_ok() || !bare.contains(':'));
     if !well_formed || port == 0 {
         return Err(LlmError::Blocked(
-            "La dirección de la IA no es válida. Revisa Ajustes → IA local.".to_string(),
+            tr!(
+                es: "La dirección de la IA no es válida. Revisa Ajustes → IA local.",
+                en: "The AI address is not valid. Check Settings > Local AI."
+            )
+            .to_string(),
         ));
     }
     let remote = !is_loopback_host(bare);
     if remote && !allow_remote {
         return Err(LlmError::Blocked(
-            "La IA está configurada en otro equipo. Por privacidad solo se usa la IA de este \
-             equipo, salvo que actives «Proveedor remoto» en Ajustes → IA local."
-                .to_string(),
+            tr!(
+                es: "La IA está configurada en otro equipo. Por privacidad solo se usa la IA de este \
+             equipo, salvo que actives «Proveedor remoto» en Ajustes → IA local.",
+                en: "The AI is set up on another computer. For privacy only this computer's AI \
+                 is used, unless you turn on \"Remote provider\" in Settings > Local AI."
+            )
+            .to_string(),
         ));
     }
     Ok(Endpoint {
@@ -218,9 +250,11 @@ impl OllamaBackend {
 
     fn check_model(&self, model: &str) -> Result<(), LlmError> {
         if !self.endpoint.remote && is_cloud_model(model) {
-            return Err(LlmError::Blocked(format!(
-                "«{model}» funciona en la nube de Ollama y enviaría el texto fuera de tu equipo. \
-                 Elige un modelo instalado en Ajustes → IA local."
+            return Err(LlmError::Blocked(trf!(
+                es: "«{model}» funciona en la nube de Ollama y enviaría el texto fuera de tu equipo. \
+                 Elige un modelo instalado en Ajustes → IA local.",
+                en: "\"{model}\" runs in Ollama's cloud and would send the text off your \
+                 computer. Choose an installed model in Settings > Local AI."
             )));
         }
         Ok(())
@@ -418,19 +452,30 @@ impl ModelAdvice {
     /// One plain sentence for the model picker.
     pub fn hint(self) -> &'static str {
         match self {
-            ModelAdvice::Recommended => "Recomendado: buen equilibrio entre calidad y velocidad.",
-            ModelAdvice::Small => {
-                "Modelo pequeño: es rápido, pero se equivoca más con tareas y decisiones. \
-                 Mejor uno de 7B o más."
-            }
-            ModelAdvice::Thinking => {
-                "Este modelo «piensa» antes de responder: tarda bastante más. Mejor uno sin \
-                 razonamiento de 7B o más."
-            }
-            ModelAdvice::Cloud => {
-                "Funciona en la nube de Ollama: enviaría el texto fuera de tu equipo."
-            }
-            ModelAdvice::Unknown => "No se sabe su tamaño. Se recomiendan modelos de 7B o más.",
+            ModelAdvice::Recommended => tr!(
+                es: "Recomendado: buen equilibrio entre calidad y velocidad.",
+                en: "Recommended: a good balance of quality and speed."
+            ),
+            ModelAdvice::Small => tr!(
+                es: "Modelo pequeño: es rápido, pero se equivoca más con tareas y decisiones. \
+                 Mejor uno de 7B o más.",
+                en: "Small model: fast, but makes more mistakes with tasks and decisions. \
+                 Better one of 7B or more."
+            ),
+            ModelAdvice::Thinking => tr!(
+                es: "Este modelo «piensa» antes de responder: tarda bastante más. Mejor uno sin \
+                 razonamiento de 7B o más.",
+                en: "This model \"thinks\" before answering: it takes much longer. Better a \
+                 non-reasoning one of 7B or more."
+            ),
+            ModelAdvice::Cloud => tr!(
+                es: "Funciona en la nube de Ollama: enviaría el texto fuera de tu equipo.",
+                en: "Runs in Ollama's cloud: it would send the text off your computer."
+            ),
+            ModelAdvice::Unknown => tr!(
+                es: "No se sabe su tamaño. Se recomiendan modelos de 7B o más.",
+                en: "Its size is unknown. Models of 7B or more are recommended."
+            ),
         }
     }
 }

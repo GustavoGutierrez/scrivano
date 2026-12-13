@@ -8,13 +8,14 @@ use chrono::{Duration, NaiveDateTime};
 /// Format of `recordings.deleted_at` (SQLite `datetime('now', 'localtime')`).
 const DELETED_AT_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 
-/// Choices offered for the retention (0 = off).
+/// Choices offered for the retention (0 = off). The texts are the Spanish reference:
+/// show them through [`retention_label`], which follows the interface language.
 pub const RETENTION_CHOICES: [(u32, &str); 5] = [
-    (0, "Nunca"),
-    (7, "Tras 7 días"),
-    (30, "Tras 30 días"),
-    (90, "Tras 90 días"),
-    (365, "Tras 1 año"),
+    (0, "Nunca"),         // i18n-ignore
+    (7, "Tras 7 días"),   // i18n-ignore
+    (30, "Tras 30 días"), // i18n-ignore
+    (90, "Tras 90 días"), // i18n-ignore
+    (365, "Tras 1 año"),  // i18n-ignore
 ];
 
 /// Ids of trashed recordings older than `days` at `now`. `days == 0` purges nothing.
@@ -33,12 +34,17 @@ pub fn expired(trashed: &[(i64, Option<&str>)], now: NaiveDateTime, days: u32) -
         .collect()
 }
 
-/// Label of a retention value ("Tras 30 días").
+/// Label of a retention value ("Tras 30 días"), in the interface language.
 pub fn retention_label(days: u32) -> String {
-    RETENTION_CHOICES
-        .iter()
-        .find(|(d, _)| *d == days)
-        .map_or_else(|| format!("Tras {days} días"), |(_, l)| (*l).to_string())
+    match days {
+        0 => tr!(es: "Nunca", en: "Never").to_string(),
+        365 => tr!(es: "Tras 1 año", en: "After 1 year").to_string(),
+        _ => trn!(
+            days,
+            es: ["Tras {days} día", "Tras {days} días"],
+            en: ["After {days} day", "After {days} days"],
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -77,5 +83,13 @@ mod tests {
         assert_eq!(retention_label(0), "Nunca");
         assert_eq!(retention_label(30), "Tras 30 días");
         assert_eq!(retention_label(12), "Tras 12 días");
+        for (days, label) in RETENTION_CHOICES {
+            assert_eq!(retention_label(days), label);
+        }
+        crate::i18n::with_lang(crate::i18n::Lang::En, || {
+            assert_eq!(retention_label(0), "Never");
+            assert_eq!(retention_label(30), "After 30 days");
+            assert_eq!(retention_label(1), "After 1 day");
+        });
     }
 }

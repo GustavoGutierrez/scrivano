@@ -33,10 +33,12 @@ pub enum ItemKind {
 impl ItemKind {
     pub fn label(self) -> &'static str {
         match self {
-            ItemKind::PendingTask => "Tareas pendientes",
-            ItemKind::ChangedDecision => "Decisiones que cambiaron",
-            ItemKind::OpenProposal => "Propuestas sin decidir",
-            ItemKind::OpenQuestion => "Preguntas abiertas",
+            ItemKind::PendingTask => tr!(es: "Tareas pendientes", en: "Pending tasks"),
+            ItemKind::ChangedDecision => {
+                tr!(es: "Decisiones que cambiaron", en: "Decisions that changed")
+            }
+            ItemKind::OpenProposal => tr!(es: "Propuestas sin decidir", en: "Undecided proposals"),
+            ItemKind::OpenQuestion => tr!(es: "Preguntas abiertas", en: "Open questions"),
         }
     }
 }
@@ -101,7 +103,9 @@ fn valid_decisions(conn: &Connection, recording_id: i64) -> Result<Vec<DecisionI
 fn task_detail(task: &ActionRow) -> Option<String> {
     let parts: Vec<String> = [
         task.owner.clone(),
-        task.due_text.clone().map(|d| format!("fecha dicha: {d}")),
+        task.due_text
+            .clone()
+            .map(|d| trf!(es: "fecha dicha: {d}", en: "date said: {d}")),
     ]
     .into_iter()
     .flatten()
@@ -133,9 +137,15 @@ pub fn prepare(db: &Database, project: &str) -> Result<Agenda> {
                     kind: ItemKind::ChangedDecision,
                     topic: decision.text.clone(),
                     detail: Some(match (&decision.replaces, decision.state) {
-                        (Some(old), _) => format!("Reemplaza: {old}"),
-                        (None, DecisionState::Descartada) => "Se descartó".to_string(),
-                        _ => "Cambió respecto a una reunión anterior".to_string(),
+                        (Some(old), _) => trf!(es: "Reemplaza: {old}", en: "Replaces: {old}"),
+                        (None, DecisionState::Descartada) => {
+                            tr!(es: "Se descartó", en: "Discarded").to_string()
+                        }
+                        _ => tr!(
+                            es: "Cambió respecto a una reunión anterior",
+                            en: "Changed since an earlier meeting"
+                        )
+                        .to_string(),
                     }),
                     source: source(meeting, evidence),
                 }),
@@ -174,9 +184,16 @@ pub fn prepare(db: &Database, project: &str) -> Result<Agenda> {
 
 /// The agenda as Markdown (copy / export).
 pub fn to_markdown(agenda: &Agenda) -> String {
-    let mut out = format!(
-        "# Seguimiento · {}\n\n_{} reuniones revisadas. Borrador: revísalo antes de enviarlo._\n",
-        agenda.project, agenda.meetings
+    let project = &agenda.project;
+    let count = agenda.meetings;
+    let reviewed = trn!(
+        count,
+        es: ["{count} reunión revisada", "{count} reuniones revisadas"],
+        en: ["{count} meeting reviewed", "{count} meetings reviewed"]
+    );
+    let mut out = trf!(
+        es: "# Seguimiento · {project}\n\n_{reviewed}. Borrador: revísalo antes de enviarlo._\n",
+        en: "# Follow-up · {project}\n\n_{reviewed}. Draft: review it before sending._\n"
     );
     for kind in [
         ItemKind::PendingTask,
@@ -198,7 +215,10 @@ pub fn to_markdown(agenda: &Agenda) -> String {
         }
     }
     if agenda.items.is_empty() {
-        out.push_str("\nNo hay tareas confirmadas pendientes ni decisiones abiertas.\n");
+        out.push_str(tr!(
+            es: "\nNo hay tareas confirmadas pendientes ni decisiones abiertas.\n",
+            en: "\nNo pending confirmed tasks or open decisions.\n"
+        ));
     }
     out
 }
@@ -332,5 +352,25 @@ mod tests {
         assert!(md.contains("## Tareas pendientes\n\n- [ ] Preparar la etiqueta"));
         assert!(md.contains("— Sprint 2"));
         assert!(!md.contains("Beta"));
+    }
+
+    #[test]
+    fn markdown_follows_the_interface_language() {
+        use crate::i18n::{with_lang, Lang};
+        let agenda = Agenda {
+            project: "Beta".into(),
+            meetings: 1,
+            items: Vec::new(),
+        };
+        let md = with_lang(Lang::En, || to_markdown(&agenda));
+        assert!(md.starts_with("# Follow-up · Beta\n\n_1 meeting reviewed. Draft:"));
+        assert!(md.contains("No pending confirmed tasks or open decisions."));
+        let es = with_lang(Lang::Es, || {
+            to_markdown(&Agenda {
+                meetings: 2,
+                ..agenda.clone()
+            })
+        });
+        assert!(es.contains("_2 reuniones revisadas. Borrador:"));
     }
 }

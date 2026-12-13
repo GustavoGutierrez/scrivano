@@ -24,22 +24,44 @@ use super::theme::*;
 use super::{truncate_ui_text, App};
 
 /// "Tamaño del contexto" choices (0 = what the model declares).
-const CONTEXT_CHOICES: [(u32, &str); 5] = [
-    (0, "Automático (lo que indique el modelo)"),
-    (4_096, "4.096 tokens (equipos con poca memoria)"),
-    (8_192, "8.192 tokens"),
-    (16_384, "16.384 tokens"),
-    (32_768, "32.768 tokens (reuniones largas, más memoria)"),
-];
+fn context_choices() -> [(u32, &'static str); 5] {
+    [
+        (
+            0,
+            tr!(
+                es: "Automático (lo que indique el modelo)",
+                en: "Automatic (what the model says)"
+            ),
+        ),
+        (
+            4_096,
+            tr!(
+                es: "4.096 tokens (equipos con poca memoria)",
+                en: "4,096 tokens (computers with little memory)"
+            ),
+        ),
+        (8_192, tr!(es: "8.192 tokens", en: "8,192 tokens")),
+        (16_384, tr!(es: "16.384 tokens", en: "16,384 tokens")),
+        (
+            32_768,
+            tr!(
+                es: "32.768 tokens (reuniones largas, más memoria)",
+                en: "32,768 tokens (long meetings, more memory)"
+            ),
+        ),
+    ]
+}
 
 /// "Tiempo máximo por petición" choices, in seconds.
-const TIMEOUT_CHOICES: [(u64, &str); 5] = [
-    (120, "2 minutos"),
-    (300, "5 minutos"),
-    (600, "10 minutos"),
-    (900, "15 minutos"),
-    (1_800, "30 minutos"),
-];
+fn timeout_choices() -> [(u64, &'static str); 5] {
+    [
+        (120, tr!(es: "2 minutos", en: "2 minutes")),
+        (300, tr!(es: "5 minutos", en: "5 minutes")),
+        (600, tr!(es: "10 minutos", en: "10 minutes")),
+        (900, tr!(es: "15 minutos", en: "15 minutes")),
+        (1_800, tr!(es: "30 minutos", en: "30 minutes")),
+    ]
+}
 
 /// Result of "Probar": verdict, device and speed in plain words.
 fn speed_test_result(ui: &mut egui::Ui, test: &SpeedTest) {
@@ -53,24 +75,34 @@ fn speed_test_result(ui: &mut egui::Ui, test: &SpeedTest) {
     let style = IconTextStyle::body(ui.visuals().text_color()).icon_color(color);
     components::icon_text(ui, glyph, test.verdict(), style);
     if let Some(load) = &test.load {
-        ui.label(meta(ui, format!("Funciona en: {}.", load.device_label())));
+        let device = load.device_label();
+        ui.label(meta(
+            ui,
+            trf!(es: "Funciona en: {device}.", en: "Runs on: {device}."),
+        ));
         if load.fell_back_to_cpu {
             ui.label(meta(
                 ui,
-                "La tarjeta gráfica dio un error, así que se usa el procesador.",
+                tr!(
+                    es: "La tarjeta gráfica dio un error, así que se usa el procesador.",
+                    en: "The graphics card gave an error, so the processor is used."
+                ),
             ));
         }
     }
     // About three quarters of a word per token in Spanish.
     let words = (test.tokens_per_second * 0.75).round().max(1.0);
+    let tokens = test.tokens_per_second;
     ui.label(meta(
         ui,
-        format!(
-            "Escribe unas {words:.0} palabras por segundo ({:.0} tokens/s).",
-            test.tokens_per_second
+        trf!(
+            es: "Escribe unas {words:.0} palabras por segundo ({tokens:.0} tokens/s).",
+            en: "Writes about {words:.0} words per second ({tokens:.0} tokens/s)."
         ),
     ));
-    ui.add(egui::Label::new(meta(ui, format!("Respuesta de prueba: «{}»", test.text))).wrap(true));
+    let answer = &test.text;
+    let answer = trf!(es: "Respuesta de prueba: «{answer}»", en: "Test answer: \"{answer}\"");
+    ui.add(egui::Label::new(meta(ui, answer)).wrap(true));
 }
 
 /// Models to offer: those of the last "Probar conexión", else the known names.
@@ -93,7 +125,7 @@ fn known_models(checked: Option<&[InstalledModel]>, names: &[String]) -> Vec<Ins
 fn model_picker(ui: &mut egui::Ui, id: &str, current: &mut String, models: &[InstalledModel]) {
     let width = components::field_width(ui);
     let shown = if current.is_empty() {
-        "Elige un modelo".to_string()
+        tr!(es: "Elige un modelo", en: "Choose a model").to_string()
     } else {
         truncate_ui_text(current, 48)
     };
@@ -106,8 +138,8 @@ fn model_picker(ui: &mut egui::Ui, id: &str, current: &mut String, models: &[Ins
                 .map(|b| format!(" · {}B", format!("{b:.1}").trim_end_matches(".0")))
                 .unwrap_or_default();
             let mark = match llm::model_advice(model) {
-                ModelAdvice::Recommended => " · recomendado",
-                ModelAdvice::Cloud => " · en la nube",
+                ModelAdvice::Recommended => tr!(es: " · recomendado", en: " · recommended"),
+                ModelAdvice::Cloud => tr!(es: " · en la nube", en: " · in the cloud"),
                 _ => "",
             };
             let label = format!("{}{size}{mark}", truncate_ui_text(&model.name, 60));
@@ -136,7 +168,10 @@ fn model_picker(ui: &mut egui::Ui, id: &str, current: &mut String, models: &[Ins
     } else if !current.is_empty() {
         ui.label(meta(
             ui,
-            "Este modelo no aparece entre los instalados. Pulsa «Probar conexión».",
+            tr!(
+                es: "Este modelo no aparece entre los instalados. Pulsa «Probar conexión».",
+                en: "This model is not among the installed ones. Press \"Test connection\"."
+            ),
         ));
     }
 }
@@ -154,9 +189,13 @@ impl App {
             components::card_title_help(
                 ui,
                 icons::SPARKLE,
-                "Proveedor de IA",
-                "Quién escribe los títulos, resúmenes, tareas y decisiones. Todo se hace en \
+                tr!(es: "Proveedor de IA", en: "AI provider"),
+                tr!(
+                    es: "Quién escribe los títulos, resúmenes, tareas y decisiones. Todo se hace en \
                  este equipo: nada sale a internet.",
+                    en: "Who writes the titles, summaries, tasks and decisions. Everything runs on \
+                 this computer: nothing goes to the internet."
+                ),
             );
             ui.add_space(SPACE_8);
             for option in AiProvider::ALL {
@@ -197,10 +236,15 @@ impl App {
             components::card_title_help(
                 ui,
                 icons::CPU,
-                "IA integrada",
-                "Scrivano ejecuta el modelo en tu equipo, sin Ollama y sin internet. Se \
+                tr!(es: "IA integrada", en: "Integrated AI"),
+                tr!(
+                    es: "Scrivano ejecuta el modelo en tu equipo, sin Ollama y sin internet. Se \
                  descarga una vez; usa la tarjeta gráfica si la hay y, si no, el procesador. \
                  Cuando no se usa, libera la memoria.",
+                    en: "Scrivano runs the model on your computer, without Ollama or internet. It is \
+                 downloaded once; it uses the graphics card if there is one, otherwise the \
+                 processor. It frees the memory when not in use."
+                ),
             );
             ui.add_space(SPACE_8);
             let shown = chosen_path
@@ -217,9 +261,11 @@ impl App {
                 components::callout(
                     ui,
                     NoticeKind::Info,
-                    &format!(
-                        "Descarga «{}» (o elige otro modelo) para crear resúmenes, tareas y \
+                    &trf!(
+                        es: "Descarga «{}» (o elige otro modelo) para crear resúmenes, tareas y \
                          decisiones.",
+                        en: "Download \"{}\" (or choose another model) to create summaries, tasks \
+                         and decisions.",
                         chosen.name
                     ),
                 );
@@ -232,30 +278,46 @@ impl App {
             components::card_title_help(
                 ui,
                 icons::GAUGE,
-                "Funcionamiento",
-                "«Probar» carga el modelo y escribe una frase corta para medir la velocidad \
+                tr!(es: "Funcionamiento", en: "How it runs"),
+                tr!(
+                    es: "«Probar» carga el modelo y escribe una frase corta para medir la velocidad \
                  en tu equipo.",
+                    en: "\"Test\" loads the model and writes a short sentence to measure the \
+                 speed on your computer."
+                ),
             );
             components::checkbox(
                 ui,
                 &mut draft.settings.embedded_cpu_only,
-                body("Usar solo el procesador (sin tarjeta gráfica)"),
+                body(tr!(
+                    es: "Usar solo el procesador (sin tarjeta gráfica)",
+                    en: "Use the processor only (no graphics card)"
+                )),
             );
             ui.label(meta(
                 ui,
-                "Actívalo solo si la tarjeta gráfica da problemas: es más lento.",
+                tr!(
+                    es: "Actívalo solo si la tarjeta gráfica da problemas: es más lento.",
+                    en: "Turn it on only if the graphics card causes problems: it is slower."
+                ),
             ));
             ui.add_space(SPACE_12);
             let testing = self.sx.ai_test.is_some();
             ui.horizontal(|ui| {
                 let tip = if chosen_path.is_some() {
-                    "Mide cuánto tarda la IA integrada en este equipo"
+                    tr!(
+                        es: "Mide cuánto tarda la IA integrada en este equipo",
+                        en: "Measures how fast the integrated AI is on this computer"
+                    )
                 } else {
-                    "Descarga antes el modelo elegido"
+                    tr!(
+                        es: "Descarga antes el modelo elegido",
+                        en: "Download the chosen model first"
+                    )
                 };
                 if ui
                     .add(
-                        ActionButton::new(ButtonKind::Secondary, "Probar")
+                        ActionButton::new(ButtonKind::Secondary, tr!(es: "Probar", en: "Test"))
                             .icon(icons::PLAY)
                             .enabled(!testing && chosen_path.is_some())
                             .tooltip(tip),
@@ -270,7 +332,10 @@ impl App {
                     ui.spinner();
                     ui.label(meta(
                         ui,
-                        "Cargando el modelo y escribiendo una frase de prueba…",
+                        tr!(
+                            es: "Cargando el modelo y escribiendo una frase de prueba…",
+                            en: "Loading the model and writing a test sentence…"
+                        ),
                     ));
                 }
             });
@@ -311,7 +376,11 @@ impl App {
                 self.sx.ai_test_result = None;
             }
             Err(_) => {
-                self.sx.ai_test_result = Some(Err("No se pudo iniciar la prueba.".to_string()));
+                self.sx.ai_test_result = Some(Err(tr!(
+                    es: "No se pudo iniciar la prueba.",
+                    en: "Could not start the test."
+                )
+                .to_string()));
             }
         }
     }
@@ -330,13 +399,18 @@ impl App {
             components::card_title_help(
                 ui,
                 icons::PLUGS_CONNECTED,
-                "Servidor local",
-                "Un servidor de IA que ya tengas en este equipo con la API de OpenAI \
+                tr!(es: "Servidor local", en: "Local server"),
+                tr!(
+                    es: "Un servidor de IA que ya tengas en este equipo con la API de OpenAI \
                  (llama-server, LM Studio…). Por privacidad solo se aceptan direcciones de \
                  este equipo.",
+                    en: "An AI server you already have on this computer with the OpenAI API \
+                 (llama-server, LM Studio…). For privacy, only addresses of this computer \
+                 are accepted."
+                ),
             );
             let width = components::field_width(ui);
-            components::field_label(ui, "Dirección");
+            components::field_label(ui, tr!(es: "Dirección", en: "Address"));
             components::text_input(ui, &mut s.openai_host, width);
             if !llm::is_loopback_host(s.openai_host.trim()) && !s.openai_host.trim().is_empty() {
                 let p = palette(ui);
@@ -344,13 +418,17 @@ impl App {
                 components::icon_text(
                     ui,
                     icons::WARNING,
-                    "Esta dirección no es de este equipo: no se usará. Escribe 127.0.0.1 o \
+                    tr!(
+                        es: "Esta dirección no es de este equipo: no se usará. Escribe 127.0.0.1 o \
                      localhost.",
+                        en: "This address is not on this computer: it will not be used. Enter \
+                     127.0.0.1 or localhost."
+                    ),
                     style,
                 );
             }
             ui.add_space(SPACE_8);
-            components::field_label(ui, "Puerto");
+            components::field_label(ui, tr!(es: "Puerto", en: "Port"));
             components::text_input(ui, &mut self.sx.server_port_text, width);
             match self.sx.server_port_text.trim().parse::<u16>() {
                 Ok(port) if port > 0 => s.openai_port = port,
@@ -362,7 +440,10 @@ impl App {
                     components::icon_text(
                         ui,
                         icons::WARNING,
-                        "Escribe un número entre 1 y 65535.",
+                        tr!(
+                            es: "Escribe un número entre 1 y 65535.",
+                            en: "Enter a number from 1 to 65535."
+                        ),
                         style,
                     );
                 }
@@ -370,8 +451,11 @@ impl App {
             ui.add_space(SPACE_8);
             components::field_label_help(
                 ui,
-                "Clave (opcional)",
-                "Solo si tu servidor la pide (por ejemplo, llama-server con --api-key).",
+                tr!(es: "Clave (opcional)", en: "Key (optional)"),
+                tr!(
+                    es: "Solo si tu servidor la pide (por ejemplo, llama-server con --api-key).",
+                    en: "Only if your server asks for one (for example, llama-server with --api-key)."
+                ),
             );
             components::password_input(ui, &mut s.openai_api_key, width);
             ui.add_space(SPACE_12);
@@ -379,10 +463,16 @@ impl App {
             ui.horizontal(|ui| {
                 if ui
                     .add(
-                        ActionButton::new(ButtonKind::Secondary, "Probar conexión")
-                            .icon(icons::PLUGS)
-                            .enabled(!checking && s.openai_port > 0)
-                            .tooltip("Comprueba que el servidor responde y lista sus modelos"),
+                        ActionButton::new(
+                            ButtonKind::Secondary,
+                            tr!(es: "Probar conexión", en: "Test connection"),
+                        )
+                        .icon(icons::PLUGS)
+                        .enabled(!checking && s.openai_port > 0)
+                        .tooltip(tr!(
+                            es: "Comprueba que el servidor responde y lista sus modelos",
+                            en: "Checks that the server answers and lists its models"
+                        )),
                     )
                     .clicked()
                 {
@@ -407,9 +497,17 @@ impl App {
             let listed: Vec<String> = match &self.sx.server_check_result {
                 Some(Ok(check)) => {
                     let p = palette(ui);
-                    let text = format!(
-                        "Conectado con el servidor: {} modelos disponibles.",
-                        check.models.len()
+                    let count = check.models.len();
+                    let text = trn!(
+                        count,
+                        es: [
+                            "Conectado con el servidor: {count} modelo disponible.",
+                            "Conectado con el servidor: {count} modelos disponibles."
+                        ],
+                        en: [
+                            "Connected to the server: {count} model available.",
+                            "Connected to the server: {count} models available."
+                        ]
                     );
                     let style = IconTextStyle::body(ui.visuals().text_color()).icon_color(p.action);
                     components::icon_text(ui, icons::CHECK_CIRCLE, &text, style);
@@ -427,16 +525,19 @@ impl App {
                 }
             }
             ui.add_space(SPACE_12);
-            components::field_label(ui, "Modelo");
+            components::field_label(ui, tr!(es: "Modelo", en: "Model"));
             if listed.is_empty() {
                 components::text_input(ui, &mut s.openai_model, width);
                 ui.label(meta(
                     ui,
-                    "Pulsa «Probar conexión» para ver los modelos del servidor.",
+                    tr!(
+                        es: "Pulsa «Probar conexión» para ver los modelos del servidor.",
+                        en: "Press \"Test connection\" to see the server's models."
+                    ),
                 ));
             } else {
                 let shown = if s.openai_model.is_empty() {
-                    "Elige un modelo".to_string()
+                    tr!(es: "Elige un modelo", en: "Choose a model").to_string()
                 } else {
                     truncate_ui_text(&s.openai_model, 48)
                 };
@@ -474,21 +575,33 @@ impl App {
             components::card_title_help(
                 ui,
                 icons::SPARKLE,
-                "IA local",
-                "Ollama es un programa gratuito que ejecuta IA en tu equipo. Es opcional: \
+                tr!(es: "IA local", en: "Local AI"),
+                tr!(
+                    es: "Ollama es un programa gratuito que ejecuta IA en tu equipo. Es opcional: \
                  crea notas, tareas y decisiones sin enviar nada a internet.",
+                    en: "Ollama is a free program that runs AI on your computer. It is optional: \
+                 it creates notes, tasks and decisions without sending anything to the internet."
+                ),
             );
             let p = palette(ui);
             if self.ollama_available {
-                components::status_badge(ui, "Ollama disponible", p.action);
+                components::status_badge(
+                    ui,
+                    tr!(es: "Ollama disponible", en: "Ollama available"),
+                    p.action,
+                );
             } else {
-                components::status_badge(ui, "Ollama no responde", p.warning);
+                components::status_badge(
+                    ui,
+                    tr!(es: "Ollama no responde", en: "Ollama not responding"),
+                    p.warning,
+                );
                 ui.add_space(SPACE_8);
                 ui.horizontal_wrapped(|ui| {
                     if components::secondary_button(
                         ui,
                         Some(icons::DOWNLOAD_SIMPLE),
-                        "Descargar Ollama",
+                        tr!(es: "Descargar Ollama", en: "Download Ollama"),
                     )
                     .clicked()
                     {
@@ -497,18 +610,29 @@ impl App {
                 });
             }
             ui.add_space(SPACE_12);
-            components::checkbox(ui, &mut s.ollama_enabled, body("Usar la IA local"));
+            components::checkbox(
+                ui,
+                &mut s.ollama_enabled,
+                body(tr!(es: "Usar la IA local", en: "Use local AI")),
+            );
             ui.add_space(SPACE_16);
             components::field_label_help(
                 ui,
-                "Modelo",
-                "Se recomiendan modelos de 7B o más y sin «razonamiento» (thinking): \
+                tr!(es: "Modelo", en: "Model"),
+                tr!(
+                    es: "Se recomiendan modelos de 7B o más y sin «razonamiento» (thinking): \
                  entienden mejor las tareas y decisiones y responden antes.",
+                    en: "Models of 7B or more without \"thinking\" are recommended: \
+                 they understand tasks and decisions better and answer sooner."
+                ),
             );
             if models.is_empty() {
                 ui.label(body_secondary(
                     ui,
-                    "No se conocen modelos instalados. Pulsa «Probar conexión».",
+                    tr!(
+                        es: "No se conocen modelos instalados. Pulsa «Probar conexión».",
+                        en: "No installed models known. Press \"Test connection\"."
+                    ),
                 ));
             } else {
                 model_picker(ui, "ollama_model_settings", &mut s.ollama_model, &models);
@@ -521,14 +645,17 @@ impl App {
             components::card_title_help(
                 ui,
                 icons::PLUGS_CONNECTED,
-                "Conexión",
-                "Solo cámbialo si Ollama funciona en otro puerto o en otro equipo.",
+                tr!(es: "Conexión", en: "Connection"),
+                tr!(
+                    es: "Solo cámbialo si Ollama funciona en otro puerto o en otro equipo.",
+                    en: "Only change it if Ollama runs on another port or another computer."
+                ),
             );
             let width = components::field_width(ui);
-            components::field_label(ui, "Dirección");
+            components::field_label(ui, tr!(es: "Dirección", en: "Address"));
             components::text_input(ui, &mut s.ollama_host, width);
             ui.add_space(SPACE_8);
-            components::field_label(ui, "Puerto");
+            components::field_label(ui, tr!(es: "Puerto", en: "Port"));
             components::text_input(ui, &mut self.sx.port_text, width);
             match self.sx.port_text.trim().parse::<u16>() {
                 Ok(port) if port > 0 => s.ollama_port = port,
@@ -540,7 +667,10 @@ impl App {
                     components::icon_text(
                         ui,
                         icons::WARNING,
-                        "Escribe un número entre 1 y 65535.",
+                        tr!(
+                            es: "Escribe un número entre 1 y 65535.",
+                            en: "Enter a number from 1 to 65535."
+                        ),
                         style,
                     );
                 }
@@ -550,10 +680,16 @@ impl App {
             ui.horizontal(|ui| {
                 if ui
                     .add(
-                        ActionButton::new(ButtonKind::Secondary, "Probar conexión")
-                            .icon(icons::PLUGS)
-                            .enabled(!testing && s.ollama_port > 0)
-                            .tooltip("Comprueba que Ollama responde y lista sus modelos"),
+                        ActionButton::new(
+                            ButtonKind::Secondary,
+                            tr!(es: "Probar conexión", en: "Test connection"),
+                        )
+                        .icon(icons::PLUGS)
+                        .enabled(!testing && s.ollama_port > 0)
+                        .tooltip(tr!(
+                            es: "Comprueba que Ollama responde y lista sus modelos",
+                            en: "Checks that Ollama answers and lists its models"
+                        )),
                     )
                     .clicked()
                 {
@@ -581,11 +717,19 @@ impl App {
                     let version = check
                         .version
                         .as_deref()
-                        .map(|v| format!(" (versión {v})"))
+                        .map(|v| trf!(es: " (versión {v})", en: " (version {v})"))
                         .unwrap_or_default();
-                    let text = format!(
-                        "Conectado con Ollama{version}: {} modelos instalados.",
-                        check.models.len()
+                    let count = check.models.len();
+                    let text = trn!(
+                        count,
+                        es: [
+                            "Conectado con Ollama{version}: {count} modelo instalado.",
+                            "Conectado con Ollama{version}: {count} modelos instalados."
+                        ],
+                        en: [
+                            "Connected to Ollama{version}: {count} model installed.",
+                            "Connected to Ollama{version}: {count} models installed."
+                        ]
                     );
                     let style = IconTextStyle::body(ui.visuals().text_color()).icon_color(p.action);
                     components::icon_text(ui, icons::CHECK_CIRCLE, &text, style);
@@ -610,13 +754,18 @@ impl App {
             components::card_title_help(
                 ui,
                 icons::SLIDERS_HORIZONTAL,
-                "Rendimiento",
-                "Si tu equipo tiene poca memoria o la IA tarda demasiado, baja el tamaño del \
+                tr!(es: "Rendimiento", en: "Performance"),
+                tr!(
+                    es: "Si tu equipo tiene poca memoria o la IA tarda demasiado, baja el tamaño del \
                  contexto: las reuniones largas se procesan por partes.",
+                    en: "If your computer has little memory or the AI takes too long, lower the \
+                 context size: long meetings are processed in parts."
+                ),
             );
             let width = components::field_width(ui);
-            components::field_label(ui, "Tamaño del contexto");
-            let current = CONTEXT_CHOICES
+            components::field_label(ui, tr!(es: "Tamaño del contexto", en: "Context size"));
+            let context_choices = context_choices();
+            let current = context_choices
                 .iter()
                 .find(|(v, _)| *v == s.ollama_context)
                 .map_or_else(
@@ -625,7 +774,7 @@ impl App {
                 );
             let mut chosen = None;
             components::combo_box(ui, "ollama_context", body(current), width, |ui| {
-                for (value, label) in CONTEXT_CHOICES {
+                for (value, label) in context_choices {
                     if components::combo_option(ui, s.ollama_context == value, body(label))
                         .clicked()
                     {
@@ -637,8 +786,12 @@ impl App {
                 s.ollama_context = value;
             }
             ui.add_space(SPACE_12);
-            components::field_label(ui, "Tiempo máximo por petición");
-            let current = TIMEOUT_CHOICES
+            components::field_label(
+                ui,
+                tr!(es: "Tiempo máximo por petición", en: "Time limit per request"),
+            );
+            let timeout_choices = timeout_choices();
+            let current = timeout_choices
                 .iter()
                 .find(|(v, _)| *v == s.ollama_timeout_secs)
                 .map_or_else(
@@ -647,7 +800,7 @@ impl App {
                 );
             let mut chosen = None;
             components::combo_box(ui, "ollama_timeout", body(current), width, |ui| {
-                for (value, label) in TIMEOUT_CHOICES {
+                for (value, label) in timeout_choices {
                     if components::combo_option(ui, s.ollama_timeout_secs == value, body(label))
                         .clicked()
                     {
@@ -660,7 +813,10 @@ impl App {
             }
             ui.label(meta(
                 ui,
-                "Si una petición tarda más, se detiene y puedes reintentarla.",
+                tr!(
+                    es: "Si una petición tarda más, se detiene y puedes reintentarla.",
+                    en: "If a request takes longer, it stops and you can retry it."
+                ),
             ));
         });
 
@@ -684,16 +840,24 @@ impl App {
             components::card_title_help(
                 ui,
                 icons::STACK,
-                "Al terminar cada grabación",
-                "Cuando el texto está listo, la IA local crea estos resultados sola. Los demás \
+                tr!(es: "Al terminar cada grabación", en: "When each recording ends"),
+                tr!(
+                    es: "Cuando el texto está listo, la IA local crea estos resultados sola. Los demás \
                  puedes pedirlos cuando quieras desde cada grabación.",
+                    en: "When the text is ready, the local AI creates these results by itself. You \
+                 can ask for the others whenever you want from each recording."
+                ),
             );
-            if !s.ollama_enabled {
+            if s.ai_provider() == AiProvider::Ollama && !s.ollama_enabled {
                 components::callout(
                     ui,
                     NoticeKind::Info,
-                    "La IA local está desactivada: no se creará nada automáticamente. \
+                    tr!(
+                        es: "La IA local está desactivada: no se creará nada automáticamente. \
                      Actívala en «IA (Ollama)».",
+                        en: "Local AI is turned off: nothing will be created automatically. \
+                     Turn it on in \"AI (Ollama)\"."
+                    ),
                 );
                 ui.add_space(SPACE_8);
             }
@@ -716,7 +880,10 @@ impl App {
             ui.add_space(SPACE_4);
             ui.label(meta(
                 ui,
-                "Cada resultado tarda un poco: con menos casillas, terminan antes.",
+                tr!(
+                    es: "Cada resultado tarda un poco: con menos casillas, terminan antes.",
+                    en: "Each result takes a while: with fewer boxes checked, they finish sooner."
+                ),
             ));
         });
         ui.add_space(SPACE_16);
@@ -725,14 +892,21 @@ impl App {
             components::card_title_help(
                 ui,
                 icons::SPARKLE,
-                "Modelo para notas y resúmenes",
-                "Puedes usar un modelo más grande para las notas que para corregir el texto. \
+                tr!(es: "Modelo para notas y resúmenes", en: "Model for notes and summaries"),
+                tr!(
+                    es: "Puedes usar un modelo más grande para las notas que para corregir el texto. \
                  Si no está instalado, se usa el modelo de «IA (Ollama)».",
+                    en: "You can use a larger model for notes than for correcting the text. \
+                 If it is not installed, the model from \"AI (Ollama)\" is used."
+                ),
             );
             if models.is_empty() {
                 ui.label(body_secondary(
                     ui,
-                    "No se conocen modelos instalados. Pulsa «Probar conexión» en «IA (Ollama)».",
+                    tr!(
+                        es: "No se conocen modelos instalados. Pulsa «Probar conexión» en «IA (Ollama)».",
+                        en: "No installed models known. Press \"Test connection\" in \"AI (Ollama)\"."
+                    ),
                 ));
             } else {
                 model_picker(ui, "summary_model_settings", &mut s.summary_model, &models);
@@ -753,10 +927,15 @@ impl App {
             components::card_title_help(
                 ui,
                 icons::TERMINAL_WINDOW,
-                "Instrucciones para la IA",
-                "Cada tipo de resultado tiene unas instrucciones y un mensaje. Al guardar un \
+                tr!(es: "Instrucciones para la IA", en: "Instructions for the AI"),
+                tr!(
+                    es: "Cada tipo de resultado tiene unas instrucciones y un mensaje. Al guardar un \
                  cambio, los resultados hechos antes se marcan como desactualizados y puedes \
                  volver a crearlos.",
+                    en: "Each kind of result has instructions and a message. When you save a \
+                 change, results made before are marked as outdated and you can \
+                 create them again."
+                ),
             );
             let options: Vec<(ArtifactKind, &str)> =
                 prompts::EDITABLE.iter().map(|k| (*k, k.label())).collect();
@@ -778,15 +957,23 @@ impl App {
                 if *text == PromptText::original(kind) {
                     components::status_badge(ui, "Original", p.info);
                 } else {
-                    components::status_badge(ui, "Personalizado", p.warning);
+                    components::status_badge(
+                        ui,
+                        tr!(es: "Personalizado", en: "Customized"),
+                        p.warning,
+                    );
                 }
-                ui.label(meta(ui, format!("Versión {}", self.prompts.version(kind))));
+                let version = self.prompts.version(kind);
+                ui.label(meta(ui, trf!(es: "Versión {version}", en: "Version {version}")));
             });
             ui.add_space(SPACE_8);
             components::field_label_help(
                 ui,
-                "Instrucciones",
-                "Qué debe hacer la IA y cómo responder. La transcripción nunca va aquí.",
+                tr!(es: "Instrucciones", en: "Instructions"),
+                tr!(
+                    es: "Qué debe hacer la IA y cómo responder. La transcripción nunca va aquí.",
+                    en: "What the AI must do and how to answer. The transcript never goes here."
+                ),
             );
             ui.add_sized(
                 egui::vec2(ui.available_width(), PROMPT_EDITOR_HEIGHT * 2.0),
@@ -795,16 +982,20 @@ impl App {
             ui.add_space(SPACE_12);
             components::field_label_help(
                 ui,
-                "Mensaje",
-                "Lo que se envía junto a las instrucciones. Debe incluir {fragmentos} una vez: \
+                tr!(es: "Mensaje", en: "Message"),
+                &trf!(
+                    es: "Lo que se envía junto a las instrucciones. Debe incluir {{fragmentos}} una vez: \
                  ahí va la transcripción.",
+                    en: "What is sent with the instructions. It must include {{fragmentos}} once: \
+                 that is where the transcript goes."
+                ),
             );
             ui.add_sized(
                 egui::vec2(ui.available_width(), PROMPT_EDITOR_HEIGHT),
                 egui::TextEdit::multiline(&mut text.user).font(editor_font()),
             );
             ui.add_space(SPACE_8);
-            let vars = prompts::VARIABLES
+            let vars = prompts::variables()
                 .iter()
                 .map(|(v, d)| format!("{{{v}}} {d}"))
                 .collect::<Vec<_>>()
@@ -824,10 +1015,16 @@ impl App {
             let original = *text == PromptText::original(kind);
             if ui
                 .add(
-                    ActionButton::new(ButtonKind::Secondary, "Restaurar original")
-                        .icon(icons::ARROW_COUNTER_CLOCKWISE)
-                        .enabled(!original)
-                        .tooltip("Pone las instrucciones de Scrivano (se aplica al guardar)"),
+                    ActionButton::new(
+                        ButtonKind::Secondary,
+                        tr!(es: "Restaurar original", en: "Restore original"),
+                    )
+                    .icon(icons::ARROW_COUNTER_CLOCKWISE)
+                    .enabled(!original)
+                    .tooltip(tr!(
+                        es: "Pone las instrucciones de Scrivano (se aplica al guardar)",
+                        en: "Puts back Scrivano's instructions (applies when you save)"
+                    )),
                 )
                 .clicked()
             {
@@ -841,28 +1038,28 @@ impl App {
             components::card_title_help(
                 ui,
                 icons::CLOCK_COUNTER_CLOCKWISE,
-                "Historial",
-                "Las versiones guardadas de este prompt (las últimas 20). «Usar esta versión» \
+                tr!(es: "Historial", en: "History"),
+                tr!(
+                    es: "Las versiones guardadas de este prompt (las últimas 20). «Usar esta versión» \
                  la copia en el editor; se aplica al guardar.",
+                    en: "The saved versions of this prompt (the last 20). \"Use this version\" \
+                 copies it into the editor; it applies when you save."
+                ),
             );
             if history.is_empty() {
                 ui.label(body_secondary(
                     ui,
-                    "Todavía no has cambiado este prompt: se usa el original (versión 1).",
+                    tr!(
+                        es: "Todavía no has cambiado este prompt: se usa el original (versión 1).",
+                        en: "You have not changed this prompt yet: the original is used (version 1)."
+                    ),
                 ));
             }
             for version in history.iter().rev() {
                 ui.add_space(SPACE_4);
                 ui.horizontal(|ui| {
                     let current = version.version == self.prompts.version(kind);
-                    let label = if current {
-                        format!(
-                            "Versión {} · {} · en uso",
-                            version.version, version.saved_at
-                        )
-                    } else {
-                        format!("Versión {} · {}", version.version, version.saved_at)
-                    };
+                    let label = history_label(version.version, &version.saved_at, current);
                     let style = IconTextStyle::body(ui.visuals().text_color())
                         .icon_color(palette(ui).text_secondary);
                     components::icon_text(ui, icons::FILE_TEXT, &label, style)
@@ -871,9 +1068,15 @@ impl App {
                         let same = *text == version.text;
                         if ui
                             .add(
-                                ActionButton::new(ButtonKind::Ghost, "Usar esta versión")
-                                    .enabled(!same)
-                                    .tooltip("Copia esta versión en el editor"),
+                                ActionButton::new(
+                                    ButtonKind::Ghost,
+                                    tr!(es: "Usar esta versión", en: "Use this version"),
+                                )
+                                .enabled(!same)
+                                .tooltip(tr!(
+                                    es: "Copia esta versión en el editor",
+                                    en: "Copies this version into the editor"
+                                )),
                             )
                             .clicked()
                         {
@@ -887,14 +1090,41 @@ impl App {
     }
 }
 
+/// One row of the prompt history: "Versión 3 · 2026-01-02 10:00 · en uso".
+fn history_label(version: i64, saved_at: &str, in_use: bool) -> String {
+    if in_use {
+        trf!(
+            es: "Versión {version} · {saved_at} · en uso",
+            en: "Version {version} · {saved_at} · in use"
+        )
+    } else {
+        trf!(es: "Versión {version} · {saved_at}", en: "Version {version} · {saved_at}")
+    }
+}
+
 /// Tooltip of each automatic result.
 fn auto_hint(kind: ArtifactKind) -> &'static str {
     match kind {
-        ArtifactKind::Executive => "Resumen corto con lo más importante",
-        ArtifactKind::Complete => "Resumen por capítulos con alternativas y riesgos",
-        ArtifactKind::Tasks => "Tareas con responsable y fecha",
-        ArtifactKind::Decisions => "Decisiones tomadas y pendientes",
-        _ => "Resultado creado con la IA local",
+        ArtifactKind::Executive => tr!(
+            es: "Resumen corto con lo más importante",
+            en: "Short summary with the key points"
+        ),
+        ArtifactKind::Complete => tr!(
+            es: "Resumen por capítulos con alternativas y riesgos",
+            en: "Summary by chapter with options and risks"
+        ),
+        ArtifactKind::Tasks => tr!(
+            es: "Tareas con responsable y fecha",
+            en: "Tasks with owner and due date"
+        ),
+        ArtifactKind::Decisions => tr!(
+            es: "Decisiones tomadas y pendientes",
+            en: "Decisions made and pending"
+        ),
+        _ => tr!(
+            es: "Resultado creado con la IA local",
+            en: "Result created with the local AI"
+        ),
     }
 }
 
@@ -908,7 +1138,16 @@ fn remote_provider_field(ui: &mut egui::Ui, s: &mut AppSettings, confirm: &mut b
             .trim_start_matches("https://"),
     );
     let mut allowed = s.ollama_remote_allowed;
-    if components::checkbox(ui, &mut allowed, body("Permitir un proveedor remoto")).changed() {
+    if components::checkbox(
+        ui,
+        &mut allowed,
+        body(tr!(
+            es: "Permitir un proveedor remoto",
+            en: "Allow a remote provider"
+        )),
+    )
+    .changed()
+    {
         if allowed {
             *confirm = true;
         } else {
@@ -921,30 +1160,79 @@ fn remote_provider_field(ui: &mut egui::Ui, s: &mut AppSettings, confirm: &mut b
         components::callout(
             ui,
             NoticeKind::Warning,
-            "Con esto, el texto de tus reuniones puede salir de este equipo hacia la dirección \
+            tr!(
+                es: "Con esto, el texto de tus reuniones puede salir de este equipo hacia la dirección \
              de arriba. Antes de cada envío verás el proveedor, el modelo y el texto exacto, y \
              podrás negarte. Nada se reenvía solo.",
+                en: "With this, the text of your meetings can leave this computer for the address \
+             above. Before each send you will see the provider, the model and the exact text, and \
+             you can say no. Nothing is resent on its own."
+            ),
         );
         ui.add_space(SPACE_8);
         ui.horizontal(|ui| {
-            if components::danger_button(ui, None, "Sí, permitirlo").clicked() {
+            if components::danger_button(ui, None, tr!(es: "Sí, permitirlo", en: "Yes, allow it"))
+                .clicked()
+            {
                 s.ollama_remote_allowed = true;
                 *confirm = false;
             }
-            if components::ghost_button(ui, None, "Cancelar").clicked() {
+            if components::ghost_button(ui, None, tr!(es: "Cancelar", en: "Cancel")).clicked() {
                 *confirm = false;
             }
         });
     } else if !local && !s.ollama_remote_allowed {
         ui.label(meta(
             ui,
-            "Esta dirección no es de este equipo: no se podrá guardar hasta que permitas un \
+            tr!(
+                es: "Esta dirección no es de este equipo: no se podrá guardar hasta que permitas un \
              proveedor remoto.",
+                en: "This address is not on this computer: it cannot be saved until you allow a \
+             remote provider."
+            ),
         ));
     } else {
         ui.label(meta(
             ui,
-            "Los modelos «cloud» de Ollama nunca se usan sin un proveedor remoto permitido.",
+            tr!(
+                es: "Los modelos «cloud» de Ollama nunca se usan sin un proveedor remoto permitido.",
+                en: "Ollama \"cloud\" models are never used without an allowed remote provider."
+            ),
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{with_lang, Lang};
+
+    #[test]
+    fn history_label_in_both_languages() {
+        assert_eq!(
+            history_label(3, "2026-01-02 10:00", true),
+            "Versión 3 · 2026-01-02 10:00 · en uso"
+        );
+        let en = with_lang(Lang::En, || history_label(3, "2026-01-02 10:00", true));
+        assert_eq!(en, "Version 3 · 2026-01-02 10:00 · in use");
+        let en = with_lang(Lang::En, || history_label(2, "x", false));
+        assert_eq!(en, "Version 2 · x");
+    }
+
+    #[test]
+    fn choices_keep_values_and_translate_labels() {
+        let es = context_choices();
+        let en = with_lang(Lang::En, context_choices);
+        assert_eq!(es.map(|(v, _)| v), en.map(|(v, _)| v));
+        assert_eq!(es[2].1, "8.192 tokens");
+        assert_eq!(en[2].1, "8,192 tokens");
+        assert_eq!(with_lang(Lang::En, timeout_choices)[0].1, "2 minutes");
+        assert_eq!(timeout_choices()[0].1, "2 minutos");
+    }
+
+    #[test]
+    fn auto_hint_in_english() {
+        let hint = with_lang(Lang::En, || auto_hint(ArtifactKind::Tasks));
+        assert_eq!(hint, "Tasks with owner and due date");
     }
 }

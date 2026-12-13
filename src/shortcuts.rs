@@ -61,17 +61,24 @@ impl Shortcut {
         Self::ALL.into_iter().find(|s| s.id() == id)
     }
 
-    /// What it does, in plain Spanish.
+    /// What it does, in plain words (interface language).
     pub fn label(self) -> &'static str {
         match self {
-            Shortcut::StartRecording => "Empezar a grabar",
-            Shortcut::PauseResume => "Pausar o reanudar la grabación",
-            Shortcut::FinishRecording => "Finalizar la grabación",
-            Shortcut::AddMarker => "Añadir un marcador",
-            Shortcut::FocusSearch => "Buscar en la biblioteca",
-            Shortcut::TogglePlayback => "Reproducir o pausar el audio",
-            Shortcut::SeekBack => "Retroceder 10 segundos",
-            Shortcut::SeekForward => "Avanzar 10 segundos",
+            Shortcut::StartRecording => tr!(es: "Empezar a grabar", en: "Start recording"),
+            Shortcut::PauseResume => tr!(
+                es: "Pausar o reanudar la grabación",
+                en: "Pause or resume the recording",
+            ),
+            Shortcut::FinishRecording => {
+                tr!(es: "Finalizar la grabación", en: "Finish the recording")
+            }
+            Shortcut::AddMarker => tr!(es: "Añadir un marcador", en: "Add a marker"),
+            Shortcut::FocusSearch => tr!(es: "Buscar en la biblioteca", en: "Search the library"),
+            Shortcut::TogglePlayback => {
+                tr!(es: "Reproducir o pausar el audio", en: "Play or pause the audio")
+            }
+            Shortcut::SeekBack => tr!(es: "Retroceder 10 segundos", en: "Back 10 seconds"),
+            Shortcut::SeekForward => tr!(es: "Avanzar 10 segundos", en: "Forward 10 seconds"),
         }
     }
 
@@ -175,29 +182,30 @@ impl Chord {
         parts.join("+")
     }
 
-    /// Text shown to the person (Spanish key names, no symbols the font may lack).
+    /// Text shown to the person (key names in the interface language, no symbols the
+    /// font may lack).
     pub fn label(self) -> String {
         let mut parts: Vec<&str> = Vec::new();
         if self.ctrl {
             parts.push("Ctrl");
         }
         if self.shift {
-            parts.push("Mayús");
+            parts.push(tr!(es: "Mayús", en: "Shift"));
         }
         if self.alt {
             parts.push("Alt");
         }
         let key = match self.key {
-            Key::Space => "Espacio",
-            Key::ArrowLeft => "Flecha izquierda",
-            Key::ArrowRight => "Flecha derecha",
-            Key::ArrowUp => "Flecha arriba",
-            Key::ArrowDown => "Flecha abajo",
-            Key::Enter => "Intro",
+            Key::Space => tr!(es: "Espacio", en: "Space"),
+            Key::ArrowLeft => tr!(es: "Flecha izquierda", en: "Left arrow"),
+            Key::ArrowRight => tr!(es: "Flecha derecha", en: "Right arrow"),
+            Key::ArrowUp => tr!(es: "Flecha arriba", en: "Up arrow"),
+            Key::ArrowDown => tr!(es: "Flecha abajo", en: "Down arrow"),
+            Key::Enter => tr!(es: "Intro", en: "Enter"),
             Key::Escape => "Esc",
             Key::Tab => "Tab",
-            Key::Backspace => "Retroceso",
-            Key::Delete => "Supr",
+            Key::Backspace => tr!(es: "Retroceso", en: "Backspace"),
+            Key::Delete => tr!(es: "Supr", en: "Delete"),
             other => other.name(),
         };
         parts.push(key);
@@ -218,7 +226,7 @@ pub struct FocusState {
     pub widget: bool,
 }
 
-/// Why a new binding is refused (plain Spanish).
+/// Why a new binding is refused (plain words, interface language).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BindingError {
     /// Already used by another action.
@@ -233,14 +241,22 @@ impl BindingError {
     pub fn message(&self) -> String {
         match self {
             BindingError::Conflict(other) => {
-                format!("Esa combinación ya se usa para «{}».", other.label())
+                let action = other.label();
+                trf!(
+                    es: "Esa combinación ya se usa para «{action}».",
+                    en: "That combination is already used for \"{action}\".",
+                )
             }
-            BindingError::NeedsModifier => {
-                "Usa Ctrl o Alt con esta acción, para que no se active al escribir.".to_string()
-            }
-            BindingError::Reserved => {
-                "Esa tecla ya la usa la aplicación o el escritorio. Elige otra.".to_string()
-            }
+            BindingError::NeedsModifier => tr!(
+                es: "Usa Ctrl o Alt con esta acción, para que no se active al escribir.",
+                en: "Use Ctrl or Alt with this action, so it doesn't trigger while typing.",
+            )
+            .to_string(),
+            BindingError::Reserved => tr!(
+                es: "Esa tecla ya la usa la aplicación o el escritorio. Elige otra.",
+                en: "The app or the desktop already uses that key. Choose another.",
+            )
+            .to_string(),
         }
     }
 }
@@ -266,16 +282,22 @@ impl Keymap {
     /// Defaults plus the changes saved in `settings.toml`.
     ///
     /// # Errors
-    /// A plain-Spanish reason when an entry is unknown, unreadable, reserved or
+    /// A plain-language reason when an entry is unknown, unreadable, reserved or
     /// conflicting (the settings are then not saved).
     pub fn from_overrides(overrides: &BTreeMap<String, String>) -> Result<Self, String> {
         let mut map = Keymap::default();
         for (id, text) in overrides {
             let Some(action) = Shortcut::from_id(id) else {
-                return Err(format!("Atajo desconocido: «{id}»."));
+                return Err(trf!(
+                    es: "Atajo desconocido: «{id}».",
+                    en: "Unknown shortcut: \"{id}\".",
+                ));
             };
             let Some(chord) = Chord::parse(text) else {
-                return Err(format!("No se entiende el atajo «{text}»."));
+                return Err(trf!(
+                    es: "No se entiende el atajo «{text}».",
+                    en: "Can't understand the shortcut \"{text}\".",
+                ));
             };
             map.chords.insert(action, chord);
         }
@@ -583,6 +605,22 @@ mod tests {
         let mut unknown = BTreeMap::new();
         unknown.insert("dance".to_string(), "Ctrl+D".to_string());
         assert!(Keymap::from_overrides(&unknown).is_err());
+    }
+
+    #[test]
+    fn labels_and_errors_follow_english() {
+        crate::i18n::with_lang(crate::i18n::Lang::En, || {
+            let map = Keymap::default();
+            assert_eq!(
+                with_shortcut("Add marker", &map, Shortcut::AddMarker),
+                "Add marker (Ctrl+Shift+M)"
+            );
+            assert_eq!(map.label(Shortcut::TogglePlayback), "Space");
+            assert_eq!(
+                BindingError::Conflict(Shortcut::AddMarker).message(),
+                "That combination is already used for \"Add a marker\"."
+            );
+        });
     }
 
     #[test]

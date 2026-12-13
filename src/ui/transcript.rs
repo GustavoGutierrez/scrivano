@@ -68,18 +68,26 @@ impl App {
             components::empty_state(
                 ui,
                 icons::ARTICLE,
-                "No hay texto",
-                "Esta grabación no tiene transcripción.",
+                tr!(es: "No hay texto", en: "No text"),
+                tr!(
+                    es: "Esta grabación no tiene transcripción.",
+                    en: "This recording has no transcript."
+                ),
             );
             return;
         }
         ui.horizontal(|ui| {
             ui.label(meta(
                 ui,
-                "Esta grabación no tiene marcas de tiempo, así que se muestra el texto completo.",
+                tr!(
+                    es: "Esta grabación no tiene marcas de tiempo, así que se muestra el texto \
+                         completo.",
+                    en: "This recording has no timestamps, so the full text is shown."
+                ),
             ));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if components::secondary_button(ui, Some(icons::COPY), "Copiar texto").clicked() {
+                let copy = tr!(es: "Copiar texto", en: "Copy text");
+                if components::secondary_button(ui, Some(icons::COPY), copy).clicked() {
                     ui.output_mut(|o| o.copied_text = text.clone());
                 }
             });
@@ -106,9 +114,15 @@ impl App {
                 if has_voices
                     && ui
                         .add(
-                            ActionButton::new(ButtonKind::Secondary, "Voces")
-                                .icon(icons::USERS)
-                                .tooltip("Poner nombre a las voces de esta grabación"),
+                            ActionButton::new(
+                                ButtonKind::Secondary,
+                                tr!(es: "Voces", en: "Voices"),
+                            )
+                            .icon(icons::USERS)
+                            .tooltip(tr!(
+                                es: "Poner nombre a las voces de esta grabación",
+                                en: "Name the voices in this recording"
+                            )),
                         )
                         .clicked()
                 {
@@ -117,22 +131,28 @@ impl App {
                 }
                 if ui
                     .add(
-                        ActionButton::new(ButtonKind::Secondary, "Copiar texto")
-                            .icon(icons::COPY)
-                            .tooltip("Copiar toda la transcripción, con tus correcciones"),
+                        ActionButton::new(
+                            ButtonKind::Secondary,
+                            tr!(es: "Copiar texto", en: "Copy text"),
+                        )
+                        .icon(icons::COPY)
+                        .tooltip(tr!(
+                            es: "Copiar toda la transcripción, con tus correcciones",
+                            en: "Copy the whole transcript, with your corrections"
+                        )),
                     )
                     .clicked()
                 {
                     let text = segments
                         .iter()
-                        .map(|s| match names.of_segment(s) {
+                        .map(|s| match names.label_of_segment(s) {
                             Some(voice) => format!("{voice}: {}", s.display_text().trim()),
                             None => s.display_text().trim().to_string(),
                         })
                         .collect::<Vec<_>>()
                         .join("\n");
                     ui.output_mut(|o| o.copied_text = text);
-                    self.show_info("Se copió la transcripción.");
+                    self.show_info(tr!(es: "Se copió la transcripción.", en: "Transcript copied."));
                 }
                 let width = ui.available_width().min(FIELD_MAX_WIDTH);
                 ui.allocate_ui_with_layout(
@@ -144,13 +164,13 @@ impl App {
                             ui,
                             id,
                             &mut self.transcript_query,
-                            "Buscar en la transcripción…",
+                            tr!(es: "Buscar en la transcripción…", en: "Search the transcript…"),
                             |ui, text| {
                                 if !text.is_empty()
                                     && components::ghost_icon_button(
                                         ui,
                                         icons::X,
-                                        "Borrar búsqueda",
+                                        tr!(es: "Borrar búsqueda", en: "Clear search"),
                                     )
                                     .clicked()
                                 {
@@ -173,9 +193,15 @@ impl App {
                 .count();
             ui.add_space(SPACE_4);
             let text = match count {
-                0 => format!("Nada coincide con «{}».", self.transcript_query.trim()),
-                1 => "1 fragmento coincide.".to_string(),
-                n => format!("{} fragmentos coinciden.", n),
+                0 => {
+                    let query = self.transcript_query.trim();
+                    trf!(es: "Nada coincide con «{query}».", en: "Nothing matches \"{query}\".")
+                }
+                n => trn!(
+                    n,
+                    es: ["{n} fragmento coincide.", "{n} fragmentos coinciden."],
+                    en: ["{n} segment matches.", "{n} segments match."]
+                ),
             };
             ui.label(meta(ui, text));
         }
@@ -243,9 +269,9 @@ impl App {
                     ui.set_width(ui.available_width());
                     ui.horizontal_top(|ui| {
                         let tooltip = if can_listen {
-                            "Escuchar desde aquí"
+                            tr!(es: "Escuchar desde aquí", en: "Listen from here")
                         } else {
-                            "Elegir este momento"
+                            tr!(es: "Elegir este momento", en: "Go to this moment")
                         };
                         let stamp = format_offset(segment.start_sec);
                         let stamp_response = ui.add(
@@ -309,15 +335,24 @@ impl App {
                 actions.push(TranscriptAction::CancelEdit);
             }
             ui.horizontal(|ui| {
-                if components::primary_button(ui, Some(icons::CHECK), "Guardar").clicked() {
+                if components::primary_button(
+                    ui,
+                    Some(icons::CHECK),
+                    tr!(es: "Guardar", en: "Save"),
+                )
+                .clicked()
+                {
                     actions.push(TranscriptAction::SaveEdit);
                 }
-                if components::ghost_button(ui, None, "Cancelar").clicked() {
+                if components::ghost_button(ui, None, tr!(es: "Cancelar", en: "Cancel")).clicked() {
                     actions.push(TranscriptAction::CancelEdit);
                 }
                 ui.label(meta(
                     ui,
-                    "Esc para cancelar. El texto original se conserva.",
+                    tr!(
+                        es: "Esc para cancelar. El texto original se conserva.",
+                        en: "Esc to cancel. The original text is kept."
+                    ),
                 ));
             });
         });
@@ -363,7 +398,10 @@ impl App {
         };
         if let Err(e) = result {
             eprintln!("[db] Error guardando la corrección: {}", e);
-            self.show_error("No se pudo guardar la corrección. Inténtalo de nuevo.");
+            self.show_error(tr!(
+                es: "No se pudo guardar la corrección. Inténtalo de nuevo.",
+                en: "Couldn't save the correction. Please try again."
+            ));
         } else if let Some(db) = &self.db {
             // The text file mirrors the segments; results made before become stale.
             if let Err(e) = crate::notebook::worker::write_transcript_mirror(db, recording_id) {
@@ -384,7 +422,10 @@ impl App {
             Ok(segments) => segments,
             Err(e) => {
                 eprintln!("[db] Error cargando el texto de {}: {}", recording_id, e);
-                self.show_error("No se pudo cargar la transcripción de esta grabación.");
+                self.show_error(tr!(
+                    es: "No se pudo cargar la transcripción de esta grabación.",
+                    en: "Couldn't load this recording's transcript."
+                ));
                 Vec::new()
             }
         }
@@ -414,7 +455,7 @@ fn segment_text(
                 ui,
                 icons::USER_SWITCH,
                 "",
-                "Cambiar la voz de este texto",
+                tr!(es: "Cambiar la voz de este texto", en: "Change the voice of this text"),
                 |ui| {
                     for key in tools.voice_keys {
                         let current = segment.speaker_label.as_deref() == Some(key.as_str());
@@ -423,7 +464,9 @@ fn segment_text(
                         } else {
                             icons::DOT_OUTLINE
                         };
-                        if components::menu_item(ui, glyph, tools.names.display(key)).clicked() {
+                        if components::menu_item(ui, glyph, tools.names.display_label(key))
+                            .clicked()
+                        {
                             if !current {
                                 actions.push(TranscriptAction::SetSpeaker {
                                     segment_id: segment.id,
@@ -442,7 +485,7 @@ fn segment_text(
                 .add(
                     ActionButton::new(ButtonKind::Ghost, "")
                         .icon(icons::PENCIL_SIMPLE)
-                        .tooltip("Corregir este texto"),
+                        .tooltip(tr!(es: "Corregir este texto", en: "Correct this text")),
                 )
                 .clicked()
         {
@@ -456,7 +499,9 @@ fn segment_text(
                 .add(
                     ActionButton::new(ButtonKind::Ghost, "")
                         .icon(icons::ARROW_U_UP_LEFT)
-                        .tooltip("Restaurar el texto original"),
+                        .tooltip(
+                            tr!(es: "Restaurar el texto original", en: "Restore the original text"),
+                        ),
                 )
                 .clicked()
         {
@@ -465,7 +510,7 @@ fn segment_text(
         ui.with_layout(Layout::top_down(Align::Min), |ui| {
             ui.add_space(SPACE_8);
             // Dual-track recordings: whose voice it is (icon + text, colour of the track).
-            if let Some(label) = tools.names.of_segment(segment) {
+            if let Some(label) = tools.names.label_of_segment(segment) {
                 let (glyph, color) = match segment.track.as_deref() {
                     Some("system") => (icons::SPEAKER_HIGH, p.track_system),
                     _ => (icons::MICROPHONE, p.track_mic),
@@ -480,9 +525,15 @@ fn segment_text(
             let job = highlighted_job(segment.display_text().trim(), query, p);
             ui.add(egui::Label::new(job).wrap(true));
             if segment.is_edited() {
-                ui.label(meta(ui, "Corregido por ti"));
+                ui.label(meta(
+                    ui,
+                    tr!(es: "Corregido por ti", en: "Corrected by you"),
+                ));
             } else if segment.is_ai_corrected() {
-                ui.label(meta(ui, "Corregido por la IA local"));
+                ui.label(meta(
+                    ui,
+                    tr!(es: "Corregido por la IA local", en: "Corrected by local AI"),
+                ));
             }
         });
     });

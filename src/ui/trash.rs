@@ -28,16 +28,24 @@ impl App {
             .show(ui, |ui| {
                 ui.set_max_width(CONTENT_MAX_WIDTH.min(ui.available_width()));
                 ui.horizontal(|ui| {
-                    ui.label(title("Papelera"));
+                    ui.label(title(tr!(es: "Papelera", en: "Trash")));
                     components::help_tip(
                         ui,
-                        "Las grabaciones que envías a la papelera se pueden restaurar. Se \
+                        tr!(
+                            es: "Las grabaciones que envías a la papelera se pueden restaurar. Se \
                          borran del disco solo cuando las eliminas aquí o vacías la papelera.",
+                            en: "Recordings you move to the trash can be restored. They are only \
+                         deleted from disk when you delete them here or empty the trash."
+                        ),
                     );
                     if !self.trash_entries.is_empty() {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if components::danger_button(ui, Some(icons::TRASH), "Vaciar papelera")
-                                .clicked()
+                            if components::danger_button(
+                                ui,
+                                Some(icons::TRASH),
+                                tr!(es: "Vaciar papelera", en: "Empty trash"),
+                            )
+                            .clicked()
                             {
                                 actions.push(RecordingAction::RequestPurge(
                                     self.trash_entries.iter().map(|e| e.id).collect(),
@@ -49,8 +57,12 @@ impl App {
                 ui.add_space(SPACE_4);
                 ui.label(body_secondary(
                     ui,
-                    "Lo que está en la papelera no aparece en la biblioteca. Puedes \
+                    tr!(
+                        es: "Lo que está en la papelera no aparece en la biblioteca. Puedes \
                      restaurarlo o eliminarlo para siempre.",
+                        en: "Items in the trash don't appear in the library. You can restore \
+                     them or delete them forever."
+                    ),
                 ));
                 ui.add_space(SPACE_16);
 
@@ -58,8 +70,11 @@ impl App {
                     components::empty_state(
                         ui,
                         icons::TRASH,
-                        "La papelera está vacía",
-                        "Las grabaciones que envíes a la papelera aparecerán aquí.",
+                        tr!(es: "La papelera está vacía", en: "The trash is empty"),
+                        tr!(
+                            es: "Las grabaciones que envíes a la papelera aparecerán aquí.",
+                            en: "Recordings you move to the trash will appear here."
+                        ),
                     );
                     return;
                 }
@@ -99,13 +114,11 @@ impl App {
             .filter(|path| path.exists())
             .map(|path| file_name(&path))
             .collect();
-        let heading = match entries.as_slice() {
-            [entry] => format!("Se eliminará «{}» para siempre.", display_title(entry)),
-            _ => format!("Se eliminarán {} grabaciones para siempre.", entries.len()),
-        };
+        let heading = purge_heading(&entries);
         let mut confirmed = false;
         let mut cancelled = false;
-        egui::Window::new("Eliminar definitivamente")
+        egui::Window::new(tr!(es: "Eliminar definitivamente", en: "Delete permanently"))
+            .id(egui::Id::new("purge_dialog"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
@@ -114,35 +127,51 @@ impl App {
                 ui.label(body(heading).strong());
                 ui.add_space(SPACE_8);
                 if files.is_empty() {
-                    ui.label(body("No queda ningún archivo en el disco."));
+                    ui.label(body(tr!(
+                        es: "No queda ningún archivo en el disco.",
+                        en: "No files are left on disk."
+                    )));
                 } else {
-                    ui.label(body("Se borrarán estos archivos del disco:"));
+                    ui.label(body(tr!(
+                        es: "Se borrarán estos archivos del disco:",
+                        en: "These files will be deleted from disk:"
+                    )));
                     for file in files.iter().take(MAX_LISTED_FILES) {
                         ui.label(body(format!("•  {}", file)));
                     }
                     if files.len() > MAX_LISTED_FILES {
-                        ui.label(body(format!(
-                            "•  y {} archivos más",
-                            files.len() - MAX_LISTED_FILES
+                        let count = files.len() - MAX_LISTED_FILES;
+                        ui.label(body(trn!(
+                            count,
+                            es: ["•  y {count} archivo más", "•  y {count} archivos más"],
+                            en: ["•  and {count} more file", "•  and {count} more files"]
                         )));
                     }
                 }
-                ui.label(body("•  Su texto, resúmenes y marcadores en la biblioteca"));
+                ui.label(body(tr!(
+                    es: "•  Su texto, resúmenes y marcadores en la biblioteca",
+                    en: "•  Their text, summaries and bookmarks in the library"
+                )));
                 ui.add_space(SPACE_8);
-                ui.label(meta(ui, "Esta acción no se puede deshacer."));
+                ui.label(meta(
+                    ui,
+                    tr!(es: "Esta acción no se puede deshacer.", en: "This can't be undone."),
+                ));
                 ui.add_space(SPACE_16);
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if components::danger_button(
                             ui,
                             Some(icons::TRASH),
-                            "Eliminar definitivamente",
+                            tr!(es: "Eliminar definitivamente", en: "Delete permanently"),
                         )
                         .clicked()
                         {
                             confirmed = true;
                         }
-                        if components::secondary_button(ui, None, "Cancelar").clicked() {
+                        if components::secondary_button(ui, None, tr!(es: "Cancelar", en: "Cancel"))
+                            .clicked()
+                        {
                             cancelled = true;
                         }
                     });
@@ -194,7 +223,10 @@ impl App {
 
     fn purge_recordings(&mut self, entries: &[RecordingEntry]) {
         let Some(db) = &self.db else {
-            self.show_error("No se pudo eliminar: la biblioteca no está disponible.");
+            self.show_error(tr!(
+                es: "No se pudo eliminar: la biblioteca no está disponible.",
+                en: "Couldn't delete: the library isn't available."
+            ));
             return;
         };
         let mut purged = Vec::new();
@@ -241,19 +273,20 @@ impl App {
         self.reload_recordings();
 
         if db_failed {
-            self.show_error("No se pudo eliminar alguna grabación. Inténtalo de nuevo.");
+            self.show_error(tr!(
+                es: "No se pudo eliminar alguna grabación. Inténtalo de nuevo.",
+                en: "Some recordings couldn't be deleted. Please try again."
+            ));
         } else if !undeleted_files.is_empty() {
-            self.show_error(&format!(
-                "No se pudieron borrar estos archivos: {}. Puedes borrarlos a mano desde la \
+            let files = undeleted_files.join(", ");
+            self.show_error(&trf!(
+                es: "No se pudieron borrar estos archivos: {files}. Puedes borrarlos a mano desde la \
                  carpeta de grabaciones.",
-                undeleted_files.join(", ")
+                en: "These files couldn't be deleted: {files}. You can delete them by hand from the \
+                 recordings folder."
             ));
         } else {
-            let text = match purged.len() {
-                1 => "Se eliminó la grabación para siempre.".to_string(),
-                n => format!("Se eliminaron {} grabaciones para siempre.", n),
-            };
-            self.show_info(&text);
+            self.show_info(&purged_notice(purged.len()));
         }
     }
 }
@@ -267,16 +300,26 @@ fn trash_row(ui: &mut egui::Ui, entry: &RecordingEntry, actions: &mut Vec<Record
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add(
-                        ActionButton::new(ButtonKind::GhostDanger, "Eliminar…")
-                            .icon(icons::TRASH)
-                            .tooltip("Eliminar para siempre, con sus archivos"),
+                        ActionButton::new(
+                            ButtonKind::GhostDanger,
+                            tr!(es: "Eliminar…", en: "Delete…"),
+                        )
+                        .icon(icons::TRASH)
+                        .tooltip(tr!(
+                            es: "Eliminar para siempre, con sus archivos",
+                            en: "Delete forever, with its files"
+                        )),
                     )
                     .clicked()
                 {
                     actions.push(RecordingAction::RequestPurge(vec![entry.id]));
                 }
-                if components::secondary_button(ui, Some(icons::ARROW_U_UP_LEFT), "Restaurar")
-                    .clicked()
+                if components::secondary_button(
+                    ui,
+                    Some(icons::ARROW_U_UP_LEFT),
+                    tr!(es: "Restaurar", en: "Restore"),
+                )
+                .clicked()
                 {
                     actions.push(RecordingAction::RestoreFromTrash(vec![entry.id]));
                 }
@@ -289,8 +332,9 @@ fn trash_row(ui: &mut egui::Ui, entry: &RecordingEntry, actions: &mut Vec<Record
                         .unwrap_or_default();
                     ui.label(meta(
                         ui,
-                        format!(
-                            "{} · En la papelera desde {}",
+                        trf!(
+                            es: "{} · En la papelera desde {}",
+                            en: "{} · In the trash since {}",
                             entry.duration_display(),
                             trashed
                         ),
@@ -301,8 +345,64 @@ fn trash_row(ui: &mut egui::Ui, entry: &RecordingEntry, actions: &mut Vec<Record
     });
 }
 
+/// Bold line of the purge confirmation: the title for one recording, the count otherwise.
+fn purge_heading(entries: &[RecordingEntry]) -> String {
+    match entries {
+        [entry] => {
+            let title = display_title(entry);
+            trf!(
+                es: "Se eliminará «{title}» para siempre.",
+                en: "\"{title}\" will be deleted forever."
+            )
+        }
+        _ => {
+            let count = entries.len();
+            trn!(
+                count,
+                es: ["Se eliminará {count} grabación para siempre.", "Se eliminarán {count} grabaciones para siempre."],
+                en: ["{count} recording will be deleted forever.", "{count} recordings will be deleted forever."]
+            )
+        }
+    }
+}
+
+/// Notice after deleting for good.
+fn purged_notice(count: usize) -> String {
+    if count == 1 {
+        return tr!(
+            es: "Se eliminó la grabación para siempre.",
+            en: "The recording was deleted forever."
+        )
+        .to_string();
+    }
+    trn!(
+        count,
+        es: ["Se eliminó {count} grabación para siempre.", "Se eliminaron {count} grabaciones para siempre."],
+        en: ["{count} recording was deleted forever.", "{count} recordings were deleted forever."]
+    )
+}
+
 fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{with_lang, Lang};
+
+    #[test]
+    fn purged_notice_keeps_spanish_and_translates() {
+        assert_eq!(purged_notice(1), "Se eliminó la grabación para siempre.");
+        assert_eq!(
+            purged_notice(3),
+            "Se eliminaron 3 grabaciones para siempre."
+        );
+        with_lang(Lang::En, || {
+            assert_eq!(purged_notice(1), "The recording was deleted forever.");
+            assert_eq!(purged_notice(3), "3 recordings were deleted forever.");
+        });
+    }
 }

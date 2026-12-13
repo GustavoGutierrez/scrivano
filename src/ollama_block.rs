@@ -131,7 +131,10 @@ fn try_correct_block(
     if let Ok(text) = client.generate_non_streaming(prompt, model) {
         let cleaned = text.trim().to_string();
         if cleaned.is_empty() {
-            return (None, Some("Respuesta vacía".to_string()));
+            return (
+                None,
+                Some(crate::tr!(es: "Respuesta vacía", en: "Empty response").to_string()),
+            );
         }
         return (Some(cleaned), None);
     }
@@ -143,11 +146,23 @@ fn try_correct_block(
         Ok(text) => {
             let cleaned = text.trim().to_string();
             if cleaned.is_empty() {
-                return (None, Some("Respuesta vacía en reintento".to_string()));
+                return (
+                    None,
+                    Some(
+                        crate::tr!(
+                            es: "Respuesta vacía en reintento",
+                            en: "Empty response on retry"
+                        )
+                        .to_string(),
+                    ),
+                );
             }
             (Some(cleaned), None)
         }
-        Err(e) => (None, Some(format!("Falló tras reintento: {}", e))),
+        Err(e) => (
+            None,
+            Some(crate::trf!(es: "Falló tras reintento: {e}", en: "Failed after retry: {e}")),
+        ),
     }
 }
 
@@ -247,6 +262,7 @@ pub fn merge_corrected_blocks(original_blocks: &[String], results: &[BlockResult
 /// `previous_context` is the last ~200 chars of the previous block (for continuity).
 pub fn build_block_prompt(block_text: &str, previous_context: Option<&str>) -> String {
     let mut prompt = String::from(
+        // AI prompt (not interface text). i18n-ignore
         "Eres un corrector de transcripciones de audio. Corrige SOLO el siguiente fragmento.\n\
          Reglas:\n\
          1. Corrige errores ortográficos y gramaticales.\n\
@@ -259,14 +275,15 @@ pub fn build_block_prompt(block_text: &str, previous_context: Option<&str>) -> S
 
     if let Some(ctx) = previous_context {
         if !ctx.trim().is_empty() {
+            // i18n-ignore
             prompt.push_str("\n\n[Contexto previo (solo referencia, NO incluir en salida):]\n");
             prompt.push_str(ctx);
         }
     }
 
-    prompt.push_str("\n\n[Fragmento a corregir:]\n");
+    prompt.push_str("\n\n[Fragmento a corregir:]\n"); // i18n-ignore
     prompt.push_str(block_text);
-    prompt.push_str("\n\nTexto corregido:");
+    prompt.push_str("\n\nTexto corregido:"); // i18n-ignore
 
     prompt
 }

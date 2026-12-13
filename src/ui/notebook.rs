@@ -18,7 +18,7 @@ use crate::database::{Database, RecordingEntry};
 use crate::export::{self, task_due_label, JiraColumns};
 use crate::library_index::display_title;
 use crate::notebook::artifacts::{self, ActionRow, ArtifactRow};
-use crate::notebook::ask::{self, AskResult, NOT_FOUND};
+use crate::notebook::ask::{self, AskResult};
 use crate::notebook::embedded::EmbeddedConfig;
 use crate::notebook::followup::{self, Agenda};
 use crate::notebook::jobs::{self, JobEvent, JobRow, JobStatus, Stage};
@@ -167,6 +167,12 @@ fn time_link(ui: &mut egui::Ui, secs: f64, tooltip: &str) -> egui::Response {
     )
 }
 
+/// Display name of a stored voice key: the built-in keys in the interface language,
+/// anything else as stored. (The keys themselves are data and stay in Spanish.)
+fn voice_key_label(key: &str) -> &str {
+    voices::display_voice_name(key)
+}
+
 fn busy_label(ui: &mut egui::Ui, text: &str) {
     ui.horizontal(|ui| {
         ui.spinner();
@@ -177,9 +183,10 @@ fn busy_label(ui: &mut egui::Ui, text: &str) {
 /// "Evidencia: «cita»" tooltip.
 fn evidence_tooltip(quote: &str) -> String {
     if quote.trim().is_empty() {
-        "Escuchar este momento".to_string()
+        tr!(es: "Escuchar este momento", en: "Listen to this moment").to_string()
     } else {
-        format!("Escuchar este momento: «{}»", quote.trim())
+        let quote = quote.trim();
+        trf!(es: "Escuchar este momento: «{quote}»", en: "Listen to this moment: \"{quote}\"")
     }
 }
 
@@ -289,18 +296,24 @@ impl App {
     /// Why the chosen AI cannot be asked (plain Spanish).
     pub(super) fn ai_missing_reason(&self) -> &'static str {
         match self.settings.ai_provider() {
-            AiProvider::Embedded => {
-                "Para crear resúmenes, tareas y decisiones descarga un modelo de la IA \
-                 integrada en Ajustes → IA. Solo hace falta una vez."
-            }
-            AiProvider::Ollama => {
-                "Para crear resúmenes, tareas y decisiones necesitas la IA local (Ollama) \
-                 instalada y en marcha."
-            }
-            AiProvider::OpenAiCompatible => {
-                "Para crear resúmenes, tareas y decisiones elige el modelo del servidor local \
-                 en Ajustes → IA."
-            }
+            AiProvider::Embedded => tr!(
+                es: "Para crear resúmenes, tareas y decisiones descarga un modelo de la IA \
+                 integrada en Ajustes → IA. Solo hace falta una vez.",
+                en: "To create summaries, tasks and decisions, download an integrated AI model \
+                 in Settings > AI. You only need to do this once."
+            ),
+            AiProvider::Ollama => tr!(
+                es: "Para crear resúmenes, tareas y decisiones necesitas la IA local (Ollama) \
+                 instalada y en marcha.",
+                en: "To create summaries, tasks and decisions, local AI (Ollama) must be \
+                 installed and running."
+            ),
+            AiProvider::OpenAiCompatible => tr!(
+                es: "Para crear resúmenes, tareas y decisiones elige el modelo del servidor local \
+                 en Ajustes → IA.",
+                en: "To create summaries, tasks and decisions, choose the local server's model \
+                 in Settings > AI."
+            ),
         }
     }
 
@@ -363,13 +376,17 @@ impl App {
         };
         let version = self.prompts.version(kind);
         match worker::request_artifact_version(db, recording_id, kind, &model, version) {
-            Ok(Requested::UpToDate) => self.show_info(
-                "Ya está al día: el texto y el modelo no han cambiado desde la última versión.",
-            ),
+            Ok(Requested::UpToDate) => self.show_info(tr!(
+                es: "Ya está al día: el texto y el modelo no han cambiado desde la última versión.",
+                en: "Already up to date: the text and model haven't changed since the last version."
+            )),
             Ok(_) => {}
             Err(e) => {
                 eprintln!("[notebook] no se pudo encolar: {e}");
-                self.show_error("No se pudo preparar la petición. Inténtalo de nuevo.");
+                self.show_error(tr!(
+                    es: "No se pudo preparar la petición. Inténtalo de nuevo.",
+                    en: "Couldn't prepare the request. Please try again."
+                ));
             }
         }
         self.nb.dirty = true;
@@ -383,7 +400,10 @@ impl App {
         };
         if let Err(e) = worker::request_transcription(db, recording_id) {
             eprintln!("[notebook] no se pudo encolar la transcripción: {e}");
-            self.show_error("No se pudo preparar la transcripción. Inténtalo de nuevo.");
+            self.show_error(tr!(
+                es: "No se pudo preparar la transcripción. Inténtalo de nuevo.",
+                en: "Couldn't prepare the transcription. Please try again."
+            ));
         }
         self.nb.dirty = true;
         self.wake_worker();
@@ -511,7 +531,10 @@ impl App {
                 if let Some(db) = &self.db {
                     if let Err(e) = artifacts::set_action_status(db.conn(), id, status) {
                         eprintln!("[notebook] no se pudo cambiar la tarea: {e}");
-                        self.show_error("No se pudo guardar el cambio de la tarea.");
+                        self.show_error(tr!(
+                            es: "No se pudo guardar el cambio de la tarea.",
+                            en: "Couldn't save the task change."
+                        ));
                     }
                 }
                 self.nb.dirty = true;
@@ -533,7 +556,10 @@ impl App {
                         Some(&edit.due),
                     ) {
                         eprintln!("[notebook] no se pudo guardar la tarea: {e}");
-                        self.show_error("No se pudo guardar la tarea.");
+                        self.show_error(tr!(
+                            es: "No se pudo guardar la tarea.",
+                            en: "Couldn't save the task."
+                        ));
                     }
                 }
                 self.nb.dirty = true;
@@ -567,7 +593,10 @@ impl App {
                         Ok(agenda) => self.nb.followup = Some(agenda),
                         Err(e) => {
                             eprintln!("[notebook] no se pudo preparar el seguimiento: {e}");
-                            self.show_error("No se pudo preparar el seguimiento.");
+                            self.show_error(tr!(
+                                es: "No se pudo preparar el seguimiento.",
+                                en: "Couldn't prepare the follow-up."
+                            ));
                         }
                     }
                 }
@@ -576,7 +605,7 @@ impl App {
             NbAction::SaveFollowup => {
                 if let Some(agenda) = &self.nb.followup {
                     let text = followup::to_markdown(agenda);
-                    self.save_export(entry, "seguimiento", "md", &text);
+                    self.save_export(entry, "seguimiento", "md", &text); // i18n-ignore: file name
                 }
             }
         }
@@ -588,7 +617,10 @@ impl App {
         };
         let tasks = artifacts::actions_for_recording(db.conn(), entry.id).unwrap_or_default();
         if tasks.is_empty() {
-            self.show_info("Esta grabación todavía no tiene tareas que exportar.");
+            self.show_info(tr!(
+                es: "Esta grabación todavía no tiene tareas que exportar.",
+                en: "This recording has no tasks to export yet."
+            ));
             return;
         }
         let times: HashMap<i64, f64> = db
@@ -606,7 +638,7 @@ impl App {
                 "csv",
             )
         };
-        self.save_export(entry, "tareas", ext, &text);
+        self.save_export(entry, "tareas", ext, &text); // i18n-ignore: file name
     }
 
     fn export_jira(&mut self, entry: &RecordingEntry, format: &str) {
@@ -619,7 +651,10 @@ impl App {
             .filter(|a| a.valid)
             .and_then(|a| serde_json::from_value(a.json).ok());
         let Some(jira) = jira.filter(|j| !j.drafts.is_empty()) else {
-            self.show_info("Primero crea los borradores para Jira.");
+            self.show_info(tr!(
+                es: "Primero crea los borradores para Jira.",
+                en: "Create the Jira drafts first."
+            ));
             return;
         };
         let source = display_title(entry).to_string();
@@ -640,9 +675,10 @@ impl App {
             return;
         }
         let Some(model) = self.ai_model() else {
-            self.show_error(
-                "Para preguntar activa la IA local y elige un modelo en Ajustes → IA local.",
-            );
+            self.show_error(tr!(
+                es: "Para preguntar activa la IA local y elige un modelo en Ajustes → IA local.",
+                en: "To ask, turn on local AI and choose a model in Settings > Local AI."
+            ));
             return;
         };
         let scope = match self.nb.ask_scope {
@@ -655,6 +691,7 @@ impl App {
         };
         let backend = self.worker.as_ref().map(|w| w.backend());
         let db_path = super::capture::db_path();
+        let transcription_language = self.settings.language_default.clone();
         let (tx, rx) = mpsc::channel();
         self.nb.ask_pending = Some((entry.id, rx));
         self.nb.ask_result = None;
@@ -662,7 +699,14 @@ impl App {
         let spawned = std::thread::Builder::new()
             .name("notebook-ask".into())
             .spawn(move || {
-                let result = run_ask(&db_path, backend, &model, &question, &scope);
+                let result = run_ask(
+                    &db_path,
+                    backend,
+                    &model,
+                    &question,
+                    &scope,
+                    &transcription_language,
+                );
                 let _ = tx.send(result);
                 if let Some(ctx) = ctx {
                     ctx.request_repaint();
@@ -670,7 +714,10 @@ impl App {
             });
         if spawned.is_err() {
             self.nb.ask_pending = None;
-            self.show_error("No se pudo preparar la pregunta.");
+            self.show_error(tr!(
+                es: "No se pudo preparar la pregunta.",
+                en: "Couldn't prepare the question."
+            ));
         }
     }
 
@@ -737,17 +784,26 @@ impl App {
                 }
                 ui.add_space(SPACE_8);
                 ui.horizontal_wrapped(|ui| {
-                    if components::ghost_button(ui, Some(icons::X), "Cancelar").clicked() {
+                    if components::ghost_button(
+                        ui,
+                        Some(icons::X),
+                        tr!(es: "Cancelar", en: "Cancel"),
+                    )
+                    .clicked()
+                    {
                         acts.push(NbAction::CancelJob(activity.job_id));
                     }
                     let more = if queued > 0 {
-                        format!(" Después: {queued} en cola.")
+                        trf!(es: " Después: {queued} en cola.", en: " Then: {queued} queued.")
                     } else {
                         String::new()
                     };
                     ui.label(meta(
                         ui,
-                        format!("Puedes seguir usando Scrivano mientras tanto.{more}"),
+                        trf!(
+                            es: "Puedes seguir usando Scrivano mientras tanto.{more}",
+                            en: "You can keep using Scrivano meanwhile.{more}"
+                        ),
                     ));
                 });
             });
@@ -757,18 +813,29 @@ impl App {
         {
             show(ui, &mut |ui| {
                 let text = match (&job.status, &job.error) {
-                    (JobStatus::Cancelled, _) => {
-                        "Cancelaste la transcripción. El audio está guardado.".to_string()
-                    }
-                    (_, Some(error)) => {
-                        format!("El audio está guardado, pero no se pudo crear el texto. {error}")
-                    }
-                    _ => "El audio está guardado, pero no se pudo crear el texto.".to_string(),
+                    (JobStatus::Cancelled, _) => tr!(
+                        es: "Cancelaste la transcripción. El audio está guardado.",
+                        en: "You cancelled the transcription. The audio is saved."
+                    )
+                    .to_string(),
+                    (_, Some(error)) => trf!(
+                        es: "El audio está guardado, pero no se pudo crear el texto. {error}",
+                        en: "The audio is saved, but the text couldn't be created. {error}"
+                    ),
+                    _ => tr!(
+                        es: "El audio está guardado, pero no se pudo crear el texto.",
+                        en: "The audio is saved, but the text couldn't be created."
+                    )
+                    .to_string(),
                 };
                 components::callout(ui, NoticeKind::Error, &text);
                 ui.add_space(SPACE_8);
-                if components::secondary_button(ui, Some(icons::ARROW_CLOCKWISE), "Reintentar")
-                    .clicked()
+                if components::secondary_button(
+                    ui,
+                    Some(icons::ARROW_CLOCKWISE),
+                    tr!(es: "Reintentar", en: "Retry"),
+                )
+                .clicked()
                 {
                     acts.push(NbAction::RetryJob(job.id));
                 }
@@ -778,10 +845,20 @@ impl App {
                 components::icon_text(
                     ui,
                     icons::HOURGLASS,
-                    &format!(
-                        "En cola: {queued} {} para esta grabación. Se harán en orden, sin \
-                         interrumpir otras grabaciones.",
-                        if queued == 1 { "trabajo" } else { "trabajos" }
+                    &trn!(
+                        queued,
+                        es: [
+                            "En cola: {queued} trabajo para esta grabación. Se harán en orden, \
+                             sin interrumpir otras grabaciones.",
+                            "En cola: {queued} trabajos para esta grabación. Se harán en orden, \
+                             sin interrumpir otras grabaciones."
+                        ],
+                        en: [
+                            "Queued: {queued} job for this recording. They run in order, without \
+                             interrupting other recordings.",
+                            "Queued: {queued} jobs for this recording. They run in order, without \
+                             interrupting other recordings."
+                        ]
                     ),
                     IconTextStyle::body(p.text_secondary),
                 );
@@ -791,30 +868,42 @@ impl App {
                 components::callout(
                     ui,
                     NoticeKind::Info,
-                    "Esta grabación todavía no tiene texto. Puedes crearlo ahora; el audio no \
-                     se modifica.",
+                    tr!(
+                        es: "Esta grabación todavía no tiene texto. Puedes crearlo ahora; el \
+                     audio no se modifica.",
+                        en: "This recording has no text yet. You can create it now; the audio \
+                     isn't changed."
+                    ),
                 );
                 ui.add_space(SPACE_8);
-                if components::primary_button(ui, Some(icons::TEXT_AA), "Transcribir ahora")
-                    .clicked()
+                if components::primary_button(
+                    ui,
+                    Some(icons::TEXT_AA),
+                    tr!(es: "Transcribir ahora", en: "Transcribe now"),
+                )
+                .clicked()
                 {
                     acts.push(NbAction::Transcribe);
                 }
             });
         } else if let Some(job) = correct.filter(|j| j.status == JobStatus::Failed) {
             show(ui, &mut |ui| {
-                components::callout(
-                    ui,
-                    NoticeKind::Warning,
-                    &format!(
-                        "No se pudo corregir el texto con la IA local; se muestra el de la \
-                         transcripción. {}",
-                        job.error.as_deref().unwrap_or_default()
-                    ),
-                );
+                components::callout(ui, NoticeKind::Warning, &{
+                    let error = job.error.as_deref().unwrap_or_default();
+                    trf!(
+                        es: "No se pudo corregir el texto con la IA local; se muestra el de la \
+                     transcripción. {error}",
+                        en: "Local AI couldn't correct the text; the transcript is shown as \
+                     is. {error}"
+                    )
+                });
                 ui.add_space(SPACE_8);
-                if components::secondary_button(ui, Some(icons::ARROW_CLOCKWISE), "Reintentar")
-                    .clicked()
+                if components::secondary_button(
+                    ui,
+                    Some(icons::ARROW_CLOCKWISE),
+                    tr!(es: "Reintentar", en: "Retry"),
+                )
+                .clicked()
                 {
                     acts.push(NbAction::RetryJob(job.id));
                 }
@@ -862,13 +951,26 @@ impl App {
                     .unwrap_or(-1);
                 ui.horizontal_wrapped(|ui| {
                     ui.spinner();
+                    let label = kind.label();
                     let text = if pct >= 0 {
-                        format!("Creando «{}» con la IA local… {pct} %", kind.label())
+                        trf!(
+                            es: "Creando «{label}» con la IA local… {pct} %",
+                            en: "Creating \"{label}\" with local AI… {pct}%"
+                        )
                     } else {
-                        format!("Creando «{}» con la IA local…", kind.label())
+                        trf!(
+                            es: "Creando «{label}» con la IA local…",
+                            en: "Creating \"{label}\" with local AI…"
+                        )
                     };
                     ui.label(body_secondary(ui, text));
-                    if components::ghost_button(ui, Some(icons::X), "Cancelar").clicked() {
+                    if components::ghost_button(
+                        ui,
+                        Some(icons::X),
+                        tr!(es: "Cancelar", en: "Cancel"),
+                    )
+                    .clicked()
+                    {
                         acts.push(NbAction::CancelJob(job.id));
                     }
                 });
@@ -879,25 +981,39 @@ impl App {
                     components::icon_text(
                         ui,
                         icons::HOURGLASS,
-                        &format!("«{}» está en cola.", kind.label()),
+                        &{
+                            let label = kind.label();
+                            trf!(es: "«{label}» está en cola.", en: "\"{label}\" is queued.")
+                        },
                         IconTextStyle::body(palette(ui).text_secondary),
                     );
-                    if components::ghost_button(ui, Some(icons::X), "Cancelar").clicked() {
+                    if components::ghost_button(
+                        ui,
+                        Some(icons::X),
+                        tr!(es: "Cancelar", en: "Cancel"),
+                    )
+                    .clicked()
+                    {
                         acts.push(NbAction::CancelJob(job.id));
                     }
                 });
                 true
             }
             JobStatus::Failed => {
-                let message = format!(
-                    "No se pudo crear «{}». {}",
-                    kind.label(),
-                    job.error.as_deref().unwrap_or_default()
+                let label = kind.label();
+                let error = job.error.as_deref().unwrap_or_default();
+                let message = trf!(
+                    es: "No se pudo crear «{label}». {error}",
+                    en: "Couldn't create \"{label}\". {error}"
                 );
                 components::callout(ui, NoticeKind::Error, &message);
                 ui.add_space(SPACE_4);
-                if components::secondary_button(ui, Some(icons::ARROW_CLOCKWISE), "Reintentar")
-                    .clicked()
+                if components::secondary_button(
+                    ui,
+                    Some(icons::ARROW_CLOCKWISE),
+                    tr!(es: "Reintentar", en: "Retry"),
+                )
+                .clicked()
                 {
                     acts.push(NbAction::RetryJob(job.id));
                 }
@@ -921,12 +1037,18 @@ impl App {
         let count = data.versions.get(&kind).map_or(0, Vec::len);
         ui.horizontal_wrapped(|ui| {
             if row.stale {
-                components::status_badge(ui, "Desactualizado", p.warning);
+                components::status_badge(ui, tr!(es: "Desactualizado", en: "Outdated"), p.warning);
                 if ui
                     .add(
-                        ActionButton::new(ButtonKind::Secondary, "Regenerar")
-                            .icon(icons::ARROWS_CLOCKWISE)
-                            .tooltip("La transcripción cambió después de crear este resultado"),
+                        ActionButton::new(
+                            ButtonKind::Secondary,
+                            tr!(es: "Regenerar", en: "Regenerate"),
+                        )
+                        .icon(icons::ARROWS_CLOCKWISE)
+                        .tooltip(tr!(
+                            es: "La transcripción cambió después de crear este resultado",
+                            en: "The transcript changed after this result was created"
+                        )),
                     )
                     .clicked()
                 {
@@ -934,24 +1056,34 @@ impl App {
                 }
             }
             let older = self.nb.shown_version.contains_key(&kind);
-            let date = row.created_at.get(..16).unwrap_or(&row.created_at);
+            let date = crate::library_index::long_date_label(&row.created_at);
             ui.label(meta(
                 ui,
-                format!("Versión {} · {} · {}", row.revision, date, row.model),
+                trf!(
+                    es: "Versión {} · {} · {}",
+                    en: "Version {} · {} · {}",
+                    row.revision,
+                    date,
+                    row.model
+                ),
             ));
             if count > 1
                 && components::ghost_button(
                     ui,
                     Some(icons::CLOCK_COUNTER_CLOCKWISE),
-                    "Ver versiones",
+                    tr!(es: "Ver versiones", en: "Versions"),
                 )
                 .clicked()
             {
                 acts.push(NbAction::ToggleVersions(kind));
             }
             if older
-                && components::ghost_button(ui, Some(icons::ARROW_U_UP_LEFT), "Ver la última")
-                    .clicked()
+                && components::ghost_button(
+                    ui,
+                    Some(icons::ARROW_U_UP_LEFT),
+                    tr!(es: "Ver la última", en: "Show latest"),
+                )
+                .clicked()
             {
                 acts.push(NbAction::ShowVersion(kind, None));
             }
@@ -963,20 +1095,27 @@ impl App {
                     ui.horizontal_wrapped(|ui| {
                         let mut notes = Vec::new();
                         if v.stale {
-                            notes.push("desactualizada");
+                            notes.push(tr!(es: "desactualizada", en: "outdated"));
                         }
                         if !v.valid {
-                            notes.push("borrador no válido");
+                            notes.push(tr!(es: "borrador no válido", en: "invalid draft"));
                         }
                         let notes = if notes.is_empty() {
                             String::new()
                         } else {
                             format!(" · {}", notes.join(", "))
                         };
-                        let date = v.created_at.get(..16).unwrap_or(&v.created_at);
+                        let date = crate::library_index::long_date_label(&v.created_at);
                         ui.label(meta(
                             ui,
-                            format!("Versión {} · {} · {}{}", v.revision, date, v.model, notes),
+                            trf!(
+                                es: "Versión {} · {} · {}{}",
+                                en: "Version {} · {} · {}{}",
+                                v.revision,
+                                date,
+                                v.model,
+                                notes
+                            ),
                         ));
                         let current = self
                             .nb
@@ -986,7 +1125,12 @@ impl App {
                             .unwrap_or(data.latest.get(&kind).map_or(-1, |l| l.id))
                             == v.id;
                         if !current
-                            && components::ghost_button(ui, Some(icons::EYE), "Ver").clicked()
+                            && components::ghost_button(
+                                ui,
+                                Some(icons::EYE),
+                                tr!(es: "Ver", en: "View"),
+                            )
+                            .clicked()
                         {
                             acts.push(NbAction::ShowVersion(kind, Some(v.id)));
                         }
@@ -999,14 +1143,22 @@ impl App {
             components::callout(
                 ui,
                 NoticeKind::Warning,
-                "Borrador no válido: la respuesta de la IA local no se pudo comprobar con la \
-                 transcripción, así que no se usa como resultado.",
+                tr!(
+                    es: "Borrador no válido: la respuesta de la IA local no se pudo comprobar \
+                 con la transcripción, así que no se usa como resultado.",
+                    en: "Invalid draft: the local AI's answer couldn't be checked against the \
+                 transcript, so it isn't used as a result."
+                ),
             );
             for issue in row.issues.iter().take(5) {
                 ui.label(meta(ui, issue));
             }
-            if components::secondary_button(ui, Some(icons::ARROW_CLOCKWISE), "Reintentar")
-                .clicked()
+            if components::secondary_button(
+                ui,
+                Some(icons::ARROW_CLOCKWISE),
+                tr!(es: "Reintentar", en: "Retry"),
+            )
+            .clicked()
             {
                 acts.push(NbAction::Request(kind));
             }
@@ -1016,7 +1168,11 @@ impl App {
                 ("artifact_warnings", row.id),
                 meta(
                     ui,
-                    format!("Ajustes de la comprobación ({})", row.warnings.len()),
+                    trf!(
+                        es: "Ajustes de la comprobación ({})",
+                        en: "Check adjustments ({})",
+                        row.warnings.len()
+                    ),
                 ),
                 false,
                 |ui| {
@@ -1044,15 +1200,30 @@ impl App {
         ui.label(body_secondary(ui, message));
         ui.add_space(SPACE_8);
         if !data.has_text {
-            ui.label(meta(ui, "Hace falta el texto de la grabación."));
+            ui.label(meta(
+                ui,
+                tr!(
+                    es: "Hace falta el texto de la grabación.",
+                    en: "The recording's text is needed."
+                ),
+            ));
             return;
         }
         if self.ai_model().is_none() {
             ui.label(meta(
                 ui,
-                "Activa la IA local (Ollama) y elige un modelo en Ajustes → IA local.",
+                tr!(
+                    es: "Activa la IA local (Ollama) y elige un modelo en Ajustes → IA local.",
+                    en: "Turn on local AI (Ollama) and choose a model in Settings > Local AI."
+                ),
             ));
-            if components::secondary_button(ui, Some(icons::GEAR), "Ver ajustes de IA").clicked() {
+            if components::secondary_button(
+                ui,
+                Some(icons::GEAR),
+                tr!(es: "Ver ajustes de IA", en: "AI settings"),
+            )
+            .clicked()
+            {
                 self.shell_view = super::ShellView::Settings;
                 self.settings_section = super::SettingsSection::Ollama;
             }
@@ -1082,27 +1253,48 @@ impl App {
         let ai = self.ai_model().is_some();
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            components::card_title(ui, icons::SPARKLE, "Notas de una versión anterior");
+            components::card_title(
+                ui,
+                icons::SPARKLE,
+                tr!(
+                    es: "Notas de una versión anterior",
+                    en: "Notes from an earlier version"
+                ),
+            );
             ui.label(body_secondary(
                 ui,
-                "Este resumen se hizo con una versión anterior de Scrivano y no enlaza cada \
-                 idea con su momento del audio. Puedes generar las notas nuevas: resumen, \
+                tr!(
+                    es: "Este resumen se hizo con una versión anterior de Scrivano y no enlaza \
+                 cada idea con su momento del audio. Puedes generar las notas nuevas: resumen, \
                  tareas y decisiones con enlaces.",
+                    en: "This summary was made with an earlier version of Scrivano and doesn't \
+                 link each idea to its moment in the audio. You can create the new notes: \
+                 summary, tasks and decisions with links."
+                ),
             ));
             ui.add_space(SPACE_8);
             let tooltip = if !has_text {
-                "Hace falta el texto de la grabación"
+                tr!(es: "Hace falta el texto de la grabación", en: "The recording's text is needed")
             } else if !ai {
-                "Activa la IA local y elige un modelo en Ajustes → IA"
+                tr!(
+                    es: "Activa la IA local y elige un modelo en Ajustes → IA",
+                    en: "Turn on local AI and choose a model in Settings > AI"
+                )
             } else {
-                "Crear resumen, tareas y decisiones con la IA local"
+                tr!(
+                    es: "Crear resumen, tareas y decisiones con la IA local",
+                    en: "Create the summary, tasks and decisions with local AI"
+                )
             };
             if ui
                 .add(
-                    ActionButton::new(ButtonKind::Secondary, "Generar notas")
-                        .icon(icons::SPARKLE)
-                        .enabled(has_text && ai)
-                        .tooltip(tooltip),
+                    ActionButton::new(
+                        ButtonKind::Secondary,
+                        tr!(es: "Generar notas", en: "Create notes"),
+                    )
+                    .icon(icons::SPARKLE)
+                    .enabled(has_text && ai)
+                    .tooltip(tooltip),
                 )
                 .clicked()
             {
@@ -1140,8 +1332,11 @@ impl App {
             ui,
             &mut self.summary_variant,
             &[
-                (SummaryVariant::Executive, "Ejecutivo"),
-                (SummaryVariant::Complete, "Completo"),
+                (
+                    SummaryVariant::Executive,
+                    tr!(es: "Ejecutivo", en: "Executive"),
+                ),
+                (SummaryVariant::Complete, tr!(es: "Completo", en: "Full")),
             ],
         );
         ui.add_space(SPACE_12);
@@ -1169,14 +1364,22 @@ impl App {
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let Some(row) = row else {
-                components::card_title(ui, icons::FILE_TEXT, "Resumen ejecutivo");
+                components::card_title(
+                    ui,
+                    icons::FILE_TEXT,
+                    tr!(es: "Resumen ejecutivo", en: "Executive summary"),
+                );
                 self.create_prompt(
                     ui,
                     data,
                     kind,
-                    "La IA local puede leer la transcripción y escribir un resumen breve con \
-                     enlaces a cada momento. Todo se hace en tu equipo.",
-                    "Crear resumen",
+                    tr!(
+                        es: "La IA local puede leer la transcripción y escribir un resumen breve \
+                     con enlaces a cada momento. Todo se hace en tu equipo.",
+                        en: "Local AI can read the transcript and write a short summary with links \
+                     to each moment. Everything happens on your computer."
+                    ),
+                    tr!(es: "Crear resumen", en: "Create summary"),
                     acts,
                 );
                 return;
@@ -1184,7 +1387,11 @@ impl App {
             components::collapsible(
                 ui,
                 ("nb_executive", data.recording_id),
-                section(format!("{}  Resumen ejecutivo", icons::FILE_TEXT)),
+                section(trf!(
+                    es: "{}  Resumen ejecutivo",
+                    en: "{}  Executive summary",
+                    icons::FILE_TEXT
+                )),
                 true,
                 |ui| {
                     self.kind_job_state(ui, data, kind, acts);
@@ -1199,14 +1406,18 @@ impl App {
                         ui.add_space(SPACE_8);
                         ui.add(egui::Label::new(body(objective).strong()).wrap(true));
                     }
-                    points_block(ui, "Puntos principales", &exec.points, data, acts);
-                    points_block(ui, "Acuerdos", &exec.agreements, data, acts);
-                    points_block(ui, "Riesgos", &exec.risks, data, acts);
+                    let points = tr!(es: "Puntos principales", en: "Key points");
+                    points_block(ui, points, &exec.points, data, acts);
+                    let agreements = tr!(es: "Acuerdos", en: "Agreements");
+                    points_block(ui, agreements, &exec.agreements, data, acts);
+                    points_block(ui, tr!(es: "Riesgos", en: "Risks"), &exec.risks, data, acts);
                     if let Some(next) = &exec.next_step {
-                        points_block(ui, "Próximo paso", std::slice::from_ref(next), data, acts);
+                        let heading = tr!(es: "Próximo paso", en: "Next step");
+                        points_block(ui, heading, std::slice::from_ref(next), data, acts);
                     }
                     ui.add_space(SPACE_8);
-                    if components::ghost_button(ui, Some(icons::COPY), "Copiar").clicked() {
+                    let copy = tr!(es: "Copiar", en: "Copy");
+                    if components::ghost_button(ui, Some(icons::COPY), copy).clicked() {
                         ui.output_mut(|o| o.copied_text = executive_text(&exec));
                     }
                 },
@@ -1219,15 +1430,23 @@ impl App {
         let row = self.shown_row(data, kind).cloned();
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            components::card_title(ui, icons::ARTICLE, "Resumen completo");
+            components::card_title(
+                ui,
+                icons::ARTICLE,
+                tr!(es: "Resumen completo", en: "Full summary"),
+            );
             let Some(row) = row else {
                 self.create_prompt(
                     ui,
                     data,
                     kind,
-                    "Un resumen por temas, en orden, con lo que se habló, las alternativas, \
-                     los acuerdos y las preguntas abiertas.",
-                    "Crear resumen completo",
+                    tr!(
+                        es: "Un resumen por temas, en orden, con lo que se habló, las \
+                     alternativas, los acuerdos y las preguntas abiertas.",
+                        en: "A summary by topic, in order, with what was discussed, the \
+                     alternatives, the agreements and the open questions."
+                    ),
+                    tr!(es: "Crear resumen completo", en: "Create full summary"),
                     acts,
                 );
                 return;
@@ -1244,7 +1463,8 @@ impl App {
                 ui.add_space(SPACE_12);
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                     if let Some((segment, secs)) = data.time_of(&[chapter.start_segment_id], "") {
-                        if time_link(ui, secs, "Escuchar desde aquí").clicked() {
+                        let tooltip = tr!(es: "Escuchar desde aquí", en: "Listen from here");
+                        if time_link(ui, secs, tooltip).clicked() {
                             acts.push(NbAction::Jump(data.recording_id, segment, Some(secs)));
                         }
                     }
@@ -1256,9 +1476,15 @@ impl App {
                 });
                 ui.add(egui::Label::new(body(&chapter.discussion)).wrap(true));
                 for (heading, list) in [
-                    ("Alternativas", &chapter.alternatives),
-                    ("Acuerdos", &chapter.agreements),
-                    ("Preguntas abiertas", &chapter.open_questions),
+                    (
+                        tr!(es: "Alternativas", en: "Alternatives"),
+                        &chapter.alternatives,
+                    ),
+                    (tr!(es: "Acuerdos", en: "Agreements"), &chapter.agreements),
+                    (
+                        tr!(es: "Preguntas abiertas", en: "Open questions"),
+                        &chapter.open_questions,
+                    ),
                 ] {
                     if !list.is_empty() {
                         ui.label(meta(ui, heading));
@@ -1291,15 +1517,24 @@ impl App {
                 components::icon_text(
                     ui,
                     icons::USER,
-                    task.owner.as_deref().unwrap_or("Sin responsable"),
+                    task.owner
+                        .as_deref()
+                        .unwrap_or(tr!(es: "Sin responsable", en: "No owner")),
                     style.clone(),
                 );
                 components::icon_text_separator(ui, &style);
                 match task_due_label(task) {
                     Some(due) => {
                         let tooltip = match (&task.due_text, task.due_date) {
-                            (Some(text), Some(_)) => format!("Se dijo «{text}». Ir al momento"),
-                            _ => "Ir al momento en que se dijo".to_string(),
+                            (Some(text), Some(_)) => trf!(
+                                es: "Se dijo «{text}». Ir al momento",
+                                en: "Said as \"{text}\". Go to the moment"
+                            ),
+                            _ => tr!(
+                                es: "Ir al momento en que se dijo",
+                                en: "Go to the moment it was said"
+                            )
+                            .to_string(),
                         };
                         let link = ui.add(
                             ActionButton::new(ButtonKind::Ghost, &due)
@@ -1318,7 +1553,7 @@ impl App {
                         components::icon_text(
                             ui,
                             icons::CALENDAR_BLANK,
-                            "Sin fecha",
+                            tr!(es: "Sin fecha", en: "No due date"),
                             style.clone(),
                         );
                     }
@@ -1342,7 +1577,11 @@ impl App {
         let p = palette(ui);
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            components::card_title(ui, icons::CHECK_CIRCLE, "Próximos pasos");
+            components::card_title(
+                ui,
+                icons::CHECK_CIRCLE,
+                tr!(es: "Próximos pasos", en: "Next steps"),
+            );
             let open: Vec<&ActionRow> = data
                 .actions
                 .iter()
@@ -1353,15 +1592,22 @@ impl App {
                     self.kind_job_state(ui, data, ArtifactKind::Tasks, acts);
                     ui.label(body_secondary(
                         ui,
-                        "No se encontraron tareas en esta reunión.",
+                        tr!(
+                            es: "No se encontraron tareas en esta reunión.",
+                            en: "No tasks were found in this meeting."
+                        ),
                     ));
                 } else {
                     self.create_prompt(
                         ui,
                         data,
                         ArtifactKind::Tasks,
-                        "La IA local puede buscar las tareas, quién se encarga y para cuándo.",
-                        "Buscar tareas",
+                        tr!(
+                            es: "La IA local puede buscar las tareas, quién se encarga y para \
+                                 cuándo.",
+                            en: "Local AI can find the tasks, who owns them and when they're due."
+                        ),
+                        tr!(es: "Buscar tareas", en: "Find tasks"),
                         acts,
                     );
                 }
@@ -1372,9 +1618,9 @@ impl App {
                 ui.horizontal_top(|ui| {
                     let mut done = task.status == TaskStatus::Hecha;
                     let tooltip = if done {
-                        "Marcar como pendiente"
+                        tr!(es: "Marcar como pendiente", en: "Mark as pending")
                     } else {
-                        "Marcar como hecha"
+                        tr!(es: "Marcar como hecha", en: "Mark as done")
                     };
                     if components::checkbox(ui, &mut done, "")
                         .on_hover_text(tooltip)
@@ -1396,7 +1642,8 @@ impl App {
                             };
                             ui.add(egui::Label::new(text).wrap(true));
                             if task.status == TaskStatus::Sugerida {
-                                components::status_badge(ui, "Sugerida", p.info);
+                                let badge = tr!(es: "Sugerida", en: "Suggested");
+                                components::status_badge(ui, badge, p.info);
                             }
                         });
                         Self::task_meta_line(ui, task, data, acts);
@@ -1404,9 +1651,8 @@ impl App {
                 });
             }
             ui.add_space(SPACE_4);
-            if components::ghost_button(ui, Some(icons::ARROW_RIGHT), "Ver todas las tareas")
-                .clicked()
-            {
+            let all = tr!(es: "Ver todas las tareas", en: "All tasks");
+            if components::ghost_button(ui, Some(icons::ARROW_RIGHT), all).clicked() {
                 self.detail_tab = DetailTab::Tasks;
             }
         });
@@ -1427,13 +1673,16 @@ impl App {
             let decisions: Option<Decisions> =
                 row.and_then(|r| serde_json::from_value(r.json.clone()).ok());
             let Some(decisions) = decisions else {
-                components::card_title(ui, icons::GAVEL, "Decisiones");
+                components::card_title(ui, icons::GAVEL, tr!(es: "Decisiones", en: "Decisions"));
                 self.create_prompt(
                     ui,
                     data,
                     ArtifactKind::Decisions,
-                    "La IA local puede reunir lo que se decidió y lo que solo se propuso.",
-                    "Buscar decisiones",
+                    tr!(
+                        es: "La IA local puede reunir lo que se decidió y lo que solo se propuso.",
+                        en: "Local AI can gather what was decided and what was only proposed."
+                    ),
+                    tr!(es: "Buscar decisiones", en: "Find decisions"),
                     acts,
                 );
                 return;
@@ -1442,13 +1691,20 @@ impl App {
             components::collapsible(
                 ui,
                 ("nb_decisions", data.recording_id),
-                section(format!("{}  Decisiones ({count})", icons::GAVEL)),
+                section(trf!(
+                    es: "{}  Decisiones ({count})",
+                    en: "{}  Decisions ({count})",
+                    icons::GAVEL
+                )),
                 true,
                 |ui| {
                     if count == 0 {
                         ui.label(body_secondary(
                             ui,
-                            "No se tomaron decisiones en esta reunión.",
+                            tr!(
+                                es: "No se tomaron decisiones en esta reunión.",
+                                en: "No decisions were made in this meeting."
+                            ),
                         ));
                     }
                     for state in [DecisionState::Confirmada, DecisionState::Propuesta] {
@@ -1469,7 +1725,7 @@ impl App {
                     if components::ghost_button(
                         ui,
                         Some(icons::ARROW_RIGHT),
-                        "Ver todas las decisiones",
+                        tr!(es: "Ver todas las decisiones", en: "All decisions"),
                     )
                     .clicked()
                     {
@@ -1491,34 +1747,44 @@ impl App {
                     let send = ui.add(
                         ActionButton::new(ButtonKind::Primary, "")
                             .icon(icons::PAPER_PLANE_RIGHT)
-                            .accessible("Preguntar")
-                            .tooltip("Preguntar")
+                            .accessible(tr!(es: "Preguntar", en: "Ask"))
+                            .tooltip(tr!(es: "Preguntar", en: "Ask"))
                             .enabled(can_send),
                     );
                     let category = entry.category.clone();
                     let scope_label = match self.nb.ask_scope {
-                        AskScope::Recording => "Esta reunión".to_string(),
-                        AskScope::Project => format!(
-                            "Proyecto «{}»",
-                            category.as_deref().unwrap_or("sin categoría")
-                        ),
-                        AskScope::Library => "Toda la biblioteca".to_string(),
+                        AskScope::Recording => {
+                            tr!(es: "Esta reunión", en: "This meeting").to_string()
+                        }
+                        AskScope::Project => {
+                            let name = category
+                                .as_deref()
+                                .unwrap_or(tr!(es: "sin categoría", en: "no category"));
+                            trf!(es: "Proyecto «{name}»", en: "Project \"{name}\"")
+                        }
+                        AskScope::Library => {
+                            tr!(es: "Toda la biblioteca", en: "Whole library").to_string()
+                        }
                     };
                     components::combo_box(ui, "nb_ask_scope", scope_label, MENU_WIDTH, |ui| {
                         if components::combo_option(
                             ui,
                             self.nb.ask_scope == AskScope::Recording,
-                            "Esta reunión",
+                            tr!(es: "Esta reunión", en: "This meeting"),
                         )
                         .clicked()
                         {
                             self.nb.ask_scope = AskScope::Recording;
                         }
                         if let Some(category) = &category {
+                            let category = crate::recording_filter::category_label(category);
                             if components::combo_option(
                                 ui,
                                 self.nb.ask_scope == AskScope::Project,
-                                format!("Proyecto «{category}»"),
+                                trf!(
+                                    es: "Proyecto «{category}»",
+                                    en: "Project \"{category}\""
+                                ),
                             )
                             .clicked()
                             {
@@ -1528,7 +1794,7 @@ impl App {
                         if components::combo_option(
                             ui,
                             self.nb.ask_scope == AskScope::Library,
-                            "Toda la biblioteca",
+                            tr!(es: "Toda la biblioteca", en: "Whole library"),
                         )
                         .clicked()
                         {
@@ -1538,7 +1804,7 @@ impl App {
                     let field = ui.add(
                         egui::TextEdit::singleline(&mut self.nb.ask_query)
                             .margin(egui::vec2(SPACE_8, SPACE_8))
-                            .hint_text("Pregunta a esta reunión…")
+                            .hint_text(tr!(es: "Pregunta a esta reunión…", en: "Ask this meeting…"))
                             .desired_width(ui.available_width()),
                     );
                     let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -1552,7 +1818,13 @@ impl App {
             }
             if pending {
                 ui.add_space(SPACE_8);
-                busy_label(ui, "Buscando en las reuniones y preguntando a la IA local…");
+                busy_label(
+                    ui,
+                    tr!(
+                        es: "Buscando en las reuniones y preguntando a la IA local…",
+                        en: "Searching the meetings and asking local AI…"
+                    ),
+                );
             }
             let Some((rid, result)) = self.nb.ask_result.clone() else {
                 return;
@@ -1562,12 +1834,12 @@ impl App {
             }
             ui.add_space(SPACE_12);
             if !result.found {
-                components::callout(ui, NoticeKind::Info, NOT_FOUND);
+                components::callout(ui, NoticeKind::Info, ask::not_found_text());
                 return;
             }
             ui.add(egui::Label::new(body(&result.answer)).wrap(true));
             ui.add_space(SPACE_8);
-            ui.label(meta(ui, "Fuentes"));
+            ui.label(meta(ui, tr!(es: "Fuentes", en: "Sources")));
             ui.horizontal_wrapped(|ui| {
                 for c in &result.citations {
                     let label = if c.recording_id == entry.id {
@@ -1579,7 +1851,7 @@ impl App {
                         .add(
                             ActionButton::new(ButtonKind::Ghost, &label)
                                 .icon(icons::PLAY)
-                                .tooltip("Ir a este momento"),
+                                .tooltip(tr!(es: "Ir a este momento", en: "Go to this moment")),
                         )
                         .clicked()
                     {
@@ -1592,7 +1864,13 @@ impl App {
                 }
             });
             ui.add_space(SPACE_8);
-            if components::secondary_button(ui, Some(icons::COPY), "Copiar respuesta").clicked() {
+            if components::secondary_button(
+                ui,
+                Some(icons::COPY),
+                tr!(es: "Copiar respuesta", en: "Copy answer"),
+            )
+            .clicked()
+            {
                 ui.output_mut(|o| o.copied_text = result.copy_text());
             }
         });
@@ -1607,19 +1885,26 @@ impl App {
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let Some(agenda) = agenda else {
-                components::card_title(ui, icons::CALENDAR_CHECK, "Seguimiento del proyecto");
+                components::card_title(
+                    ui,
+                    icons::CALENDAR_CHECK,
+                    tr!(es: "Seguimiento del proyecto", en: "Project follow-up"),
+                );
+                let shown = crate::recording_filter::category_label(category);
                 ui.label(body_secondary(
                     ui,
-                    format!(
-                        "Reúne las tareas confirmadas que siguen pendientes, las decisiones que \
-                         cambiaron y lo que quedó abierto en las reuniones de «{category}»."
+                    trf!(
+                        es: "Reúne las tareas confirmadas que siguen pendientes, las decisiones \
+                         que cambiaron y lo que quedó abierto en las reuniones de «{shown}».",
+                        en: "Gathers the confirmed tasks still pending, the decisions that changed \
+                         and what was left open in the \"{shown}\" meetings."
                     ),
                 ));
                 ui.add_space(SPACE_8);
                 if components::secondary_button(
                     ui,
                     Some(icons::LIST_CHECKS),
-                    "Preparar seguimiento",
+                    tr!(es: "Preparar seguimiento", en: "Prepare follow-up"),
                 )
                 .clicked()
                 {
@@ -1630,13 +1915,24 @@ impl App {
             components::card_title(
                 ui,
                 icons::CALENDAR_CHECK,
-                &format!("Seguimiento · {}", agenda.project),
+                &trf!(es: "Seguimiento · {}", en: "Follow-up · {}", agenda.project),
             );
             ui.label(meta(
                 ui,
-                format!(
-                    "Borrador a partir de {} reuniones. Nada se da por cerrado solo: revisa cada \
-                     punto.",
+                trn!(
+                    agenda.meetings,
+                    es: [
+                        "Borrador a partir de {} reunión. Nada se da por cerrado solo: revisa \
+                     cada punto.",
+                        "Borrador a partir de {} reuniones. Nada se da por cerrado solo: revisa \
+                     cada punto."
+                    ],
+                    en: [
+                        "Draft based on {} meeting. Nothing is closed automatically: review each \
+                     item.",
+                        "Draft based on {} meetings. Nothing is closed automatically: review each \
+                     item."
+                    ],
                     agenda.meetings
                 ),
             ));
@@ -1644,7 +1940,10 @@ impl App {
                 ui.add_space(SPACE_8);
                 ui.label(body_secondary(
                     ui,
-                    "No hay nada pendiente en este proyecto.",
+                    tr!(
+                        es: "No hay nada pendiente en este proyecto.",
+                        en: "Nothing is pending in this project."
+                    ),
                 ));
             }
             let mut last_kind = None;
@@ -1656,17 +1955,20 @@ impl App {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                     if let Some(segment) = item.source.segment_id {
-                        let date = item
-                            .source
-                            .created_at
-                            .get(..10)
-                            .unwrap_or(&item.source.created_at);
+                        let created = &item.source.created_at;
+                        let date = crate::library_index::parse_created_at(created).map_or_else(
+                            || created.clone(),
+                            |d| crate::i18n::format_date(crate::i18n::lang(), d.date()),
+                        );
                         let label = format!("{} · {}", item.source.recording_title, date);
                         if ui
                             .add(
                                 ActionButton::new(ButtonKind::Ghost, &label)
                                     .icon(icons::PLAY)
-                                    .tooltip("Ir al momento en esa reunión"),
+                                    .tooltip(tr!(
+                                        es: "Ir al momento en esa reunión",
+                                        en: "Go to the moment in that meeting"
+                                    )),
                             )
                             .clicked()
                         {
@@ -1683,19 +1985,20 @@ impl App {
             }
             ui.add_space(SPACE_8);
             ui.horizontal_wrapped(|ui| {
-                if components::secondary_button(ui, Some(icons::COPY), "Copiar agenda").clicked() {
+                let copy = tr!(es: "Copiar agenda", en: "Copy agenda");
+                if components::secondary_button(ui, Some(icons::COPY), copy).clicked() {
                     ui.output_mut(|o| o.copied_text = followup::to_markdown(&agenda));
                 }
                 if components::ghost_button(
                     ui,
                     Some(icons::DOWNLOAD_SIMPLE),
-                    "Guardar como Markdown",
+                    tr!(es: "Guardar como Markdown", en: "Save as Markdown"),
                 )
                 .clicked()
                 {
                     acts.push(NbAction::SaveFollowup);
                 }
-                if components::ghost_button(ui, None, "Cerrar").clicked() {
+                if components::ghost_button(ui, None, tr!(es: "Cerrar", en: "Close")).clicked() {
                     acts.push(NbAction::CloseFollowup);
                 }
             });
@@ -1717,13 +2020,19 @@ impl App {
                 components::menu_button(
                     ui,
                     icons::EXPORT,
-                    "Exportar",
-                    "Exportar las tareas",
+                    tr!(es: "Exportar", en: "Export"),
+                    tr!(es: "Exportar las tareas", en: "Export the tasks"),
                     |ui| {
-                        ui.label(meta(ui, "Tareas"));
+                        ui.label(meta(ui, tr!(es: "Tareas", en: "Tasks")));
                         for (format, label) in [
-                            ("csv", "Hoja de cálculo (.csv)"),
-                            ("json", "Datos JSON (.json)"),
+                            (
+                                "csv",
+                                tr!(es: "Hoja de cálculo (.csv)", en: "Spreadsheet (.csv)"),
+                            ),
+                            (
+                                "json",
+                                tr!(es: "Datos JSON (.json)", en: "JSON data (.json)"),
+                            ),
                         ] {
                             if components::menu_item(ui, icons::FILE_TEXT, label).clicked() {
                                 acts.push(NbAction::ExportTasks(format));
@@ -1731,10 +2040,22 @@ impl App {
                             }
                         }
                         ui.separator();
-                        ui.label(meta(ui, "Borradores para Jira (no se publica nada)"));
+                        ui.label(meta(
+                            ui,
+                            tr!(
+                                es: "Borradores para Jira (no se publica nada)",
+                                en: "Jira drafts (nothing is published)"
+                            ),
+                        ));
                         for (format, label) in [
-                            ("csv", "Importación de Jira (.csv)"),
-                            ("json", "Datos JSON (.json)"),
+                            (
+                                "csv",
+                                tr!(es: "Importación de Jira (.csv)", en: "Jira import (.csv)"),
+                            ),
+                            (
+                                "json",
+                                tr!(es: "Datos JSON (.json)", en: "JSON data (.json)"),
+                            ),
                         ] {
                             if components::menu_item(ui, icons::KANBAN, label).clicked() {
                                 acts.push(NbAction::ExportJira(format));
@@ -1744,7 +2065,11 @@ impl App {
                     },
                 );
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.label(section(format!("{}  Tareas", icons::CHECK_CIRCLE)));
+                    ui.label(section(trf!(
+                        es: "{}  Tareas",
+                        en: "{}  Tasks",
+                        icons::CHECK_CIRCLE
+                    )));
                 });
             });
         });
@@ -1760,9 +2085,13 @@ impl App {
                     ui,
                     &data,
                     ArtifactKind::Tasks,
-                    "Todavía no hay tareas. La IA local puede buscarlas en la conversación; tú \
-                     decides cuáles se confirman.",
-                    "Buscar tareas",
+                    tr!(
+                        es: "Todavía no hay tareas. La IA local puede buscarlas en la \
+                     conversación; tú decides cuáles se confirman.",
+                        en: "No tasks yet. Local AI can find them in the conversation; you decide \
+                     which ones to confirm."
+                    ),
+                    tr!(es: "Buscar tareas", en: "Find tasks"),
                     acts,
                 );
             });
@@ -1775,10 +2104,13 @@ impl App {
             }
             ui.add_space(SPACE_12);
             let heading = match status {
-                TaskStatus::Sugerida => "Sugeridas por la IA: revísalas y confirma",
-                TaskStatus::Aceptada => "Confirmadas",
-                TaskStatus::Hecha => "Hechas",
-                TaskStatus::Descartada => "Descartadas",
+                TaskStatus::Sugerida => tr!(
+                    es: "Sugeridas por la IA: revísalas y confirma",
+                    en: "Suggested by AI: review and confirm them"
+                ),
+                TaskStatus::Aceptada => tr!(es: "Confirmadas", en: "Confirmed"),
+                TaskStatus::Hecha => tr!(es: "Hechas", en: "Done"),
+                TaskStatus::Descartada => tr!(es: "Descartadas", en: "Discarded"),
             };
             ui.label(meta(ui, format!("{heading} ({})", items.len())));
             for task in items {
@@ -1806,31 +2138,43 @@ impl App {
         if editing {
             if let Some(edit) = self.nb.task_edit.as_mut() {
                 ui.add_space(SPACE_4);
-                components::field_label(ui, "Responsable");
+                components::field_label(ui, tr!(es: "Responsable", en: "Owner"));
                 ui.add(
                     egui::TextEdit::singleline(&mut edit.owner)
                         .margin(egui::vec2(SPACE_8, SPACE_8))
-                        .hint_text("Nombre")
+                        .hint_text(tr!(es: "Nombre", en: "Name"))
                         .desired_width(FIELD_MAX_WIDTH.min(ui.available_width())),
                 );
                 components::field_label_help(
                     ui,
-                    "Fecha",
-                    "Escribe la fecha como se dijo («el viernes») o como 24/10/2026. Se calcula \
-                     a partir del día de la reunión.",
+                    tr!(es: "Fecha", en: "Due date"),
+                    tr!(
+                        es: "Escribe la fecha como se dijo («el viernes») o como 24/10/2026. Se \
+                     calcula a partir del día de la reunión.",
+                        en: "Write the date as it was said (\"on Friday\") or as 24/10/2026. It's \
+                     worked out from the day of the meeting."
+                    ),
                 );
                 ui.add(
                     egui::TextEdit::singleline(&mut edit.due)
                         .margin(egui::vec2(SPACE_8, SPACE_8))
-                        .hint_text("Por ejemplo: el viernes")
+                        .hint_text(tr!(es: "Por ejemplo: el viernes", en: "For example: on Friday"))
                         .desired_width(FIELD_MAX_WIDTH.min(ui.available_width())),
                 );
                 ui.add_space(SPACE_8);
                 ui.horizontal(|ui| {
-                    if components::primary_button(ui, Some(icons::CHECK), "Guardar").clicked() {
+                    if components::primary_button(
+                        ui,
+                        Some(icons::CHECK),
+                        tr!(es: "Guardar", en: "Save"),
+                    )
+                    .clicked()
+                    {
                         acts.push(NbAction::SaveTaskEdit);
                     }
-                    if components::ghost_button(ui, None, "Cancelar").clicked() {
+                    if components::ghost_button(ui, None, tr!(es: "Cancelar", en: "Cancel"))
+                        .clicked()
+                    {
                         acts.push(NbAction::CancelTaskEdit);
                     }
                 });
@@ -1849,10 +2193,22 @@ impl App {
             let status = |s| NbAction::TaskStatus(task.id, s);
             match task.status {
                 TaskStatus::Sugerida => {
-                    if components::primary_button(ui, Some(icons::CHECK), "Confirmar").clicked() {
+                    if components::primary_button(
+                        ui,
+                        Some(icons::CHECK),
+                        tr!(es: "Confirmar", en: "Confirm"),
+                    )
+                    .clicked()
+                    {
                         acts.push(status(TaskStatus::Aceptada));
                     }
-                    if components::ghost_button(ui, Some(icons::X), "Descartar").clicked() {
+                    if components::ghost_button(
+                        ui,
+                        Some(icons::X),
+                        tr!(es: "Descartar", en: "Discard"),
+                    )
+                    .clicked()
+                    {
                         acts.push(status(TaskStatus::Descartada));
                     }
                 }
@@ -1860,32 +2216,52 @@ impl App {
                     if components::secondary_button(
                         ui,
                         Some(icons::CHECK_CIRCLE),
-                        "Marcar como hecha",
+                        tr!(es: "Marcar como hecha", en: "Mark as done"),
                     )
                     .clicked()
                     {
                         acts.push(status(TaskStatus::Hecha));
                     }
-                    if components::ghost_button(ui, Some(icons::X), "Descartar").clicked() {
+                    if components::ghost_button(
+                        ui,
+                        Some(icons::X),
+                        tr!(es: "Descartar", en: "Discard"),
+                    )
+                    .clicked()
+                    {
                         acts.push(status(TaskStatus::Descartada));
                     }
                 }
                 TaskStatus::Hecha => {
-                    if components::ghost_button(ui, Some(icons::ARROW_U_UP_LEFT), "Reabrir")
-                        .clicked()
+                    if components::ghost_button(
+                        ui,
+                        Some(icons::ARROW_U_UP_LEFT),
+                        tr!(es: "Reabrir", en: "Reopen"),
+                    )
+                    .clicked()
                     {
                         acts.push(status(TaskStatus::Aceptada));
                     }
                 }
                 TaskStatus::Descartada => {
-                    if components::ghost_button(ui, Some(icons::ARROW_U_UP_LEFT), "Recuperar")
-                        .clicked()
+                    if components::ghost_button(
+                        ui,
+                        Some(icons::ARROW_U_UP_LEFT),
+                        tr!(es: "Recuperar", en: "Restore"),
+                    )
+                    .clicked()
                     {
                         acts.push(status(TaskStatus::Sugerida));
                     }
                 }
             }
-            if components::ghost_button(ui, Some(icons::PENCIL_SIMPLE), "Editar").clicked() {
+            if components::ghost_button(
+                ui,
+                Some(icons::PENCIL_SIMPLE),
+                tr!(es: "Editar", en: "Edit"),
+            )
+            .clicked()
+            {
                 acts.push(NbAction::StartTaskEdit(task.clone()));
             }
         });
@@ -1895,15 +2271,23 @@ impl App {
         let row = self.shown_row(data, ArtifactKind::Jira).cloned();
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            components::card_title(ui, icons::KANBAN, "Borradores para Jira");
+            components::card_title(
+                ui,
+                icons::KANBAN,
+                tr!(es: "Borradores para Jira", en: "Jira drafts"),
+            );
             let Some(row) = row else {
                 self.create_prompt(
                     ui,
                     data,
                     ArtifactKind::Jira,
-                    "Borradores de incidencias con criterios de aceptación. No se publica \
+                    tr!(
+                        es: "Borradores de incidencias con criterios de aceptación. No se publica \
                      nada: los exportas y los importas tú.",
-                    "Crear borradores para Jira",
+                        en: "Issue drafts with acceptance criteria. Nothing is published: you \
+                     export and import them yourself."
+                    ),
+                    tr!(es: "Crear borradores para Jira", en: "Create Jira drafts"),
                     acts,
                 );
                 return;
@@ -1916,7 +2300,7 @@ impl App {
                         ui.add_space(SPACE_8);
                         evidence_row(
                             ui,
-                            &format!("{} · {}", d.issue_type, d.summary),
+                            &format!("{} · {}", d.issue_type_label(), d.summary),
                             &d.segment_ids,
                             &d.quote,
                             data,
@@ -1924,7 +2308,7 @@ impl App {
                         );
                         for c in &d.acceptance_criteria {
                             let mark = if c.suggested {
-                                " (sugerido por la IA)"
+                                tr!(es: " (sugerido por la IA)", en: " (suggested by AI)")
                             } else {
                                 ""
                             };
@@ -1936,9 +2320,13 @@ impl App {
             ui.add_space(SPACE_8);
             components::field_label_help(
                 ui,
-                "Columnas del CSV",
-                "Nombres de las columnas de resumen, tipo, descripción y etiquetas, separados \
-                 por comas, como los espera tu importador de Jira.",
+                tr!(es: "Columnas del CSV", en: "CSV columns"),
+                tr!(
+                    es: "Nombres de las columnas de resumen, tipo, descripción y etiquetas, \
+                 separados por comas, como los espera tu importador de Jira.",
+                    en: "Names of the summary, type, description and labels columns, separated \
+                 by commas, as your Jira importer expects them."
+                ),
             );
             let field = ui.add(
                 egui::TextEdit::singleline(&mut self.settings.jira_columns)
@@ -1962,7 +2350,11 @@ impl App {
             return;
         };
         let row = self.shown_row(&data, ArtifactKind::Decisions).cloned();
-        ui.label(section(format!("{}  Decisiones", icons::GAVEL)));
+        ui.label(section(trf!(
+            es: "{}  Decisiones",
+            en: "{}  Decisions",
+            icons::GAVEL
+        )));
         ui.add_space(SPACE_8);
         let Some(row) = row else {
             components::card_frame(ui).show(ui, |ui| {
@@ -1971,9 +2363,13 @@ impl App {
                     ui,
                     &data,
                     ArtifactKind::Decisions,
-                    "Todavía no hay decisiones. La IA local distingue lo que se acordó de lo \
-                     que solo se propuso, con la frase exacta.",
-                    "Buscar decisiones",
+                    tr!(
+                        es: "Todavía no hay decisiones. La IA local distingue lo que se acordó de \
+                     lo que solo se propuso, con la frase exacta.",
+                        en: "No decisions yet. Local AI tells what was agreed from what was only \
+                     proposed, with the exact words."
+                    ),
+                    tr!(es: "Buscar decisiones", en: "Find decisions"),
                     acts,
                 );
             });
@@ -1991,7 +2387,10 @@ impl App {
             ui.add_space(SPACE_8);
             ui.label(body_secondary(
                 ui,
-                "No se tomaron decisiones en esta reunión.",
+                tr!(
+                    es: "No se tomaron decisiones en esta reunión.",
+                    en: "No decisions were made in this meeting."
+                ),
             ));
         }
         for state in DecisionState::ALL {
@@ -2011,10 +2410,16 @@ impl App {
                     ui.set_width(ui.available_width());
                     evidence_row(ui, &d.text, &d.segment_ids, &d.quote, &data, acts);
                     for reason in &d.reasons {
-                        ui.label(meta(ui, format!("Motivo: {reason}")));
+                        ui.label(meta(
+                            ui,
+                            trf!(es: "Motivo: {reason}", en: "Reason: {reason}"),
+                        ));
                     }
                     if let Some(old) = &d.replaces {
-                        ui.label(meta(ui, format!("Sustituye a: {old}")));
+                        ui.label(meta(
+                            ui,
+                            trf!(es: "Sustituye a: {old}", en: "Replaces: {old}"),
+                        ));
                     }
                     if !d.quote.trim().is_empty() {
                         ui.add(
@@ -2041,12 +2446,22 @@ impl App {
             components::card_title_help(
                 ui,
                 icons::USERS,
-                "Voces de esta grabación",
-                "Los nombres solo cambian cómo se muestran las voces aquí y al exportar. \
+                tr!(es: "Voces de esta grabación", en: "Voices in this recording"),
+                tr!(
+                    es: "Los nombres solo cambian cómo se muestran las voces aquí y al exportar. \
                  Scrivano no reconoce a nadie por su voz.",
+                    en: "Names only change how voices are shown here and in exports. Scrivano \
+                 doesn't recognize anyone by their voice."
+                ),
             );
             if keys.is_empty() {
-                ui.label(body_secondary(ui, "Esta grabación no distingue voces."));
+                ui.label(body_secondary(
+                    ui,
+                    tr!(
+                        es: "Esta grabación no distingue voces.",
+                        en: "This recording doesn't tell voices apart."
+                    ),
+                ));
                 return;
             }
             for (key, count) in keys {
@@ -2058,12 +2473,12 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.add_sized(
                         [MENU_WIDTH, MIN_TARGET],
-                        egui::Label::new(body(format!("{key} ({count})"))),
+                        egui::Label::new(body(format!("{} ({count})", voice_key_label(key)))),
                     );
                     let hint = if key == voices::MIC {
-                        "Por ejemplo: Yo"
+                        tr!(es: "Por ejemplo: Yo", en: "For example: Me")
                     } else {
-                        "Por ejemplo: Laura"
+                        tr!(es: "Por ejemplo: Laura", en: "For example: Laura")
                     };
                     let field = ui.add(
                         egui::TextEdit::singleline(buffer)
@@ -2079,10 +2494,16 @@ impl App {
             }
             ui.add_space(SPACE_8);
             ui.horizontal(|ui| {
-                if components::primary_button(ui, Some(icons::CHECK), "Guardar nombres").clicked() {
+                if components::primary_button(
+                    ui,
+                    Some(icons::CHECK),
+                    tr!(es: "Guardar nombres", en: "Save names"),
+                )
+                .clicked()
+                {
                     save = true;
                 }
-                if components::ghost_button(ui, None, "Cerrar").clicked() {
+                if components::ghost_button(ui, None, tr!(es: "Cerrar", en: "Close")).clicked() {
                     self.nb.voices_open = false;
                     self.nb.voice_buffers.clear();
                 }
@@ -2098,11 +2519,16 @@ impl App {
                 }
             }
             if failed {
-                self.show_error("No se pudieron guardar los nombres de las voces.");
+                self.show_error(tr!(
+                    es: "No se pudieron guardar los nombres de las voces.",
+                    en: "Couldn't save the voice names."
+                ));
             } else {
-                self.show_info(
-                    "Nombres guardados. Los resultados de la IA se marcan como desactualizados.",
-                );
+                self.show_info(tr!(
+                    es: "Nombres guardados. Los resultados de la IA se marcan como \
+                         desactualizados.",
+                    en: "Names saved. AI results are marked as outdated."
+                ));
             }
             self.nb.voices_open = false;
             self.nb.voice_buffers.clear();
@@ -2128,50 +2554,66 @@ impl App {
             return;
         };
         let mut answer = None;
-        egui::Window::new("¿Enviar este texto fuera de tu equipo?")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .default_width(DIALOG_WIDTH)
-            .show(ctx, |ui| {
-                ui.set_max_width(DIALOG_WIDTH);
-                components::callout(
-                    ui,
-                    NoticeKind::Warning,
-                    "Activaste un proveedor remoto. Este texto saldrá de tu equipo; nada se \
-                     envía sin tu permiso y no se reenvía solo.",
-                );
-                ui.add_space(SPACE_8);
-                ui.label(body(format!("Proveedor: {}", pending.preview.provider)));
-                ui.label(body(format!("Modelo: {}", pending.preview.model)));
-                ui.add_space(SPACE_8);
-                ui.label(meta(ui, "Texto exacto que se enviará"));
-                egui::ScrollArea::vertical()
-                    .max_height(PROMPT_EDITOR_HEIGHT * 3.0)
-                    .show(ui, |ui| {
-                        let mut text = pending.preview.text.as_str();
-                        ui.add(
-                            egui::TextEdit::multiline(&mut text)
-                                .desired_width(f32::INFINITY)
-                                .font(editor_font()),
-                        );
-                    });
-                ui.add_space(SPACE_12);
-                ui.horizontal(|ui| {
-                    if components::primary_button(
-                        ui,
-                        Some(icons::PAPER_PLANE_RIGHT),
-                        "Enviar esta vez",
-                    )
-                    .clicked()
-                    {
-                        answer = Some(true);
-                    }
-                    if components::secondary_button(ui, None, "No enviar").clicked() {
-                        answer = Some(false);
-                    }
+        egui::Window::new(tr!(
+            es: "¿Enviar este texto fuera de tu equipo?",
+            en: "Send this text off your computer?"
+        ))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .default_width(DIALOG_WIDTH)
+        .show(ctx, |ui| {
+            ui.set_max_width(DIALOG_WIDTH);
+            components::callout(
+                ui,
+                NoticeKind::Warning,
+                tr!(
+                    es: "Activaste un proveedor remoto. Este texto saldrá de tu equipo; nada se \
+                 envía sin tu permiso y no se reenvía solo.",
+                    en: "You turned on a remote provider. This text will leave your computer; \
+                 nothing is sent without your permission or resent on its own."
+                ),
+            );
+            ui.add_space(SPACE_8);
+            let provider = &pending.preview.provider;
+            let model = &pending.preview.model;
+            ui.label(body(
+                trf!(es: "Proveedor: {provider}", en: "Provider: {provider}"),
+            ));
+            ui.label(body(trf!(es: "Modelo: {model}", en: "Model: {model}")));
+            ui.add_space(SPACE_8);
+            ui.label(meta(
+                ui,
+                tr!(es: "Texto exacto que se enviará", en: "Exact text that will be sent"),
+            ));
+            egui::ScrollArea::vertical()
+                .max_height(PROMPT_EDITOR_HEIGHT * 3.0)
+                .show(ui, |ui| {
+                    let mut text = pending.preview.text.as_str();
+                    ui.add(
+                        egui::TextEdit::multiline(&mut text)
+                            .desired_width(f32::INFINITY)
+                            .font(editor_font()),
+                    );
                 });
+            ui.add_space(SPACE_12);
+            ui.horizontal(|ui| {
+                if components::primary_button(
+                    ui,
+                    Some(icons::PAPER_PLANE_RIGHT),
+                    tr!(es: "Enviar esta vez", en: "Send this time"),
+                )
+                .clicked()
+                {
+                    answer = Some(true);
+                }
+                if components::secondary_button(ui, None, tr!(es: "No enviar", en: "Don't send"))
+                    .clicked()
+                {
+                    answer = Some(false);
+                }
             });
+        });
         if let Some(approved) = answer {
             if let Some(pending) = self.nb.consent.take() {
                 pending.answer(approved);
@@ -2184,12 +2626,15 @@ impl App {
 fn executive_text(exec: &Executive) -> String {
     let mut out = String::new();
     if let Some(o) = &exec.objective {
-        out.push_str(&format!("Objetivo: {o}\n"));
+        out.push_str(&trf!(es: "Objetivo: {o}\n", en: "Goal: {o}\n"));
     }
     for (heading, list) in [
-        ("Puntos principales", &exec.points),
-        ("Acuerdos", &exec.agreements),
-        ("Riesgos", &exec.risks),
+        (
+            tr!(es: "Puntos principales", en: "Key points"),
+            &exec.points,
+        ),
+        (tr!(es: "Acuerdos", en: "Agreements"), &exec.agreements),
+        (tr!(es: "Riesgos", en: "Risks"), &exec.risks),
     ] {
         if !list.is_empty() {
             out.push_str(&format!("\n{heading}\n"));
@@ -2199,7 +2644,8 @@ fn executive_text(exec: &Executive) -> String {
         }
     }
     if let Some(next) = &exec.next_step {
-        out.push_str(&format!("\nPróximo paso: {}\n", next.text));
+        let next = &next.text;
+        out.push_str(&trf!(es: "\nPróximo paso: {next}\n", en: "\nNext step: {next}\n"));
     }
     out
 }
@@ -2216,9 +2662,11 @@ fn run_ask(
     model: &str,
     question: &str,
     scope: &Scope,
+    transcription_language: &str,
 ) -> Result<AskResult, String> {
-    let db = Database::open(&db_path.to_path_buf())
-        .map_err(|_| "No se pudo abrir la biblioteca.".to_string())?;
+    let db = Database::open(&db_path.to_path_buf()).map_err(|_| {
+        tr!(es: "No se pudo abrir la biblioteca.", en: "Couldn't open the library.").to_string()
+    })?;
     let context = search::retrieve_context(
         db.conn(),
         question,
@@ -2226,24 +2674,32 @@ fn run_ask(
         ask::MAX_HITS,
         ask::CONTEXT_CHARS,
     )
-    .map_err(|_| "No se pudo buscar en las reuniones.".to_string())?;
+    .map_err(|_| {
+        tr!(es: "No se pudo buscar en las reuniones.", en: "Couldn't search the meetings.")
+            .to_string()
+    })?;
     if context.is_empty() {
         return Ok(AskResult::not_found());
     }
     let backend = backend
-        .ok_or_else(|| "La IA local no está lista.".to_string())?
+        .ok_or_else(|| {
+            tr!(es: "La IA local no está lista.", en: "Local AI isn't ready.").to_string()
+        })?
         .map_err(|e| e.to_string())?;
     let mut titles = HashMap::new();
     let mut names: HashMap<i64, VoiceNames> = HashMap::new();
+    let mut languages = Vec::new();
     for c in &context {
         let rid = c.segment.recording_id;
         if let std::collections::hash_map::Entry::Vacant(slot) = titles.entry(rid) {
             if let Ok(Some(entry)) = db.get_recording(rid) {
                 slot.insert(display_title(&entry).to_string());
+                languages.push(entry.language.clone());
             }
             names.insert(rid, voices::load(db.conn(), rid).unwrap_or_default());
         }
     }
+    let language = ask::answer_language(&languages, transcription_language, crate::i18n::lang());
     let speaker = |c: &search::ContextSegment| {
         names
             .get(&c.segment.recording_id)
@@ -2257,6 +2713,86 @@ fn run_ask(
         &context,
         &titles,
         &speaker,
+        &language,
     )
     .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{with_lang, Lang};
+
+    fn point(text: &str) -> EvidencePoint {
+        EvidencePoint {
+            text: text.to_string(),
+            segment_ids: vec![1],
+            quote: String::new(),
+        }
+    }
+
+    fn sample() -> Executive {
+        Executive {
+            objective: Some("Plan".to_string()),
+            points: vec![point("Uno")],
+            agreements: Vec::new(),
+            risks: Vec::new(),
+            next_step: Some(point("Dos")),
+        }
+    }
+
+    #[test]
+    fn executive_text_follows_the_interface_language() {
+        let es = with_lang(Lang::Es, || executive_text(&sample()));
+        assert_eq!(
+            es,
+            "Objetivo: Plan\n\nPuntos principales\n- Uno\n\nPróximo paso: Dos\n"
+        );
+        let en = with_lang(Lang::En, || executive_text(&sample()));
+        assert_eq!(en, "Goal: Plan\n\nKey points\n- Uno\n\nNext step: Dos\n");
+    }
+
+    #[test]
+    fn evidence_tooltip_quotes_in_each_language() {
+        assert_eq!(
+            with_lang(Lang::Es, || evidence_tooltip(" hola ")),
+            "Escuchar este momento: «hola»"
+        );
+        assert_eq!(
+            with_lang(Lang::En, || evidence_tooltip(" hola ")),
+            "Listen to this moment: \"hola\""
+        );
+        assert_eq!(
+            with_lang(Lang::En, || evidence_tooltip("")),
+            "Listen to this moment"
+        );
+    }
+
+    #[test]
+    fn built_in_voice_keys_are_translated_and_names_are_kept() {
+        assert_eq!(
+            with_lang(Lang::En, || voice_key_label(voices::MIC)),
+            "Microphone"
+        );
+        assert_eq!(
+            with_lang(Lang::Es, || voice_key_label(voices::MIC)),
+            "Micrófono"
+        );
+        assert_eq!(with_lang(Lang::En, || voice_key_label("Laura")), "Laura");
+    }
+
+    #[test]
+    fn queued_jobs_use_the_plural_only_above_one() {
+        let text = |queued: usize| {
+            with_lang(Lang::En, || {
+                trn!(
+                    queued,
+                    es: ["{queued} trabajo", "{queued} trabajos"],
+                    en: ["{queued} job", "{queued} jobs"]
+                )
+            })
+        };
+        assert_eq!(text(1), "1 job");
+        assert_eq!(text(2), "2 jobs");
+    }
 }

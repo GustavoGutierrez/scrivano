@@ -172,8 +172,16 @@ helper to `components.rs`, using theme constants only, and list it here.
 
 ## Rule 8: Copy
 
-- UI copy is plain, neutral Spanish for non-technical users. Code, comments and tests are
-  in English.
+- The UI is bilingual (Ajustes → Sistema → "Idioma de la interfaz": System / Español /
+  English). Every user-facing string goes through `tr!` / `trf!` / `trn!` (`src/i18n.rs`)
+  with both languages; counts always use `trn!` (singular only for exactly 1). The audit in
+  `tests/i18n_audit.rs` fails on empty or untranslated pairs and on Spanish literals that
+  bypass the macros (mark data, not copy, with `// i18n-ignore`).
+- Spanish copy is plain and neutral; English copy is natural and concise for
+  non-technical users (sentence case, not a literal translation). English is often
+  longer: check buttons, tabs and segmented controls at 1024×700 in both languages.
+- Dates and numbers follow the language (`i18n::format_date`, `format_decimal`).
+- Code, comments and tests are in English.
 - Confirmation dialogs name the object and the consequences (for example, the files that
   get deleted). Escape cancels.
 

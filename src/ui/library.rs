@@ -7,7 +7,7 @@ use eframe::egui::{self, FontFamily, FontId, Rect, Sense, Vec2};
 use egui_phosphor::regular as icons;
 
 use super::components::{self, ActionButton, ButtonKind, IconTextStyle};
-use super::detail::EXPORT_FORMATS;
+use super::detail::export_formats;
 use super::theme::*;
 use super::{App, LibraryRowsCache, SettingsSection, ShellView, PHOSPHOR_FILL_FAMILY};
 use crate::database::{Database, RecordingEntry};
@@ -81,9 +81,12 @@ pub(super) enum RecordingAction {
 impl App {
     pub(super) fn show_library_sidebar(&mut self, ui: &mut egui::Ui) {
         let (icon, label) = if self.is_recording() {
-            (icons::RECORD, "Volver a la grabación")
+            (
+                icons::RECORD,
+                tr!(es: "Volver a la grabación", en: "Back to recording"),
+            )
         } else {
-            (icons::PLUS, "Nueva grabación")
+            (icons::PLUS, tr!(es: "Nueva grabación", en: "New recording"))
         };
         if ui
             .add(
@@ -115,14 +118,13 @@ impl App {
                     ui.add_space(SPACE_8);
                 }
                 self.health_indicator(ui);
-                let trash_label = match self.trash_entries.len() {
-                    0 => "Papelera".to_string(),
-                    n => format!("Papelera ({})", n),
-                };
+                let trash_label = trash_nav_label(self.trash_entries.len());
                 if components::nav_item(ui, icons::TRASH, &trash_label, self.show_trash).clicked() {
                     self.open_trash();
                 }
-                if components::nav_item(ui, icons::GEAR, "Ajustes", false).clicked() {
+                if components::nav_item(ui, icons::GEAR, tr!(es: "Ajustes", en: "Settings"), false)
+                    .clicked()
+                {
                     self.shell_view = ShellView::Settings;
                     self.cancel_rename();
                 }
@@ -158,10 +160,14 @@ impl App {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(body(format!("{} seleccionadas", ids.len())));
+                    ui.label(body(selected_count_label(ids.len())));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if components::ghost_icon_button(ui, icons::X, "Quitar la selección")
-                            .clicked()
+                        if components::ghost_icon_button(
+                            ui,
+                            icons::X,
+                            tr!(es: "Quitar la selección", en: "Clear selection"),
+                        )
+                        .clicked()
                         {
                             actions.push(RecordingAction::ClearSelection);
                         }
@@ -169,9 +175,9 @@ impl App {
                 });
                 ui.horizontal(|ui| {
                     let tooltip = if all_favorite {
-                        "Quitar de favoritas"
+                        tr!(es: "Quitar de favoritas", en: "Remove from favorites")
                     } else {
-                        "Marcar como favoritas"
+                        tr!(es: "Marcar como favoritas", en: "Add to favorites")
                     };
                     if components::ghost_icon_button(ui, icons::STAR, tooltip).clicked() {
                         actions.push(RecordingAction::SetFavoriteMany {
@@ -182,7 +188,10 @@ impl App {
                     components::ghost_menu_button(
                         ui,
                         icons::TAG,
-                        "Asignar una categoría a las seleccionadas",
+                        tr!(
+                            es: "Asignar una categoría a las seleccionadas",
+                            en: "Assign a category to the selected ones"
+                        ),
                         |ui| {
                             if let Some(category) = category_choice(ui, None, &choices) {
                                 actions.push(RecordingAction::SetCategoryMany {
@@ -196,7 +205,10 @@ impl App {
                         .add(
                             ActionButton::new(ButtonKind::GhostDanger, "")
                                 .icon(icons::TRASH)
-                                .tooltip("Enviar las seleccionadas a la papelera"),
+                                .tooltip(tr!(
+                                    es: "Enviar las seleccionadas a la papelera",
+                                    en: "Move the selected ones to the trash"
+                                )),
                         )
                         .clicked()
                     {
@@ -216,11 +228,16 @@ impl App {
             ui,
             id,
             &mut self.library_query,
-            "Buscar grabaciones…",
+            tr!(es: "Buscar grabaciones…", en: "Search recordings…"),
             |ui, query| {
                 if query.is_empty() {
                     ui.label(meta(ui, &search_keys));
-                } else if components::ghost_icon_button(ui, icons::X, "Borrar búsqueda").clicked()
+                } else if components::ghost_icon_button(
+                    ui,
+                    icons::X,
+                    tr!(es: "Borrar búsqueda", en: "Clear search"),
+                )
+                .clicked()
                 {
                     query.clear();
                 }
@@ -237,25 +254,33 @@ impl App {
 
     fn filter_menu(&mut self, ui: &mut egui::Ui) {
         let mut options = vec![
-            (RecordingFilter::All, "Todas".to_string()),
-            (RecordingFilter::Favorites, "Favoritas".to_string()),
+            (
+                RecordingFilter::All,
+                tr!(es: "Todas", en: "All").to_string(),
+            ),
+            (
+                RecordingFilter::Favorites,
+                tr!(es: "Favoritas", en: "Favorites").to_string(),
+            ),
         ];
-        options.extend(
-            self.recording_categories
-                .iter()
-                .map(|c| (RecordingFilter::Category(c.clone()), c.clone())),
-        );
+        options.extend(self.recording_categories.iter().map(|c| {
+            let shown = crate::recording_filter::category_label(c).to_string();
+            (RecordingFilter::Category(c.clone()), shown)
+        }));
         let current = options
             .iter()
             .find(|(f, _)| *f == self.recording_filter)
             .map(|(_, l)| l.clone())
-            .unwrap_or_else(|| "Todas".to_string());
+            .unwrap_or_else(|| tr!(es: "Todas", en: "All").to_string());
 
         components::menu_button(
             ui,
             icons::FUNNEL,
-            &format!("Mostrar: {}", current),
-            "Filtrar por favoritas o categoría",
+            &trf!(es: "Mostrar: {current}", en: "Show: {current}"),
+            tr!(
+                es: "Filtrar por favoritas o categoría",
+                en: "Filter by favorites or category"
+            ),
             |ui| {
                 for (filter, label) in options {
                     let selected = self.recording_filter == filter;
@@ -364,7 +389,11 @@ impl App {
             "library_text_hits",
             meta(
                 ui,
-                format!("En el texto de las grabaciones ({})", hits.len()),
+                trf!(
+                    es: "En el texto de las grabaciones ({})",
+                    en: "In the recordings' text ({})",
+                    hits.len()
+                ),
             ),
             true,
             |ui| {
@@ -398,7 +427,10 @@ impl App {
                                 egui::Id::new(("text_hit", hit.segment_id)),
                                 egui::Sense::click(),
                             ))
-                            .on_hover_text("Abrir la grabación en este momento");
+                            .on_hover_text(tr!(
+                                es: "Abrir la grabación en este momento",
+                                en: "Open the recording at this moment"
+                            ));
                             if response.hovered() {
                                 ui.painter().rect_stroke(
                                     row.response.rect,
@@ -420,7 +452,10 @@ impl App {
     fn library_list(&mut self, ui: &mut egui::Ui) {
         if self.recordings.is_empty() {
             ui.add_space(SPACE_16);
-            ui.label(meta(ui, "Todavía no hay grabaciones."));
+            ui.label(meta(
+                ui,
+                tr!(es: "Todavía no hay grabaciones.", en: "No recordings yet."),
+            ));
             return;
         }
         self.refresh_rows_cache();
@@ -432,7 +467,10 @@ impl App {
             ui.add_space(SPACE_16);
             ui.label(meta(
                 ui,
-                "Ninguna grabación coincide con la búsqueda o el filtro.",
+                tr!(
+                    es: "Ninguna grabación coincide con la búsqueda o el filtro.",
+                    en: "No recordings match the search or filter."
+                ),
             ));
             self.library_rows_cache = Some(cache);
             return;
@@ -527,9 +565,12 @@ impl App {
     pub(super) fn show_settings_nav(&mut self, ui: &mut egui::Ui) {
         if ui
             .add(
-                ActionButton::new(ButtonKind::Secondary, "Volver a grabaciones")
-                    .icon(icons::ARROW_LEFT)
-                    .stretch(),
+                ActionButton::new(
+                    ButtonKind::Secondary,
+                    tr!(es: "Volver a grabaciones", en: "Back to recordings"),
+                )
+                .icon(icons::ARROW_LEFT)
+                .stretch(),
             )
             .clicked()
         {
@@ -537,19 +578,31 @@ impl App {
             self.request_leave_settings(super::settings::Leave::Library);
         }
         ui.add_space(SPACE_24);
-        ui.label(meta(ui, "AJUSTES").strong());
+        ui.label(meta(ui, tr!(es: "AJUSTES", en: "SETTINGS")).strong());
         ui.add_space(SPACE_8);
         for (section, label, glyph) in [
             (SettingsSection::Audio, "Audio", icons::MICROPHONE),
             (
                 SettingsSection::Transcription,
-                "Transcripción",
+                tr!(es: "Transcripción", en: "Transcription"),
                 icons::FILE_TEXT,
             ),
-            (SettingsSection::Ollama, "IA", icons::SPARKLE),
-            (SettingsSection::Summaries, "Resúmenes", icons::STACK),
+            (
+                SettingsSection::Ollama,
+                tr!(es: "IA", en: "AI"),
+                icons::SPARKLE,
+            ),
+            (
+                SettingsSection::Summaries,
+                tr!(es: "Resúmenes", en: "Summaries"),
+                icons::STACK,
+            ),
             (SettingsSection::Prompts, "Prompts", icons::TERMINAL_WINDOW),
-            (SettingsSection::System, "Sistema", icons::GEAR),
+            (
+                SettingsSection::System,
+                tr!(es: "Sistema", en: "System"),
+                icons::GEAR,
+            ),
         ] {
             let selected = self.settings_section == section;
             // Every section edits the same draft: switching keeps unsaved changes.
@@ -573,31 +626,40 @@ impl App {
             RecordingAction::SaveRename { id } => {
                 let title = std::mem::take(&mut self.rename_buffer);
                 self.cancel_rename();
-                self.persist_recording_change("renombrar la grabación", |db| {
-                    db.update_recording_title(id, Some(&title))
-                });
+                self.persist_recording_change(
+                    tr!(es: "renombrar la grabación", en: "rename the recording"),
+                    |db| db.update_recording_title(id, Some(&title)),
+                );
             }
             RecordingAction::ToggleFavorite { id, favorite } => {
-                self.persist_recording_change("actualizar favorita", |db| {
-                    db.set_recording_favorite(id, favorite)
-                });
+                self.persist_recording_change(
+                    tr!(es: "actualizar favorita", en: "update the favorite"),
+                    |db| db.set_recording_favorite(id, favorite),
+                );
             }
             RecordingAction::SetFavoriteMany { ids, favorite } => {
-                self.persist_recording_change("actualizar favoritas", |db| {
-                    ids.iter()
-                        .try_for_each(|id| db.set_recording_favorite(*id, favorite))
-                });
+                self.persist_recording_change(
+                    tr!(es: "actualizar favoritas", en: "update the favorites"),
+                    |db| {
+                        ids.iter()
+                            .try_for_each(|id| db.set_recording_favorite(*id, favorite))
+                    },
+                );
             }
             RecordingAction::SetCategory { id, category } => {
-                self.persist_recording_change("asignar la categoría", |db| {
-                    db.set_recording_category(id, category.as_deref())
-                });
+                self.persist_recording_change(
+                    tr!(es: "asignar la categoría", en: "assign the category"),
+                    |db| db.set_recording_category(id, category.as_deref()),
+                );
             }
             RecordingAction::SetCategoryMany { ids, category } => {
-                self.persist_recording_change("asignar la categoría", |db| {
-                    ids.iter()
-                        .try_for_each(|id| db.set_recording_category(*id, category.as_deref()))
-                });
+                self.persist_recording_change(
+                    tr!(es: "asignar la categoría", en: "assign the category"),
+                    |db| {
+                        ids.iter()
+                            .try_for_each(|id| db.set_recording_category(*id, category.as_deref()))
+                    },
+                );
             }
             RecordingAction::Export { id, format } => {
                 if let Some(entry) = self.recordings.iter().find(|r| r.id == id).cloned() {
@@ -656,15 +718,20 @@ impl App {
         };
         if let Err(e) = result {
             eprintln!("[db] Error enviando a la papelera {:?}: {}", ids, e);
-            self.show_error("No se pudo enviar a la papelera. Inténtalo de nuevo.");
+            self.show_error(tr!(
+                es: "No se pudo enviar a la papelera. Inténtalo de nuevo.",
+                en: "Couldn't move to the trash. Please try again."
+            ));
             return;
         }
         let name = match ids {
-            [id] => self
-                .recordings
-                .iter()
-                .find(|r| r.id == *id)
-                .map(|r| format!("«{}» se envió a la papelera.", display_title(r))),
+            [id] => self.recordings.iter().find(|r| r.id == *id).map(|r| {
+                let title = display_title(r);
+                trf!(
+                    es: "«{title}» se envió a la papelera.",
+                    en: "\"{title}\" was moved to the trash."
+                )
+            }),
             _ => None,
         };
         if self.current_playing_id.is_some_and(|id| ids.contains(&id)) {
@@ -687,8 +754,7 @@ impl App {
         self.notice_shown_at = None;
         self.notice = Some(super::Notice {
             kind: components::NoticeKind::Info,
-            text: name
-                .unwrap_or_else(|| format!("Se enviaron {} grabaciones a la papelera.", ids.len())),
+            text: name.unwrap_or_else(|| trashed_notice(ids.len())),
             undo_trash: ids.to_vec(),
             open_health: false,
         });
@@ -702,15 +768,14 @@ impl App {
         match result {
             Ok(()) => {
                 self.reload_recordings();
-                let text = match ids.len() {
-                    1 => "Se restauró la grabación.".to_string(),
-                    n => format!("Se restauraron {} grabaciones.", n),
-                };
-                self.show_info(&text);
+                self.show_info(&restored_notice(ids.len()));
             }
             Err(e) => {
                 eprintln!("[db] Error restaurando {:?}: {}", ids, e);
-                self.show_error("No se pudo restaurar. Inténtalo de nuevo.");
+                self.show_error(tr!(
+                    es: "No se pudo restaurar. Inténtalo de nuevo.",
+                    en: "Couldn't restore. Please try again."
+                ));
             }
         }
     }
@@ -731,19 +796,60 @@ impl App {
             Some(db) => {
                 if let Err(e) = op(db) {
                     eprintln!("[db] Error al {}: {}", what, e);
-                    self.show_error(&format!("No se pudo {}. Inténtalo de nuevo.", what));
+                    self.show_error(&trf!(
+                        es: "No se pudo {what}. Inténtalo de nuevo.",
+                        en: "Couldn't {what}. Please try again."
+                    ));
                 }
             }
             None => {
                 eprintln!("[db] Sin base de datos: no se pudo {}", what);
-                self.show_error(&format!(
-                    "No se pudo {}: la biblioteca no está disponible.",
-                    what
+                self.show_error(&trf!(
+                    es: "No se pudo {what}: la biblioteca no está disponible.",
+                    en: "Couldn't {what}: the library isn't available."
                 ));
             }
         }
         self.reload_recordings();
     }
+}
+
+/// "Papelera" nav item, with the count when it has something.
+fn trash_nav_label(count: usize) -> String {
+    match count {
+        0 => tr!(es: "Papelera", en: "Trash").to_string(),
+        n => trf!(es: "Papelera ({})", en: "Trash ({})", n),
+    }
+}
+
+/// "N seleccionadas" of the bulk actions bar.
+fn selected_count_label(count: usize) -> String {
+    trn!(
+        count,
+        es: ["{count} seleccionada", "{count} seleccionadas"],
+        en: ["{count} selected", "{count} selected"]
+    )
+}
+
+/// Notice after moving several recordings to the trash.
+fn trashed_notice(count: usize) -> String {
+    trn!(
+        count,
+        es: ["Se envió {count} grabación a la papelera.", "Se enviaron {count} grabaciones a la papelera."],
+        en: ["{count} recording was moved to the trash.", "{count} recordings were moved to the trash."]
+    )
+}
+
+/// Notice after restoring from the trash.
+fn restored_notice(count: usize) -> String {
+    if count == 1 {
+        return tr!(es: "Se restauró la grabación.", en: "The recording was restored.").to_string();
+    }
+    trn!(
+        count,
+        es: ["Se restauró {count} grabación.", "Se restauraron {count} grabaciones."],
+        en: ["{count} recording was restored.", "{count} recordings were restored."]
+    )
 }
 
 /// Collapsible "Hoy (3)" header.
@@ -760,9 +866,9 @@ fn group_header(
     };
     let label = format!("{} ({})", group.label(), count);
     let tooltip = if collapsed {
-        "Mostrar grupo"
+        tr!(es: "Mostrar grupo", en: "Show group")
     } else {
-        "Ocultar grupo"
+        tr!(es: "Ocultar grupo", en: "Hide group")
     };
     ui.add(
         ActionButton::new(ButtonKind::Ghost, &label)
@@ -775,9 +881,10 @@ fn group_header(
 /// Phosphor icon for a recording, chosen by its category.
 pub(super) fn category_icon(category: Option<&str>) -> &'static str {
     match category {
-        Some(c) if same_category(c, "Trabajo") => icons::BRIEFCASE,
+        // Stored default category names (data, compared as stored).
+        Some(c) if same_category(c, "Trabajo") => icons::BRIEFCASE, // i18n-ignore
         Some(c) if same_category(c, "Clase") => icons::GRADUATION_CAP,
-        Some(c) if same_category(c, "Reunión") => icons::USERS,
+        Some(c) if same_category(c, "Reunión") => icons::USERS, // i18n-ignore
         Some(c) if same_category(c, "Personal") => icons::USER,
         Some(_) => icons::TAG,
         None => icons::MICROPHONE,
@@ -863,7 +970,7 @@ fn library_row(
         let mut meta_line = entry.duration_display();
         if let Some(category) = entry.category.as_deref() {
             meta_line.push_str(" · ");
-            meta_line.push_str(category);
+            meta_line.push_str(crate::recording_filter::category_label(category));
         }
         meta_line.push_str(" · ");
         meta_line.push_str(&row_time_label(&entry.created_at, ctx.today));
@@ -889,7 +996,7 @@ fn library_row(
             let (_, open) = components::ghost_menu_button(
                 &mut menu_ui,
                 icons::DOTS_THREE,
-                "Más acciones",
+                tr!(es: "Más acciones", en: "More actions"),
                 |ui| {
                     row_menu_contents(ui, entry, ctx.choices, actions);
                 },
@@ -942,7 +1049,8 @@ fn row_menu_contents(
     choices: &[String],
     actions: &mut Vec<RecordingAction>,
 ) {
-    if components::menu_item(ui, icons::PENCIL_SIMPLE, "Renombrar").clicked() {
+    if components::menu_item(ui, icons::PENCIL_SIMPLE, tr!(es: "Renombrar", en: "Rename")).clicked()
+    {
         actions.push(RecordingAction::StartRename {
             id: entry.id,
             current: display_title(entry).to_string(),
@@ -950,9 +1058,9 @@ fn row_menu_contents(
         ui.close_menu();
     }
     let label = if entry.is_favorite {
-        "Quitar de favoritas"
+        tr!(es: "Quitar de favoritas", en: "Remove from favorites")
     } else {
-        "Fijar como favorita"
+        tr!(es: "Fijar como favorita", en: "Add to favorites")
     };
     if components::menu_item(ui, icons::STAR, label).clicked() {
         actions.push(RecordingAction::ToggleFavorite {
@@ -964,8 +1072,8 @@ fn row_menu_contents(
     components::menu_button(
         ui,
         icons::TAG,
-        "Categoría",
-        "Asignar una categoría",
+        tr!(es: "Categoría", en: "Category"),
+        tr!(es: "Asignar una categoría", en: "Assign a category"),
         |ui| {
             if let Some(category) = category_choice(ui, entry.category.as_deref(), choices) {
                 actions.push(RecordingAction::SetCategory {
@@ -978,10 +1086,13 @@ fn row_menu_contents(
     components::menu_button(
         ui,
         icons::EXPORT,
-        "Exportar",
-        "Guardar la transcripción en otro formato",
+        tr!(es: "Exportar", en: "Export"),
+        tr!(
+            es: "Guardar la transcripción en otro formato",
+            en: "Save the transcript in another format"
+        ),
         |ui| {
-            for (format, label) in EXPORT_FORMATS {
+            for (format, label) in export_formats() {
                 if components::menu_item(ui, icons::FILE_TEXT, label).clicked() {
                     actions.push(RecordingAction::Export {
                         id: entry.id,
@@ -993,7 +1104,13 @@ fn row_menu_contents(
         },
     );
     ui.separator();
-    if components::danger_menu_item(ui, icons::TRASH, "Enviar a la papelera").clicked() {
+    if components::danger_menu_item(
+        ui,
+        icons::TRASH,
+        tr!(es: "Enviar a la papelera", en: "Move to trash"),
+    )
+    .clicked()
+    {
         actions.push(RecordingAction::MoveToTrash(vec![entry.id]));
         ui.close_menu();
     }
@@ -1014,12 +1131,19 @@ fn category_choice(
         }
     };
     let mut picked = None;
-    if components::menu_item(ui, check(current.is_none()), "Sin categoría").clicked() {
+    if components::menu_item(
+        ui,
+        check(current.is_none()),
+        tr!(es: "Sin categoría", en: "No category"),
+    )
+    .clicked()
+    {
         picked = Some(None);
     }
     for option in choices {
         let selected = current.is_some_and(|c| same_category(c, option));
-        if components::menu_item(ui, check(selected), option).clicked() {
+        let shown = crate::recording_filter::category_label(option);
+        if components::menu_item(ui, check(selected), shown).clicked() {
             picked = Some(Some(option.clone()));
         }
     }
@@ -1036,9 +1160,9 @@ pub(super) fn favorite_button(
     p: &Palette,
 ) -> ActionButton<'static> {
     let tooltip = if is_favorite {
-        "Quitar de favoritas"
+        tr!(es: "Quitar de favoritas", en: "Remove from favorites")
     } else {
-        "Marcar como favorita"
+        tr!(es: "Marcar como favorita", en: "Add to favorites")
     };
     let button = ActionButton::new(ButtonKind::Ghost, "").tooltip(tooltip);
     if is_favorite && fill_available {
@@ -1050,5 +1174,30 @@ pub(super) fn favorite_button(
         button.icon(icons::STAR).icon_color(p.warning)
     } else {
         button.icon(icons::STAR)
+    }
+}
+
+#[cfg(test)]
+mod i18n_tests {
+    use super::*;
+    use crate::i18n::{with_lang, Lang};
+
+    #[test]
+    fn library_notices_in_both_languages() {
+        assert_eq!(trash_nav_label(0), "Papelera");
+        assert_eq!(trash_nav_label(4), "Papelera (4)");
+        assert_eq!(selected_count_label(3), "3 seleccionadas");
+        assert_eq!(
+            trashed_notice(2),
+            "Se enviaron 2 grabaciones a la papelera."
+        );
+        assert_eq!(restored_notice(1), "Se restauró la grabación.");
+        assert_eq!(restored_notice(5), "Se restauraron 5 grabaciones.");
+        with_lang(Lang::En, || {
+            assert_eq!(trash_nav_label(4), "Trash (4)");
+            assert_eq!(selected_count_label(3), "3 selected");
+            assert_eq!(trashed_notice(2), "2 recordings were moved to the trash.");
+            assert_eq!(restored_notice(1), "The recording was restored.");
+        });
     }
 }

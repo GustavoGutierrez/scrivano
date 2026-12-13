@@ -3,6 +3,9 @@
 //! "Sin identificar") — never a biometric identity. People can give each key a name per
 //! recording ("Yo" for the microphone, a colleague's name for the system voice) and move
 //! a segment to another voice by hand.
+//!
+//! Keys and the suggested alias are stored in the database in Spanish (they are data, and
+//! part of what the AI reads); [`display_voice_name`] translates them when shown.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -10,17 +13,32 @@ use rusqlite::{params, Connection, Result};
 
 use crate::database::{bump_revision, TranscriptSegment};
 
-pub const MIC: &str = "Micrófono";
-pub const SYSTEM: &str = "Sistema";
-pub const VOICE_1: &str = "Voz 1";
-pub const VOICE_2: &str = "Voz 2";
-pub const UNKNOWN: &str = "Sin identificar";
+pub const MIC: &str = "Micrófono"; // i18n-ignore
+pub const SYSTEM: &str = "Sistema"; // i18n-ignore
+pub const VOICE_1: &str = "Voz 1"; // i18n-ignore
+pub const VOICE_2: &str = "Voz 2"; // i18n-ignore
+pub const UNKNOWN: &str = "Sin identificar"; // i18n-ignore
 
 /// Alias suggested for the microphone of a personal computer.
-pub const ME: &str = "Yo";
+pub const ME: &str = "Yo"; // i18n-ignore
 
 /// Keys offered when moving a segment to another voice.
 pub const MANUAL_KEYS: [&str; 5] = [MIC, SYSTEM, VOICE_1, VOICE_2, UNKNOWN];
+
+/// A voice key or name as shown in the interface: the stored defaults (the channel keys,
+/// the manual groups and the suggested alias [`ME`]) are translated to the active
+/// language; any other name (one the person typed) is shown as stored.
+pub fn display_voice_name(name: &str) -> &str {
+    match name {
+        MIC => tr!(es: "Micrófono", en: "Microphone"),
+        SYSTEM => tr!(es: "Sistema", en: "System audio"),
+        VOICE_1 => tr!(es: "Voz 1", en: "Voice 1"),
+        VOICE_2 => tr!(es: "Voz 2", en: "Voice 2"),
+        UNKNOWN => tr!(es: "Sin identificar", en: "Unidentified"),
+        ME => tr!(es: "Yo", en: "Me"),
+        other => other,
+    }
+}
 
 /// Names given to voice keys in one recording.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -39,6 +57,17 @@ impl VoiceNames {
             .as_deref()
             .filter(|k| !k.trim().is_empty())
             .map(|k| self.display(k))
+    }
+
+    /// [`display`](Self::display) translated for the interface ([`display_voice_name`]).
+    /// Use `display` for what the AI reads or what is stored.
+    pub fn display_label<'a>(&'a self, key: &'a str) -> &'a str {
+        display_voice_name(self.display(key))
+    }
+
+    /// [`of_segment`](Self::of_segment) translated for the interface.
+    pub fn label_of_segment<'a>(&'a self, segment: &'a TranscriptSegment) -> Option<&'a str> {
+        self.of_segment(segment).map(display_voice_name)
     }
 
     pub fn alias(&self, key: &str) -> Option<&str> {
@@ -186,5 +215,24 @@ mod tests {
         assert_eq!(db.transcript_revision(rid).expect("rev"), rev + 1, "no-op");
         let segments = db.get_segments_by_recording(rid).expect("segments");
         assert_eq!(keys_in_use(&segments), vec![(VOICE_2.to_string(), 1)]);
+    }
+
+    #[test]
+    fn stored_defaults_are_translated_only_when_shown() {
+        use crate::i18n::{with_lang, Lang};
+        let mut names = VoiceNames::default();
+        names.0.insert(MIC.to_string(), ME.to_string());
+        names.0.insert(SYSTEM.to_string(), "Laura".to_string());
+        with_lang(Lang::En, || {
+            assert_eq!(names.display_label(MIC), "Me");
+            assert_eq!(names.display(MIC), "Yo", "stored value unchanged");
+            assert_eq!(names.display_label(SYSTEM), "Laura");
+            assert_eq!(names.display_label(VOICE_1), "Voice 1");
+            assert_eq!(display_voice_name(UNKNOWN), "Unidentified");
+        });
+        with_lang(Lang::Es, || {
+            assert_eq!(names.display_label(MIC), "Yo");
+            assert_eq!(display_voice_name(SYSTEM), "Sistema");
+        });
     }
 }

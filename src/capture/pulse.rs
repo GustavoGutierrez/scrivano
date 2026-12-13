@@ -59,23 +59,25 @@ fn wait_ready_context(mainloop: &mut Mainloop, context: &Context) -> Result<(), 
         match context.get_state() {
             ContextState::Ready => return Ok(()),
             ContextState::Failed | ContextState::Terminated => {
-                return Err("el servidor de sonido rechazó la conexión".to_string())
+                return Err(crate::tr!(es: "el servidor de sonido rechazó la conexión", en: "the sound server refused the connection").to_string())
             }
             _ => {}
         }
         if Instant::now() >= deadline {
-            return Err("el servidor de sonido no respondió".to_string());
+            return Err(crate::tr!(es: "el servidor de sonido no respondió", en: "the sound server did not respond").to_string());
         }
         std::thread::sleep(Duration::from_millis(5));
     }
 }
 
 fn connect_context(name: &str) -> Result<(Mainloop, Context), String> {
-    let mainloop = Mainloop::new().ok_or("no se pudo crear el bucle de sonido")?;
-    let mut context = Context::new(&mainloop, name).ok_or("no se pudo crear el contexto")?;
+    let mainloop = Mainloop::new().ok_or(crate::tr!(es: "no se pudo crear el bucle de sonido", en: "could not create the sound loop"))?;
+    let mut context = Context::new(&mainloop, name).ok_or(
+        crate::tr!(es: "no se pudo crear el contexto", en: "could not create the sound context"),
+    )?;
     context
         .connect(None, ContextFlags::NOFLAGS, None)
-        .map_err(|e| format!("conexión: {e}"))?;
+        .map_err(|e| crate::trf!(es: "conexión: {e}", en: "connection: {e}"))?;
     let mut mainloop = mainloop;
     wait_ready_context(&mut mainloop, &context)?;
     Ok((mainloop, context))
@@ -159,7 +161,7 @@ pub fn discover_devices() -> Result<AudioProbe, String> {
             return Err(format!("mainloop: {e}"));
         }
         if Instant::now() >= deadline {
-            return Err("el servidor de sonido no respondió a tiempo".to_string());
+            return Err(crate::tr!(es: "el servidor de sonido no respondió a tiempo", en: "the sound server did not respond in time").to_string());
         }
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -187,7 +189,7 @@ fn wait_for<T: Clone>(mainloop: &mut Mainloop, done: &Rc<RefCell<Option<T>>>) ->
             return Err(format!("mainloop: {e}"));
         }
         if Instant::now() >= deadline {
-            return Err("el servidor de sonido no respondió a tiempo".to_string());
+            return Err(crate::tr!(es: "el servidor de sonido no respondió a tiempo", en: "the sound server did not respond in time").to_string());
         }
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -217,12 +219,15 @@ fn query_source_volume(
                 }
             });
     }
-    wait_for(mainloop, &found)?.ok_or_else(|| format!("no existe la entrada {name}"))
+    wait_for(mainloop, &found)?.ok_or_else(
+        || crate::trf!(es: "no existe la entrada {name}", en: "input {name} does not exist"),
+    )
 }
 
 /// Volume of the input `source` (its id in the device list), read by introspection.
 pub fn source_volume(source: &str) -> Result<SourceVolume, String> {
-    let name = source_query_name(source).ok_or("nombre de entrada no válido")?;
+    let name = source_query_name(source)
+        .ok_or(crate::tr!(es: "nombre de entrada no válido", en: "invalid input name"))?;
     let (mut mainloop, context) = connect_context("Scrivano-volume")?;
     let result = query_source_volume(&mut mainloop, &context, name);
     let mut context = context;
@@ -234,7 +239,8 @@ pub fn source_volume(source: &str) -> Result<SourceVolume, String> {
 /// count is kept), unmutes it, and returns the volume read back afterwards. Only called
 /// when the person presses "Subir volumen del micrófono".
 pub fn raise_source_volume(source: &str) -> Result<SourceVolume, String> {
-    let name = source_query_name(source).ok_or("nombre de entrada no válido")?;
+    let name = source_query_name(source)
+        .ok_or(crate::tr!(es: "nombre de entrada no válido", en: "invalid input name"))?;
     let (mut mainloop, context) = connect_context("Scrivano-volume")?;
     let result = (|| {
         let before = query_source_volume(&mut mainloop, &context, name)?;
@@ -253,7 +259,7 @@ pub fn raise_source_volume(source: &str) -> Result<SourceVolume, String> {
             );
         }
         if !wait_for(&mut mainloop, &set_done)? {
-            return Err("el servidor de sonido no aceptó el cambio de volumen".to_string());
+            return Err(crate::tr!(es: "el servidor de sonido no aceptó el cambio de volumen", en: "the sound server did not accept the volume change").to_string());
         }
         if before.muted {
             let mute_done: Rc<RefCell<Option<bool>>> = Rc::new(RefCell::new(None));
@@ -266,7 +272,7 @@ pub fn raise_source_volume(source: &str) -> Result<SourceVolume, String> {
                 );
             }
             if !wait_for(&mut mainloop, &mute_done)? {
-                return Err("el servidor de sonido no quitó el silencio".to_string());
+                return Err(crate::tr!(es: "el servidor de sonido no quitó el silencio", en: "the sound server did not unmute the input").to_string());
             }
         }
         query_source_volume(&mut mainloop, &context, name)
@@ -337,7 +343,7 @@ fn source_present(
             return Ok(presence.borrow().found);
         }
         if Instant::now() >= deadline {
-            return Err("el servidor de sonido no respondió".to_string());
+            return Err(crate::tr!(es: "el servidor de sonido no respondió", en: "the sound server did not respond").to_string());
         }
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -347,7 +353,7 @@ fn format_name(format: Format) -> &'static str {
     match format {
         Format::F32le => "f32le",
         Format::S16le => "s16le",
-        _ => "otro",
+        _ => crate::tr!(es: "otro", en: "other"),
     }
 }
 
@@ -355,7 +361,9 @@ fn open_stream(track: TrackKind, source: &str) -> Result<(Connection, String), S
     let (mut mainloop, mut context) = connect_context("Scrivano")?;
     // PipeWire accepts a stream for a source that does not exist and waits for it.
     if !source_present(&mut mainloop, &context, source)? {
-        return Err(format!("{source} no está disponible"));
+        return Err(
+            crate::trf!(es: "{source} no está disponible", en: "{source} is not available"),
+        );
     }
     let spec = Spec {
         format: Format::F32le,
@@ -363,7 +371,10 @@ fn open_stream(track: TrackKind, source: &str) -> Result<(Connection, String), S
         rate: SAMPLE_RATE,
     };
     if !spec.is_valid() {
-        return Err("formato de captura no válido".to_string());
+        return Err(
+            crate::tr!(es: "formato de captura no válido", en: "invalid capture format")
+                .to_string(),
+        );
     }
     let mut stream = Stream::new(
         &mut context,
@@ -371,7 +382,7 @@ fn open_stream(track: TrackKind, source: &str) -> Result<(Connection, String), S
         &spec,
         None,
     )
-    .ok_or("no se pudo crear el flujo de grabación")?;
+    .ok_or(crate::tr!(es: "no se pudo crear el flujo de grabación", en: "could not create the recording stream"))?;
     let attr = BufferAttr {
         maxlength: u32::MAX,
         tlength: u32::MAX,
@@ -385,7 +396,7 @@ fn open_stream(track: TrackKind, source: &str) -> Result<(Connection, String), S
         | StreamFlags::DONT_MOVE;
     stream
         .connect_record(Some(source), Some(&attr), flags)
-        .map_err(|e| format!("no se pudo abrir {source}: {e}"))?;
+        .map_err(|e| crate::trf!(es: "no se pudo abrir {source}: {e}", en: "could not open {source}: {e}"))?;
 
     let deadline = Instant::now() + SERVER_TIMEOUT;
     loop {
@@ -395,19 +406,21 @@ fn open_stream(track: TrackKind, source: &str) -> Result<(Connection, String), S
         match stream.get_state() {
             StreamState::Ready => break,
             StreamState::Failed | StreamState::Terminated => {
-                return Err(format!("no se pudo abrir {source}"));
+                return Err(
+                    crate::trf!(es: "no se pudo abrir {source}", en: "could not open {source}"),
+                );
             }
             _ => {}
         }
         if Instant::now() >= deadline {
-            return Err(format!("{source} no respondió"));
+            return Err(crate::trf!(es: "{source} no respondió", en: "{source} did not respond"));
         }
         std::thread::sleep(Duration::from_millis(5));
     }
     let negotiated = stream
         .get_sample_spec()
         .copied()
-        .ok_or("formato desconocido")?;
+        .ok_or(crate::tr!(es: "formato desconocido", en: "unknown format"))?;
     let description = format!(
         "{} {}ch {} Hz",
         format_name(negotiated.format),
@@ -418,7 +431,9 @@ fn open_stream(track: TrackKind, source: &str) -> Result<(Connection, String), S
         || negotiated.channels != 1
         || !matches!(negotiated.format, Format::F32le | Format::S16le)
     {
-        return Err(format!("formato no compatible: {description}"));
+        return Err(
+            crate::trf!(es: "formato no compatible: {description}", en: "unsupported format: {description}"),
+        );
     }
     Ok((
         Connection {
@@ -453,7 +468,9 @@ pub fn spawn_track_capture(
         Err(e) => {
             let mut s = lock(&status);
             s.phase = TrackPhase::Failed;
-            s.last_error = Some(format!("no se pudo iniciar el hilo de captura: {e}"));
+            s.last_error = Some(
+                crate::trf!(es: "no se pudo iniciar el hilo de captura: {e}", en: "could not start the capture thread: {e}"),
+            );
             drop(s);
             std::thread::spawn(|| {})
         }
@@ -498,7 +515,9 @@ fn capture_thread(
                         shared.clock().position_at(shared.now()),
                         EventKind::DeviceChange,
                         Some(request.track),
-                        Some("Fuente recuperada".to_string()),
+                        Some(
+                            crate::tr!(es: "Fuente recuperada", en: "Source recovered").to_string(),
+                        ),
                     );
                 }
                 connected_once = true;
@@ -520,7 +539,7 @@ fn capture_thread(
                             position,
                             EventKind::DeviceChange,
                             Some(request.track),
-                            Some(format!("Fuente perdida: {reason}")),
+                            Some(crate::trf!(es: "Fuente perdida: {reason}", en: "Source lost: {reason}")),
                         );
                         lock(&status).last_error = Some(reason);
                     }
@@ -560,7 +579,7 @@ fn capture_thread(
                 start,
                 EventKind::Gap,
                 Some(request.track),
-                Some(format!("{} muestras sin audio", end - start)),
+                Some(crate::trn!(end - start, es: ["{} muestra sin audio", "{} muestras sin audio"], en: ["{} sample without audio", "{} samples without audio"], end - start)),
             );
         }
     }
@@ -659,13 +678,13 @@ fn run_stream(
         }
         match conn.context.get_state() {
             ContextState::Failed | ContextState::Terminated => {
-                return StreamEnd::Lost("se perdió la conexión con el sonido".to_string())
+                return StreamEnd::Lost(crate::tr!(es: "se perdió la conexión con el sonido", en: "the connection to the sound server was lost").to_string())
             }
             _ => {}
         }
         match conn.stream.get_state() {
             StreamState::Failed | StreamState::Terminated => {
-                return StreamEnd::Lost("el dispositivo dejó de estar disponible".to_string())
+                return StreamEnd::Lost(crate::tr!(es: "el dispositivo dejó de estar disponible", en: "the device is no longer available").to_string())
             }
             _ => {}
         }
@@ -681,7 +700,7 @@ fn run_stream(
                 next_presence = Instant::now() + PRESENCE_EVERY;
                 presence_misses = if found { 0 } else { presence_misses + 1 };
                 if presence_misses >= PRESENCE_MISSES {
-                    return StreamEnd::Lost("el dispositivo se desconectó".to_string());
+                    return StreamEnd::Lost(crate::tr!(es: "el dispositivo se desconectó", en: "the device was disconnected").to_string());
                 }
             }
         }
@@ -716,7 +735,7 @@ fn run_stream(
         loop {
             let peek = match conn.stream.peek() {
                 Ok(p) => p,
-                Err(e) => return StreamEnd::Lost(format!("lectura: {e}")),
+                Err(e) => return StreamEnd::Lost(crate::trf!(es: "lectura: {e}", en: "read: {e}")),
             };
             match peek {
                 PeekResult::Empty => break,
@@ -765,7 +784,7 @@ fn run_stream(
                                 EventKind::Discontinuity
                             },
                             Some(track),
-                            Some(format!("{jump} muestras de desfase corregidas")),
+                            Some(crate::trn!(jump, es: ["{jump} muestra de desfase corregida", "{jump} muestras de desfase corregidas"], en: ["{jump} sample of drift corrected", "{jump} samples of drift corrected"])),
                         );
                     }
                     if let Some(start) = lost_at.take() {
@@ -774,7 +793,7 @@ fn run_stream(
                                 start,
                                 EventKind::Gap,
                                 Some(track),
-                                Some(format!("{} muestras sin audio", placed.position - start)),
+                                Some(crate::trn!(placed.position - start, es: ["{} muestra sin audio", "{} muestras sin audio"], en: ["{} sample without audio", "{} samples without audio"], placed.position - start)),
                             );
                         }
                     }
@@ -807,7 +826,7 @@ fn run_stream(
                                         block.position,
                                         EventKind::Gap,
                                         Some(track),
-                                        Some("La escritura no daba abasto".to_string()),
+                                        Some(crate::tr!(es: "La escritura no daba abasto", en: "Writing could not keep up").to_string()),
                                     );
                                 }
                             }
@@ -847,7 +866,7 @@ fn run_stream(
         }
         if !got_data {
             if !corked && clock.is_started() && last_data.elapsed() >= STALL_RECONNECT {
-                return StreamEnd::Lost("no llegan datos del dispositivo".to_string());
+                return StreamEnd::Lost(crate::tr!(es: "no llegan datos del dispositivo", en: "no data is arriving from the device").to_string());
             }
             std::thread::sleep(Duration::from_millis(4));
         }

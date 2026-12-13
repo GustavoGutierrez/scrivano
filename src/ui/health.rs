@@ -19,9 +19,9 @@ use super::theme::*;
 use super::{App, SettingsSection, ShellView};
 use crate::audio_devices::{with_input_fallback, with_output_fallback};
 use crate::health::{
-    connect_command, default_probe, fake_flags_from_env, plug_spec, run_checks, summary_label,
-    AiTarget, Check, CheckGroup, CheckId, CheckStatus, FixAction, HealthConfig, HealthReport,
-    RecordingBlocker,
+    connect_command, default_probe, fake_flags_from_env, plug_spec, quoted, run_checks,
+    summary_label, AiTarget, Check, CheckGroup, CheckId, CheckStatus, FixAction, HealthConfig,
+    HealthReport, RecordingBlocker,
 };
 use crate::settings_store::AiProvider;
 use crate::system_open::{
@@ -60,26 +60,64 @@ pub(super) fn status_presentation(
     optional: bool,
 ) -> (&'static str, &'static str) {
     match (status, optional) {
-        (CheckStatus::Ok, _) => (icons::CHECK_CIRCLE, "Correcto"),
-        (CheckStatus::Warning | CheckStatus::Missing, true) => (icons::INFO, "Opcional"),
-        (CheckStatus::Warning, false) => (icons::WARNING, "Revisar"),
-        (CheckStatus::Missing, false) => (icons::X_CIRCLE, "Falta"),
-        (CheckStatus::Unknown, _) => (icons::QUESTION, "Sin comprobar"),
+        (CheckStatus::Ok, _) => (icons::CHECK_CIRCLE, tr!(es: "Correcto", en: "OK")),
+        (CheckStatus::Warning | CheckStatus::Missing, true) => {
+            (icons::INFO, tr!(es: "Opcional", en: "Optional"))
+        }
+        (CheckStatus::Warning, false) => (icons::WARNING, tr!(es: "Revisar", en: "Review")),
+        (CheckStatus::Missing, false) => (icons::X_CIRCLE, tr!(es: "Falta", en: "Missing")),
+        (CheckStatus::Unknown, _) => (icons::QUESTION, tr!(es: "Sin comprobar", en: "Not checked")),
     }
 }
 
 /// Button icon and label of a fix.
 pub(super) fn fix_presentation(fix: FixAction) -> (&'static str, &'static str) {
     match fix {
-        FixAction::OpenPermissions => (icons::SHIELD_CHECK, "Abrir permisos de Scrivano"),
-        FixAction::OpenModelsFolder => (icons::FOLDER_OPEN, "Abrir carpeta de modelos"),
-        FixAction::DownloadModel => (icons::DOWNLOAD_SIMPLE, "Descargar modelo"),
-        FixAction::OpenRecordingsFolder => (icons::FOLDER_OPEN, "Abrir carpeta"),
-        FixAction::ChangeRecordingsFolder => (icons::GEAR, "Elegir otra carpeta"),
-        FixAction::ChooseDevices => (icons::GEAR, "Elegir dispositivos"),
-        FixAction::OpenOllamaDownload => (icons::DOWNLOAD_SIMPLE, "Descargar Ollama"),
-        FixAction::OpenAiSettings => (icons::GEAR, "Abrir ajustes de IA"),
+        FixAction::OpenPermissions => (icons::SHIELD_CHECK, open_permissions_label()),
+        FixAction::OpenModelsFolder => (
+            icons::FOLDER_OPEN,
+            tr!(es: "Abrir carpeta de modelos", en: "Open models folder"),
+        ),
+        FixAction::DownloadModel => (
+            icons::DOWNLOAD_SIMPLE,
+            tr!(es: "Descargar modelo", en: "Download model"),
+        ),
+        FixAction::OpenRecordingsFolder => (
+            icons::FOLDER_OPEN,
+            tr!(es: "Abrir carpeta", en: "Open folder"),
+        ),
+        FixAction::ChangeRecordingsFolder => (
+            icons::GEAR,
+            tr!(es: "Elegir otra carpeta", en: "Choose another folder"),
+        ),
+        FixAction::ChooseDevices => (
+            icons::GEAR,
+            tr!(es: "Elegir dispositivos", en: "Choose devices"),
+        ),
+        FixAction::OpenOllamaDownload => (
+            icons::DOWNLOAD_SIMPLE,
+            tr!(es: "Descargar Ollama", en: "Download Ollama"),
+        ),
+        FixAction::OpenAiSettings => (
+            icons::GEAR,
+            tr!(es: "Abrir ajustes de IA", en: "Open AI settings"),
+        ),
     }
+}
+
+/// Label of the button that opens the desktop permission page.
+fn open_permissions_label() -> &'static str {
+    tr!(es: "Abrir permisos de Scrivano", en: "Open Scrivano permissions")
+}
+
+/// "Comprobando…" while a check runs.
+fn checking_label() -> &'static str {
+    tr!(es: "Comprobando…", en: "Checking…")
+}
+
+/// "Comprobando tu equipo…" while the first report is on its way.
+pub(super) fn checking_computer_label() -> &'static str {
+    tr!(es: "Comprobando tu equipo…", en: "Checking your computer…")
 }
 
 /// Keeps the selected device (by id) when the list is replaced.
@@ -126,7 +164,7 @@ impl App {
             AiProvider::Embedded => {
                 let model = self.settings.embedded_model();
                 AiTarget::Embedded {
-                    model: model.name.to_string(),
+                    model: model.display_name().to_string(),
                     installed: self.models.installed_path(model).is_some(),
                     cpu_only: self.settings.embedded_cpu_only,
                 }
@@ -325,7 +363,7 @@ impl App {
             None => (
                 icons::CIRCLE_NOTCH,
                 p.text_secondary,
-                "Comprobando…".to_string(),
+                checking_label().to_string(),
             ),
             Some(report) => match report.problem_count() {
                 0 => (icons::CHECK_CIRCLE, p.action, summary_label(0)),
@@ -341,7 +379,10 @@ impl App {
             )
             .icon(glyph)
             .icon_color(color)
-            .tooltip("Estado y ayuda: permisos, sonido, modelo y preguntas frecuentes")
+            .tooltip(tr!(
+                es: "Estado y ayuda: permisos, sonido, modelo y preguntas frecuentes",
+                en: "Status & help: permissions, sound, model and common questions"
+            ))
             .full_width(),
         );
         if response.clicked() {
@@ -359,8 +400,13 @@ impl App {
                 ui.set_max_width(CONTENT_MAX_WIDTH.min(ui.available_width()));
                 components::screen_header(
                     ui,
-                    "Estado y ayuda",
-                    Some("Comprueba que Scrivano puede grabar, transcribir y guardar en este equipo."),
+                    tr!(es: "Estado y ayuda", en: "Status & help"),
+                    Some(tr!(
+                        es: "Comprueba que Scrivano puede grabar, transcribir y guardar en este \
+                             equipo.",
+                        en: "Checks that Scrivano can record, transcribe and save on this \
+                             computer."
+                    )),
                 );
                 self.health_summary_card(ui);
                 ui.add_space(SPACE_16);
@@ -371,7 +417,11 @@ impl App {
                 if let Some(report) = self.health.report.clone() {
                     components::card_frame(ui).show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        components::card_title(ui, icons::STETHOSCOPE, "Comprobaciones");
+                        components::card_title(
+                            ui,
+                            icons::STETHOSCOPE,
+                            tr!(es: "Comprobaciones", en: "Checks"),
+                        );
                         for group in CheckGroup::ALL {
                             let checks: Vec<&Check> = report.group(group).collect();
                             if checks.is_empty() {
@@ -381,9 +431,9 @@ impl App {
                             ui.label(meta(ui, group.label().to_uppercase()).strong());
                             ui.add_space(SPACE_4);
                             for check in checks {
-                                if let Some(f) = check_row(ui, check, |f| {
-                                    f != FixAction::OpenPermissions
-                                }) {
+                                if let Some(f) =
+                                    check_row(ui, check, |f| f != FixAction::OpenPermissions)
+                                {
                                     fix = Some(f);
                                 }
                                 ui.add_space(SPACE_8);
@@ -410,23 +460,22 @@ impl App {
                     None => (
                         icons::CIRCLE_NOTCH,
                         p.text_secondary,
-                        "Comprobando tu equipo…".to_string(),
+                        checking_computer_label().to_string(),
                     ),
                     Some(report) => match report.problem_count() {
                         0 => (
                             icons::CHECK_CIRCLE,
                             p.action,
-                            "Todo listo para grabar".to_string(),
-                        ),
-                        1 => (
-                            icons::WARNING,
-                            p.warning,
-                            "Hay 1 cosa por revisar".to_string(),
+                            tr!(es: "Todo listo para grabar", en: "Ready to record").to_string(),
                         ),
                         n => (
                             icons::WARNING,
                             p.warning,
-                            format!("Hay {} cosas por revisar", n),
+                            trn!(
+                                n,
+                                es: ["Hay {n} cosa por revisar", "Hay {n} cosas por revisar"],
+                                en: ["{n} thing to review", "{n} things to review"]
+                            ),
                         ),
                     },
                 };
@@ -436,7 +485,7 @@ impl App {
                     if components::ghost_button(
                         ui,
                         Some(icons::MAGIC_WAND),
-                        "Asistente de configuración",
+                        tr!(es: "Asistente de configuración", en: "Setup assistant"),
                     )
                     .clicked()
                     {
@@ -452,9 +501,9 @@ impl App {
     pub(super) fn recheck_button(&mut self, ui: &mut egui::Ui) {
         let running = self.health.is_running();
         let label = if running {
-            "Comprobando…"
+            checking_label()
         } else {
-            "Comprobar de nuevo"
+            tr!(es: "Comprobar de nuevo", en: "Check again")
         };
         if ui
             .add(
@@ -500,23 +549,29 @@ impl App {
                 components::icon_text(
                     ui,
                     icons::SHIELD_CHECK,
-                    "Scrivano necesita tu permiso",
+                    tr!(es: "Scrivano necesita tu permiso", en: "Scrivano needs your permission"),
                     style,
                 );
                 ui.add_space(SPACE_8);
                 let names: Vec<&str> = missing
                     .iter()
-                    .filter_map(|plug| plug_spec(plug).map(|s| s.title))
+                    .filter_map(|plug| plug_spec(plug).map(|s| s.title()))
                     .collect();
                 let text = if names.is_empty() {
-                    "Por seguridad, Ubuntu no deja que las aplicaciones usen el sonido sin tu \
-                     permiso. Dáselo a Scrivano para poder grabar."
-                        .to_string()
+                    tr!(
+                        es: "Por seguridad, Ubuntu no deja que las aplicaciones usen el sonido \
+                             sin tu permiso. Dáselo a Scrivano para poder grabar.",
+                        en: "For safety, Ubuntu does not let apps use sound without your \
+                             permission. Give it to Scrivano to record."
+                    )
+                    .to_string()
                 } else {
-                    format!(
-                        "Por seguridad, Ubuntu no deja que las aplicaciones usen el sonido sin \
-                         tu permiso. Falta: {}.",
-                        names.join(", ")
+                    let names = names.join(", ");
+                    trf!(
+                        es: "Por seguridad, Ubuntu no deja que las aplicaciones usen el sonido \
+                             sin tu permiso. Falta: {names}.",
+                        en: "For safety, Ubuntu does not let apps use sound without your \
+                             permission. Missing: {names}."
                     )
                 };
                 ui.add(egui::Label::new(body(text)).wrap(true));
@@ -524,9 +579,9 @@ impl App {
                 ui.horizontal_wrapped(|ui| {
                     let launching = self.health.launching.load(Ordering::SeqCst);
                     let label = if launching {
-                        "Abriendo…"
+                        tr!(es: "Abriendo…", en: "Opening…")
                     } else {
-                        "Abrir permisos de Scrivano"
+                        open_permissions_label()
                     };
                     if ui
                         .add(
@@ -540,9 +595,9 @@ impl App {
                     }
                     self.recheck_button(ui);
                     let steps_label = if self.health.steps_open {
-                        "Ocultar los pasos"
+                        tr!(es: "Ocultar los pasos", en: "Hide the steps")
                     } else {
-                        "Ver los pasos"
+                        tr!(es: "Ver los pasos", en: "Show the steps")
                     };
                     if components::ghost_button(ui, Some(icons::LIST), steps_label).clicked() {
                         self.health.steps_open = !self.health.steps_open;
@@ -554,18 +609,30 @@ impl App {
                     let (kind, text) = match launch {
                         PermissionLaunch::Opened(OpenedPage::SystemSettings) => (
                             NoticeKind::Info,
-                            "Se abrió «Configuración». Activa los interruptores que se indican \
-                             abajo y vuelve a Scrivano: se comprobará solo.",
+                            tr!(
+                                es: "Se abrió «Configuración». Activa los interruptores que se \
+                                     indican abajo y vuelve a Scrivano: se comprobará solo.",
+                                en: "\"Settings\" is open. Turn on the switches listed below \
+                                     and come back to Scrivano: it checks again by itself."
+                            ),
                         ),
                         PermissionLaunch::Opened(OpenedPage::AppStore) => (
                             NoticeKind::Info,
-                            "Se abrió el Centro de aplicaciones. Si allí no ves los permisos, \
-                             sigue estos pasos:",
+                            tr!(
+                                es: "Se abrió el Centro de aplicaciones. Si allí no ves los \
+                                     permisos, sigue estos pasos:",
+                                en: "The App Center is open. If you do not see the permissions \
+                                     there, follow these steps:"
+                            ),
                         ),
                         PermissionLaunch::NotOpened => (
                             NoticeKind::Warning,
-                            "No se pudo abrir la configuración automáticamente. Sigue estos \
-                             pasos:",
+                            tr!(
+                                es: "No se pudo abrir la configuración automáticamente. Sigue \
+                                     estos pasos:",
+                                en: "Settings could not be opened automatically. Follow these \
+                                     steps:"
+                            ),
                         ),
                     };
                     components::callout(ui, kind, text);
@@ -593,14 +660,18 @@ impl App {
                 components::collapsible(
                     ui,
                     "permission_details",
-                    body("Ver detalles"),
+                    body(tr!(es: "Ver detalles", en: "Show details")),
                     false,
                     |ui| {
                         ui.add(
                             egui::Label::new(meta(
                                 ui,
-                                "Solo para usuarios avanzados: también puedes dar los permisos \
-                             desde una terminal con este comando.",
+                                tr!(
+                                    es: "Solo para usuarios avanzados: también puedes dar los \
+                                         permisos desde una terminal con este comando.",
+                                    en: "For advanced users only: you can also give the \
+                                         permissions from a terminal with this command."
+                                ),
                             ))
                             .wrap(true),
                         );
@@ -610,8 +681,12 @@ impl App {
                                 .wrap(true),
                         );
                         ui.add_space(SPACE_4);
-                        if components::secondary_button(ui, Some(icons::COPY), "Copiar comando")
-                            .clicked()
+                        if components::secondary_button(
+                            ui,
+                            Some(icons::COPY),
+                            tr!(es: "Copiar comando", en: "Copy command"),
+                        )
+                        .clicked()
                         {
                             ui.output_mut(|o| o.copied_text = command.clone());
                         }
@@ -623,60 +698,97 @@ impl App {
     fn faq_card(&mut self, ui: &mut egui::Ui, fix: &mut Option<FixAction>) {
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            components::card_title(ui, icons::LIFEBUOY, "Ayuda");
+            components::card_title(ui, icons::LIFEBUOY, tr!(es: "Ayuda", en: "Help"));
             let folder = self.settings.recordings_folder.clone();
+            let record = quoted(plug_spec("audio-record").map_or("", |s| s.settings_label()));
+            let play_record = quoted(plug_spec("pulseaudio").map_or("", |s| s.settings_label()));
             let entries: [(&str, String, Option<FixAction>); 6] = [
                 (
-                    "¿Por qué no se oye a la otra persona?",
-                    "Scrivano graba el micrófono que elijas en Ajustes, sección Audio. Si \
-                     usas auriculares, la voz de la otra persona no llega al micrófono: \
-                     prueba con los altavoces a un volumen moderado. Comprueba también que \
-                     Scrivano tiene el permiso «Sonido del equipo»."
-                        .to_string(),
+                    tr!(
+                        es: "¿Por qué no se oye a la otra persona?",
+                        en: "Why can't I hear the other person?"
+                    ),
+                    tr!(
+                        es: "Scrivano graba el micrófono que elijas en Ajustes, sección Audio. Si \
+                             usas auriculares, la voz de la otra persona no llega al micrófono: \
+                             prueba con los altavoces a un volumen moderado. Comprueba también \
+                             que Scrivano tiene el permiso «Sonido del equipo».",
+                        en: "Scrivano records the microphone you choose in Settings, Audio \
+                             section. With headphones, the other person's voice does not reach \
+                             the microphone: try the speakers at a moderate volume. Also check \
+                             that Scrivano has the \"Computer sound\" permission."
+                    )
+                    .to_string(),
                     Some(FixAction::ChooseDevices),
                 ),
                 (
-                    "¿Dónde se guardan mis grabaciones?",
-                    format!(
-                        "En la carpeta {}. Puedes cambiarla en Ajustes, sección Sistema.",
-                        folder
+                    tr!(
+                        es: "¿Dónde se guardan mis grabaciones?",
+                        en: "Where are my recordings saved?"
+                    ),
+                    trf!(
+                        es: "En la carpeta {folder}. Puedes cambiarla en Ajustes, sección Sistema.",
+                        en: "In the folder {folder}. You can change it in Settings, System section."
                     ),
                     Some(FixAction::OpenRecordingsFolder),
                 ),
                 (
-                    "¿Se envía algo a internet?",
-                    "No. La grabación, la transcripción y los resúmenes se hacen en tu \
-                     equipo. La IA integrada funciona dentro de Scrivano; solo la descarga \
-                     del modelo usa internet, una vez."
-                        .to_string(),
+                    tr!(es: "¿Se envía algo a internet?", en: "Is anything sent to the internet?"),
+                    tr!(
+                        es: "No. La grabación, la transcripción y los resúmenes se hacen en tu \
+                             equipo. La IA integrada funciona dentro de Scrivano; solo la \
+                             descarga del modelo usa internet, una vez.",
+                        en: "No. Recording, transcription and summaries happen on your \
+                             computer. The integrated AI runs inside Scrivano; only the model \
+                             download uses the internet, once."
+                    )
+                    .to_string(),
                     None,
                 ),
                 (
-                    "¿Necesito Ollama?",
-                    "No. Scrivano trae una IA integrada que crea resúmenes, tareas y \
-                     decisiones en tu equipo. Ollama u otro servidor local son opcionales y se \
-                     eligen en Ajustes → IA. Sin IA puedes grabar y transcribir igual."
-                        .to_string(),
+                    tr!(es: "¿Necesito Ollama?", en: "Do I need Ollama?"),
+                    tr!(
+                        es: "No. Scrivano trae una IA integrada que crea resúmenes, tareas y \
+                             decisiones en tu equipo. Ollama u otro servidor local son opcionales \
+                             y se eligen en Ajustes → IA. Sin IA puedes grabar y transcribir \
+                             igual.",
+                        en: "No. Scrivano comes with an integrated AI that writes summaries, \
+                             tasks and decisions on your computer. Ollama or another local \
+                             server are optional and are chosen in Settings > AI. Without AI \
+                             you can still record and transcribe."
+                    )
+                    .to_string(),
                     Some(FixAction::OpenAiSettings),
                 ),
                 (
-                    "¿Cómo doy permisos?",
-                    "Pulsa «Abrir permisos de Scrivano» cuando falte alguno. Si no se abre \
-                     nada: abre «Configuración», entra en «Aplicaciones», elige «Scrivano» y \
-                     activa «Grabar sonidos» y «Reproducir y grabar sonidos»."
-                        .to_string(),
+                    tr!(es: "¿Cómo doy permisos?", en: "How do I give permissions?"),
+                    trf!(
+                        es: "Pulsa «Abrir permisos de Scrivano» cuando falte alguno. Si no se \
+                             abre nada: abre «Configuración», entra en «Aplicaciones», elige \
+                             «Scrivano» y activa {record} y {play_record}.",
+                        en: "Press \"Open Scrivano permissions\" when one is missing. If \
+                             nothing opens: open \"Settings\", go to \"Apps\", choose \
+                             \"Scrivano\" and turn on {record} and {play_record}."
+                    ),
                     None,
                 ),
                 (
-                    "¿Tengo que avisar a quienes grabo?",
-                    "Sí. Antes de grabar, avisa a todas las personas de la reunión y pide su \
-                     permiso. En muchos lugares es obligatorio."
-                        .to_string(),
+                    tr!(
+                        es: "¿Tengo que avisar a quienes grabo?",
+                        en: "Do I have to tell the people I record?"
+                    ),
+                    tr!(
+                        es: "Sí. Antes de grabar, avisa a todas las personas de la reunión y \
+                             pide su permiso. En muchos lugares es obligatorio.",
+                        en: "Yes. Before recording, tell everyone in the meeting and ask for \
+                             their permission. In many places it is required by law."
+                    )
+                    .to_string(),
                     None,
                 ),
             ];
-            for (question, answer, action) in entries {
-                components::collapsible(ui, question, body(question), false, |ui| {
+            for (index, (question, answer, action)) in entries.into_iter().enumerate() {
+                components::collapsible(ui, ("health_faq", index), body(question), false, |ui| {
                     ui.add(egui::Label::new(body_secondary(ui, answer)).wrap(true));
                     if let Some(action) = action {
                         ui.add_space(SPACE_8);
@@ -751,36 +863,46 @@ pub(super) fn check_row(
 
 /// Numbered steps to give the permissions by hand (GNOME / Ubuntu wording).
 fn manual_steps(ui: &mut egui::Ui, missing: &[&str]) {
-    let switches: Vec<String> = if missing.is_empty() {
-        vec![
-            "«Grabar sonidos»".to_string(),
-            "«Reproducir y grabar sonidos»".to_string(),
-        ]
+    let plugs: &[&str] = if missing.is_empty() {
+        &["audio-record", "pulseaudio"]
     } else {
         missing
-            .iter()
-            .filter_map(|plug| plug_spec(plug))
-            .map(|spec| format!("«{}»", spec.settings_label))
-            .collect()
     };
+    let switches: Vec<String> = plugs
+        .iter()
+        .filter_map(|plug| plug_spec(plug))
+        .map(|spec| quoted(spec.settings_label()))
+        .collect();
+    let switches = switches.join(tr!(es: " y ", en: " and "));
     let steps = [
         (
             icons::GEAR,
-            "Abre «Configuración» desde el menú de la esquina superior derecha de la \
-             pantalla."
-                .to_string(),
+            tr!(
+                es: "Abre «Configuración» desde el menú de la esquina superior derecha de la \
+                     pantalla.",
+                en: "Open \"Settings\" from the menu in the top right corner of the screen."
+            )
+            .to_string(),
         ),
         (
             icons::SQUARES_FOUR,
-            "Entra en «Aplicaciones» y elige «Scrivano» en la lista.".to_string(),
+            tr!(
+                es: "Entra en «Aplicaciones» y elige «Scrivano» en la lista.",
+                en: "Go to \"Apps\" and choose \"Scrivano\" in the list."
+            )
+            .to_string(),
         ),
         (
             icons::TOGGLE_RIGHT,
-            format!("Activa {}.", switches.join(" y ")),
+            trf!(es: "Activa {switches}.", en: "Turn on {switches}."),
         ),
         (
             icons::ARROW_COUNTER_CLOCKWISE,
-            "Vuelve a Scrivano: se comprobará solo.".to_string(),
+            tr!(
+                es: "Vuelve a Scrivano: se comprobará solo.",
+                en: "Come back to Scrivano: it checks again by itself."
+            )
+            .to_string(),
         ),
     ];
     let p = palette(ui);
@@ -807,7 +929,7 @@ fn technical_details(ui: &mut egui::Ui, report: &HealthReport) {
     components::collapsible(
         ui,
         "health_technical",
-        body("Ver detalles técnicos"),
+        body(tr!(es: "Ver detalles técnicos", en: "Show technical details")),
         false,
         |ui| {
             for check in &report.checks {
@@ -882,5 +1004,19 @@ mod tests {
             fix_presentation(FixAction::OpenPermissions).1,
             "Abrir permisos de Scrivano"
         );
+    }
+
+    #[test]
+    fn labels_are_translated_to_english() {
+        crate::i18n::with_lang(crate::i18n::Lang::En, || {
+            assert_eq!(
+                status_presentation(CheckStatus::Unknown, false).1,
+                "Not checked"
+            );
+            assert_eq!(
+                fix_presentation(FixAction::OpenPermissions).1,
+                "Open Scrivano permissions"
+            );
+        });
     }
 }

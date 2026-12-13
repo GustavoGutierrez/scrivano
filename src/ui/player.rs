@@ -69,7 +69,10 @@ impl App {
                 self.forget_isolated(entry);
                 self.player_track = (entry.id, PlayerTrack::Mix);
                 self.pending_track_switch = None;
-                self.show_error("No se pudo preparar esa pista. Se escucha la mezcla.");
+                self.show_error(tr!(
+                    es: "No se pudo preparar esa pista. Se escucha la mezcla.",
+                    en: "Couldn't prepare that track. Playing the mix."
+                ));
             } else {
                 // Writing the single-track copy: look again shortly.
                 ui.ctx().request_repaint_after(Duration::from_millis(100));
@@ -206,7 +209,10 @@ impl App {
             if let Some(player) = self.audio_player.as_mut() {
                 if let Err(e) = player.seek(secs) {
                     eprintln!("[playback] Error seeking to {secs:.1}s: {e:#}");
-                    self.show_error("No se pudo saltar a ese momento del audio.");
+                    self.show_error(tr!(
+                        es: "No se pudo saltar a ese momento del audio.",
+                        en: "Couldn't jump to that point in the audio."
+                    ));
                 }
             }
         }
@@ -304,8 +310,16 @@ impl App {
     ) {
         let can_seek = mode != PlayerMode::Basic;
         let keys = &self.keymap;
-        let back_tip = with_shortcut("Retroceder 10 segundos", keys, Shortcut::SeekBack);
-        let forward_tip = with_shortcut("Avanzar 10 segundos", keys, Shortcut::SeekForward);
+        let back_tip = with_shortcut(
+            tr!(es: "Retroceder 10 segundos", en: "Back 10 seconds"),
+            keys,
+            Shortcut::SeekBack,
+        );
+        let forward_tip = with_shortcut(
+            tr!(es: "Avanzar 10 segundos", en: "Forward 10 seconds"),
+            keys,
+            Shortcut::SeekForward,
+        );
         if can_seek
             && ui
                 .add(
@@ -320,9 +334,9 @@ impl App {
         if mode != PlayerMode::Unavailable {
             let playing = self.is_playing(entry);
             let (glyph, text) = match (playing, mode) {
-                (true, PlayerMode::Basic) => (icons::STOP, "Detener"),
-                (true, _) => (icons::PAUSE, "Pausar"),
-                (false, _) => (icons::PLAY, "Reproducir"),
+                (true, PlayerMode::Basic) => (icons::STOP, tr!(es: "Detener", en: "Stop")),
+                (true, _) => (icons::PAUSE, tr!(es: "Pausar", en: "Pause")),
+                (false, _) => (icons::PLAY, tr!(es: "Reproducir", en: "Play")),
             };
             let tooltip = with_shortcut(text, &self.keymap, Shortcut::TogglePlayback);
             if ui
@@ -363,14 +377,18 @@ impl App {
                     Vec2::new(VOLUME_SLIDER_WIDTH, MIN_TARGET),
                     egui::Slider::new(&mut self.playback_volume, 0.0..=1.0).show_value(false),
                 );
-                let slider = components::clickable(slider).on_hover_text("Volumen");
+                let slider =
+                    components::clickable(slider).on_hover_text(tr!(es: "Volumen", en: "Volume"));
                 if slider.changed() && self.playback_volume > 0.0 {
                     self.playback_muted = false;
                 }
                 let (glyph, tooltip) = if self.playback_muted || self.playback_volume <= 0.0 {
-                    (icons::SPEAKER_SLASH, "Activar el sonido")
+                    (
+                        icons::SPEAKER_SLASH,
+                        tr!(es: "Activar el sonido", en: "Unmute"),
+                    )
                 } else {
-                    (icons::SPEAKER_HIGH, "Silenciar")
+                    (icons::SPEAKER_HIGH, tr!(es: "Silenciar", en: "Mute"))
                 };
                 if components::ghost_icon_button(ui, glyph, tooltip).clicked() {
                     self.playback_muted = !self.playback_muted;
@@ -379,36 +397,55 @@ impl App {
             }
             PlayerMode::Basic => {
                 ui.label(icon(icons::INFO).color(palette(ui).text_secondary))
-                    .on_hover_text(
-                        "Con el sistema de sonido de este equipo solo se puede reproducir \
+                    .on_hover_text(tr!(
+                        es: "Con el sistema de sonido de este equipo solo se puede reproducir \
                          desde el principio. Saltar, la velocidad y el volumen no están \
                          disponibles.",
-                    );
+                        en: "This computer's sound system can only play from the start. \
+                         Skipping, speed and volume are not available."
+                    ));
             }
             PlayerMode::Unavailable => {
                 if ui
                     .add(
-                        ActionButton::new(ButtonKind::Ghost, "Copiar tiempo")
-                            .icon(icons::COPY)
-                            .tooltip("Copiar el momento elegido en la onda"),
+                        ActionButton::new(
+                            ButtonKind::Ghost,
+                            tr!(es: "Copiar tiempo", en: "Copy time"),
+                        )
+                        .icon(icons::COPY)
+                        .tooltip(tr!(
+                            es: "Copiar el momento elegido en la onda",
+                            en: "Copy the point chosen on the waveform"
+                        )),
                     )
                     .clicked()
                 {
                     let time = format_offset(position);
                     ui.output_mut(|o| o.copied_text = time.clone());
-                    self.show_info(&format!("Se copió el tiempo {}.", time));
+                    self.show_info(
+                        &trf!(es: "Se copió el tiempo {time}.", en: "Copied the time {time}."),
+                    );
                 }
                 if ui
                     .add(
-                        ActionButton::new(ButtonKind::Secondary, "Abrir archivo")
-                            .icon(icons::FILE_AUDIO)
-                            .tooltip("Abrir el audio con otra aplicación"),
+                        ActionButton::new(
+                            ButtonKind::Secondary,
+                            tr!(es: "Abrir archivo", en: "Open file"),
+                        )
+                        .icon(icons::FILE_AUDIO)
+                        .tooltip(tr!(
+                            es: "Abrir el audio con otra aplicación",
+                            en: "Open the audio in another app"
+                        )),
                     )
                     .clicked()
                 {
                     if let Err(e) = std::process::Command::new("xdg-open").arg(wav).spawn() {
                         eprintln!("[ui] No se pudo abrir {}: {}", wav, e);
-                        self.show_error("No se pudo abrir el archivo de audio.");
+                        self.show_error(tr!(
+                            es: "No se pudo abrir el archivo de audio.",
+                            en: "Couldn't open the audio file."
+                        ));
                     }
                 }
             }
@@ -422,7 +459,7 @@ impl App {
             ui,
             icons::GAUGE,
             &label,
-            "Velocidad de reproducción",
+            tr!(es: "Velocidad de reproducción", en: "Playback speed"),
             |ui| {
                 for speed in PLAYBACK_SPEEDS {
                     let glyph = if (speed - self.playback_speed).abs() < f32::EPSILON {
@@ -467,7 +504,10 @@ impl App {
         let width = width.max(MIN_TARGET * 2.0);
         let (rect, response) = ui.allocate_exact_size(Vec2::new(width, WAVEFORM_HEIGHT), sense);
         response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Slider, "Posición de la reproducción")
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Slider,
+                tr!(es: "Posición de la reproducción", en: "Playback position"),
+            )
         });
 
         let fraction_at = |x: f32| ((x - rect.left()) / rect.width()).clamp(0.0, 1.0);
@@ -538,7 +578,7 @@ impl App {
                 .map(|pos| format_offset(seek_position(total, fraction_at(pos.x))));
             let response = components::clickable(response);
             if let Some(time) = hover_time {
-                response.on_hover_text_at_pointer(format!("Ir a {}", time));
+                response.on_hover_text_at_pointer(trf!(es: "Ir a {time}", en: "Go to {time}"));
             }
         }
     }
@@ -734,7 +774,10 @@ impl App {
             ui,
             icons::WAVEFORM,
             current.label(),
-            "Qué pista se escucha: la mezcla o cada fuente por separado",
+            tr!(
+                es: "Qué pista se escucha: la mezcla o cada fuente por separado",
+                en: "Which track plays: the mix or each source on its own"
+            ),
             |ui| {
                 for choice in choices {
                     let glyph = if *choice == current {
@@ -750,7 +793,8 @@ impl App {
             },
         );
         if self.isolated_state(entry) == Some(IsolatedState::Building) {
-            ui.spinner().on_hover_text("Preparando la pista…");
+            ui.spinner()
+                .on_hover_text(tr!(es: "Preparando la pista…", en: "Preparing the track…"));
         }
         if let Some(choice) = chosen {
             self.select_player_track(entry, choice);

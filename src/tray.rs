@@ -6,7 +6,7 @@
 //! [`ControlHub`] snapshot and:
 //! - creates or drops the icon ([`tray_model::icon_wanted`]);
 //! - rebuilds the menu only when the menu key changes (phase, session, pending
-//!   transition), never toggling items blindly;
+//!   transition) or the interface language changes, never toggling items blindly;
 //! - updates the status line text ("Grabando 18:42") in place once a second;
 //! - checks over D-Bus that a tray host really shows *our* item, and publishes it with
 //!   [`ControlHub::set_tray_verified`] (the window only hides when this is true).
@@ -95,6 +95,8 @@ pub fn spawn(hub: Arc<ControlHub>) -> Option<TrayService> {
 struct Live {
     tray: TrayIcon,
     key: MenuKey,
+    /// Language the menu labels were built in (a change rebuilds the menu).
+    lang: crate::i18n::Lang,
     badge: TrayBadge,
     status: Option<MenuItem>,
     status_text: String,
@@ -179,6 +181,7 @@ impl Live {
         Ok(Self {
             tray,
             key: menu_key(state),
+            lang: crate::i18n::lang(),
             badge,
             status,
             status_text: text,
@@ -188,12 +191,14 @@ impl Live {
     /// Rebuilds the menu on a transition; otherwise only refreshes the status text.
     fn sync(&mut self, state: &TrayState) -> Result<(), String> {
         let key = menu_key(state);
+        let lang = crate::i18n::lang();
         let text = status_text(state);
-        if key != self.key {
+        if key != self.key || lang != self.lang {
             let (menu, status) = build_menu(&menu_entries(state))?;
             self.tray.set_menu(Some(Box::new(menu)));
             self.status = status;
             self.key = key;
+            self.lang = lang;
             self.status_text = text.clone();
         } else if text != self.status_text {
             // Same structure: change the label in place (the host refreshes it without

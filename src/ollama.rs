@@ -259,6 +259,7 @@ where
 {
     let system_prompt = build_system_prompt(custom_prompt);
     let user_prompt = format!(
+        // AI prompt (owned by the prompt texts, not the interface). i18n-ignore
         "Texto a corregir:\n---\n{}\n---\n\nTexto corregido:",
         raw_text
     );
@@ -295,16 +296,23 @@ where
     });
 
     if is_cloud_model(model) {
-        anyhow::bail!("Los modelos en la nube no se usan.");
+        anyhow::bail!(crate::tr!(
+            es: "Los modelos en la nube no se usan.",
+            en: "Cloud models are not used."
+        ));
     }
     let response = private_agent(Duration::from_secs(180))
         .post(&format!("{}/api/chat", base_url()?))
         .send_json(body)
-        .context("No se pudo conectar con Ollama")?;
+        .context(crate::tr!(
+            es: "No se pudo conectar con Ollama",
+            en: "Could not connect to Ollama"
+        ))?;
 
-    let chat: ChatResponse = response
-        .into_json()
-        .context("Respuesta de Ollama inválida")?;
+    let chat: ChatResponse = response.into_json().context(crate::tr!(
+        es: "Respuesta de Ollama inválida",
+        en: "Invalid response from Ollama"
+    ))?;
 
     done_flag.store(1, Ordering::SeqCst);
     progress_cb(100);
@@ -355,16 +363,23 @@ where
     });
 
     if is_cloud_model(model) {
-        anyhow::bail!("Los modelos en la nube no se usan.");
+        anyhow::bail!(crate::tr!(
+            es: "Los modelos en la nube no se usan.",
+            en: "Cloud models are not used."
+        ));
     }
     let response = private_agent(Duration::from_secs(60))
         .post(&format!("{}/api/chat", base_url()?))
         .send_json(body)
-        .context("No se pudo conectar con Ollama")?;
+        .context(crate::tr!(
+            es: "No se pudo conectar con Ollama",
+            en: "Could not connect to Ollama"
+        ))?;
 
-    let chat: ChatResponse = response
-        .into_json()
-        .context("Respuesta de Ollama inválida")?;
+    let chat: ChatResponse = response.into_json().context(crate::tr!(
+        es: "Respuesta de Ollama inválida",
+        en: "Invalid response from Ollama"
+    ))?;
 
     done_flag.store(1, Ordering::SeqCst);
     progress_cb(100);
@@ -373,8 +388,8 @@ where
 
     // Clean up common prefixes/suffixes that models might add
     let cleaned = cleaned
-        .trim_start_matches("Título: ")
-        .trim_start_matches("título: ")
+        .trim_start_matches("Título: ") // i18n-ignore
+        .trim_start_matches("título: ") // i18n-ignore
         .trim_start_matches("Tags: ")
         .trim_start_matches("tags: ")
         .trim()
@@ -390,6 +405,7 @@ where
 // ── Prompt ────────────────────────────────────────────────────────────────────
 
 fn build_system_prompt(custom_prompt: Option<&str>) -> String {
+    // AI prompt (not interface text). i18n-ignore
     let mut base = "Eres un corrector experto de transcripciones automáticas de audio generadas por Whisper. \
      Tu única tarea es mejorar el texto transcrito siguiendo estas reglas:\n\
      1. Corrige errores ortográficos y tipográficos obvios producto del reconocimiento de voz.\n\
@@ -403,7 +419,7 @@ fn build_system_prompt(custom_prompt: Option<&str>) -> String {
 
     if let Some(custom) = custom_prompt {
         if !custom.trim().is_empty() {
-            base.push_str("\n\nInstrucciones adicionales:\n");
+            base.push_str("\n\nInstrucciones adicionales:\n"); // i18n-ignore
             base.push_str(custom);
         }
     }

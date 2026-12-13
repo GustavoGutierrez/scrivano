@@ -2,6 +2,9 @@
 //!
 //! Supports multiple templates (executive, tasks, decisions) and handles
 //! thinking models by extracting final content from reasoning blocks.
+//!
+//! No interface text here: the Spanish strings are AI prompts and the rest are model
+//! names and stored template keys (i18n-ignore-file).
 
 /// Summary template types
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

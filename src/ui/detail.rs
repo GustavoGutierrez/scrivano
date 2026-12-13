@@ -15,36 +15,49 @@ use crate::database::{latest_summary, RecordingEntry, Summary};
 use crate::library_index::{display_title, long_date_label};
 use crate::recording_filter::{category_options, same_category};
 
-/// Transcript formats offered by "Exportar": (key, label).
-pub(super) const EXPORT_FORMATS: [(&str, &str); 5] = [
-    ("txt", "Texto (.txt)"),
-    ("md", "Markdown (.md)"),
-    ("json", "Datos JSON (.json)"),
-    ("srt", "Subtítulos SRT (.srt)"),
-    ("vtt", "Subtítulos VTT (.vtt)"),
-];
+/// Transcript formats offered by "Exportar": (key, label), in the active language.
+pub(super) fn export_formats() -> [(&'static str, &'static str); 5] {
+    [
+        ("txt", tr!(es: "Texto (.txt)", en: "Text (.txt)")),
+        ("md", "Markdown (.md)"),
+        (
+            "json",
+            tr!(es: "Datos JSON (.json)", en: "JSON data (.json)"),
+        ),
+        (
+            "srt",
+            tr!(es: "Subtítulos SRT (.srt)", en: "SRT subtitles (.srt)"),
+        ),
+        (
+            "vtt",
+            tr!(es: "Subtítulos VTT (.vtt)", en: "VTT subtitles (.vtt)"),
+        ),
+    ]
+}
 
 /// Summaries of the "Resumen" tab: (template, section title, create button, icon).
-const SUMMARY_KINDS: [(&str, &str, &str, &str); 3] = [
-    (
-        "executive",
-        "Resumen ejecutivo",
-        "Crear resumen ejecutivo",
-        icons::FILE_TEXT,
-    ),
-    (
-        "complete",
-        "Resumen completo",
-        "Crear resumen completo",
-        icons::ARTICLE,
-    ),
-    (
-        "jira",
-        "Tareas para Jira",
-        "Crear tareas para Jira",
-        icons::KANBAN,
-    ),
-];
+fn summary_kinds() -> [(&'static str, &'static str, &'static str, &'static str); 3] {
+    [
+        (
+            "executive",
+            tr!(es: "Resumen ejecutivo", en: "Executive summary"),
+            tr!(es: "Crear resumen ejecutivo", en: "Create executive summary"),
+            icons::FILE_TEXT,
+        ),
+        (
+            "complete",
+            tr!(es: "Resumen completo", en: "Full summary"),
+            tr!(es: "Crear resumen completo", en: "Create full summary"),
+            icons::ARTICLE,
+        ),
+        (
+            "jira",
+            tr!(es: "Tareas para Jira", en: "Jira tasks"),
+            tr!(es: "Crear tareas para Jira", en: "Create Jira tasks"),
+            icons::KANBAN,
+        ),
+    ]
+}
 
 impl App {
     pub(super) fn show_detail(&mut self, ui: &mut egui::Ui, entry: &RecordingEntry) {
@@ -76,10 +89,26 @@ impl App {
                             ui,
                             &mut self.detail_tab,
                             &[
-                                (DetailTab::Summary, icons::FILE_TEXT, "Resumen"),
-                                (DetailTab::Transcript, icons::ARTICLE, "Transcripción"),
-                                (DetailTab::Tasks, icons::CHECK_CIRCLE, "Tareas"),
-                                (DetailTab::Decisions, icons::GAVEL, "Decisiones"),
+                                (
+                                    DetailTab::Summary,
+                                    icons::FILE_TEXT,
+                                    tr!(es: "Resumen", en: "Summary"),
+                                ),
+                                (
+                                    DetailTab::Transcript,
+                                    icons::ARTICLE,
+                                    tr!(es: "Transcripción", en: "Transcript"),
+                                ),
+                                (
+                                    DetailTab::Tasks,
+                                    icons::CHECK_CIRCLE,
+                                    tr!(es: "Tareas", en: "Tasks"),
+                                ),
+                                (
+                                    DetailTab::Decisions,
+                                    icons::GAVEL,
+                                    tr!(es: "Decisiones", en: "Decisions"),
+                                ),
                             ],
                         );
                         ui.add_space(SPACE_16);
@@ -182,7 +211,7 @@ impl App {
                 .add(
                     ActionButton::new(ButtonKind::Ghost, "")
                         .icon(icons::PENCIL_SIMPLE)
-                        .tooltip("Cambiar el nombre"),
+                        .tooltip(tr!(es: "Cambiar el nombre", en: "Rename")),
                 )
                 .clicked()
             {
@@ -216,7 +245,7 @@ impl App {
                 egui::TextEdit::singleline(&mut self.rename_buffer)
                     .margin(egui::vec2(SPACE_8, SPACE_8))
                     .font(egui::FontId::proportional(FONT_SECTION))
-                    .hint_text("Nombre de la grabación")
+                    .hint_text(tr!(es: "Nombre de la grabación", en: "Recording name"))
                     .char_limit(RECORDING_TITLE_MAX_CHARS)
                     .desired_width((ui.available_width() - MIN_TARGET * 6.0).max(MIN_TARGET * 4.0)),
             );
@@ -226,8 +255,11 @@ impl App {
             }
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
-            let save = components::primary_button(ui, Some(icons::CHECK), "Guardar").clicked();
-            let cancel = components::ghost_button(ui, None, "Cancelar").clicked();
+            let save =
+                components::primary_button(ui, Some(icons::CHECK), tr!(es: "Guardar", en: "Save"))
+                    .clicked();
+            let cancel =
+                components::ghost_button(ui, None, tr!(es: "Cancelar", en: "Cancel")).clicked();
             if escape || cancel {
                 actions.push(RecordingAction::CancelRename);
             } else if enter || save {
@@ -244,60 +276,77 @@ impl App {
         actions: &mut Vec<RecordingAction>,
     ) {
         let current = entry.category.as_deref();
-        let label = format!("Categoría: {}", current.unwrap_or("ninguna"));
+        let label = category_label(current);
         let choices = category_options(&self.recording_categories);
-        components::menu_button(ui, icons::TAG, &label, "Asignar una categoría", |ui| {
-            let check = |selected: bool| {
-                if selected {
-                    icons::CHECK
-                } else {
-                    icons::DOT_OUTLINE
-                }
-            };
-            if components::menu_item(ui, check(current.is_none()), "Sin categoría").clicked() {
-                actions.push(RecordingAction::SetCategory {
-                    id: entry.id,
-                    category: None,
-                });
-                ui.close_menu();
-            }
-            for option in &choices {
-                let selected = current.is_some_and(|c| same_category(c, option));
-                if components::menu_item(ui, check(selected), option).clicked() {
+        components::menu_button(
+            ui,
+            icons::TAG,
+            &label,
+            tr!(es: "Asignar una categoría", en: "Assign a category"),
+            |ui| {
+                let check = |selected: bool| {
+                    if selected {
+                        icons::CHECK
+                    } else {
+                        icons::DOT_OUTLINE
+                    }
+                };
+                if components::menu_item(
+                    ui,
+                    check(current.is_none()),
+                    tr!(es: "Sin categoría", en: "No category"),
+                )
+                .clicked()
+                {
                     actions.push(RecordingAction::SetCategory {
                         id: entry.id,
-                        category: Some(option.clone()),
+                        category: None,
                     });
                     ui.close_menu();
                 }
-            }
-            ui.separator();
-            ui.horizontal(|ui| {
-                let field = ui.add(
-                    egui::TextEdit::singleline(&mut self.new_category_buffer)
-                        .margin(egui::vec2(SPACE_8, SPACE_8))
-                        .hint_text("Nueva categoría")
-                        .char_limit(CATEGORY_MAX_CHARS)
-                        .desired_width(MENU_WIDTH - MIN_TARGET - SPACE_16),
-                );
-                let has_text = !self.new_category_buffer.trim().is_empty();
-                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let add = ui
+                for option in &choices {
+                    let selected = current.is_some_and(|c| same_category(c, option));
+                    let shown = crate::recording_filter::category_label(option);
+                    if components::menu_item(ui, check(selected), shown).clicked() {
+                        actions.push(RecordingAction::SetCategory {
+                            id: entry.id,
+                            category: Some(option.clone()),
+                        });
+                        ui.close_menu();
+                    }
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let field = ui.add(
+                        egui::TextEdit::singleline(&mut self.new_category_buffer)
+                            .margin(egui::vec2(SPACE_8, SPACE_8))
+                            .hint_text(tr!(es: "Nueva categoría", en: "New category"))
+                            .char_limit(CATEGORY_MAX_CHARS)
+                            .desired_width(MENU_WIDTH - MIN_TARGET - SPACE_16),
+                    );
+                    let has_text = !self.new_category_buffer.trim().is_empty();
+                    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let add = ui
                     .add_enabled_ui(has_text, |ui| {
-                        components::ghost_icon_button(ui, icons::PLUS, "Crear y asignar categoría")
+                        components::ghost_icon_button(
+                            ui,
+                            icons::PLUS,
+                            tr!(es: "Crear y asignar categoría", en: "Create and assign category"),
+                        )
                     })
                     .inner
                     .clicked();
-                if has_text && (enter || add) {
-                    actions.push(RecordingAction::SetCategory {
-                        id: entry.id,
-                        category: Some(self.new_category_buffer.trim().to_string()),
-                    });
-                    self.new_category_buffer.clear();
-                    ui.close_menu();
-                }
-            });
-        });
+                    if has_text && (enter || add) {
+                        actions.push(RecordingAction::SetCategory {
+                            id: entry.id,
+                            category: Some(self.new_category_buffer.trim().to_string()),
+                        });
+                        self.new_category_buffer.clear();
+                        ui.close_menu();
+                    }
+                });
+            },
+        );
     }
 
     fn export_menu(
@@ -309,11 +358,14 @@ impl App {
         components::menu_button(
             ui,
             icons::EXPORT,
-            "Exportar",
-            "Guardar la transcripción en otro formato",
+            tr!(es: "Exportar", en: "Export"),
+            tr!(
+                es: "Guardar la transcripción en otro formato",
+                en: "Save the transcript in another format"
+            ),
             |ui| {
-                ui.label(meta(ui, "Transcripción"));
-                for (format, label) in EXPORT_FORMATS {
+                ui.label(meta(ui, tr!(es: "Transcripción", en: "Transcript")));
+                for (format, label) in export_formats() {
                     if components::menu_item(ui, icons::FILE_TEXT, label).clicked() {
                         actions.push(RecordingAction::Export {
                             id: entry.id,
@@ -327,7 +379,10 @@ impl App {
                 if components::menu_item(
                     ui,
                     icons::FOLDER_OPEN,
-                    "Mostrar el audio (.wav) en su carpeta",
+                    tr!(
+                        es: "Mostrar el audio (.wav) en su carpeta",
+                        en: "Show the audio (.wav) in its folder"
+                    ),
                 )
                 .clicked()
                 {
@@ -346,38 +401,71 @@ impl App {
         actions: &mut Vec<RecordingAction>,
     ) {
         let can_summarize = self.ai_ready() && !self.transcript_text(entry).trim().is_empty();
-        components::menu_button(ui, icons::DOTS_THREE, "", "Más acciones", |ui| {
-            let recalc = ui.add(
-                ActionButton::new(ButtonKind::Ghost, "Recalcular resúmenes")
+        components::menu_button(
+            ui,
+            icons::DOTS_THREE,
+            "",
+            tr!(es: "Más acciones", en: "More actions"),
+            |ui| {
+                let recalc = ui.add(
+                    ActionButton::new(
+                        ButtonKind::Ghost,
+                        tr!(es: "Recalcular resúmenes", en: "Redo summaries"),
+                    )
                     .icon(icons::ARROWS_CLOCKWISE)
                     .tooltip(if can_summarize {
-                        "Volver a crear los resúmenes con la IA"
+                        tr!(
+                            es: "Volver a crear los resúmenes con la IA",
+                            en: "Create the summaries again with the AI"
+                        )
                     } else {
-                        "Hace falta la IA lista (Ajustes → IA) y una grabación con texto"
+                        tr!(
+                            es: "Hace falta la IA lista (Ajustes → IA) y una grabación con texto",
+                            en: "Needs the AI ready (Settings > AI) and a recording with text"
+                        )
                     })
                     .enabled(can_summarize)
                     .full_width(),
-            );
-            if recalc.clicked() {
-                actions.push(RecordingAction::RegenerateSummaries(entry.id));
-                ui.close_menu();
-            }
-            if components::menu_item(ui, icons::FOLDER_OPEN, "Mostrar archivos").clicked() {
-                if let Some(parent) = std::path::Path::new(&entry.filepath).parent() {
-                    open_with_system(&parent.to_string_lossy());
+                );
+                if recalc.clicked() {
+                    actions.push(RecordingAction::RegenerateSummaries(entry.id));
+                    ui.close_menu();
                 }
-                ui.close_menu();
-            }
-            if components::menu_item(ui, icons::FILE_TEXT, "Abrir la transcripción").clicked() {
-                open_with_system(&entry.filepath);
-                ui.close_menu();
-            }
-            ui.separator();
-            if components::danger_menu_item(ui, icons::TRASH, "Enviar a la papelera").clicked() {
-                actions.push(RecordingAction::MoveToTrash(vec![entry.id]));
-                ui.close_menu();
-            }
-        });
+                if components::menu_item(
+                    ui,
+                    icons::FOLDER_OPEN,
+                    tr!(es: "Mostrar archivos", en: "Show files"),
+                )
+                .clicked()
+                {
+                    if let Some(parent) = std::path::Path::new(&entry.filepath).parent() {
+                        open_with_system(&parent.to_string_lossy());
+                    }
+                    ui.close_menu();
+                }
+                if components::menu_item(
+                    ui,
+                    icons::FILE_TEXT,
+                    tr!(es: "Abrir la transcripción", en: "Open the transcript"),
+                )
+                .clicked()
+                {
+                    open_with_system(&entry.filepath);
+                    ui.close_menu();
+                }
+                ui.separator();
+                if components::danger_menu_item(
+                    ui,
+                    icons::TRASH,
+                    tr!(es: "Enviar a la papelera", en: "Move to trash"),
+                )
+                .clicked()
+                {
+                    actions.push(RecordingAction::MoveToTrash(vec![entry.id]));
+                    ui.close_menu();
+                }
+            },
+        );
     }
 
     /// Explains why AI content can't be created and returns `true`; `false` when it can.
@@ -386,7 +474,13 @@ impl App {
             let reason = self.ai_missing_reason();
             ui.label(body_secondary(ui, reason));
             ui.add_space(SPACE_8);
-            if components::secondary_button(ui, Some(icons::GEAR), "Ver ajustes de IA").clicked() {
+            if components::secondary_button(
+                ui,
+                Some(icons::GEAR),
+                tr!(es: "Ver ajustes de IA", en: "AI settings"),
+            )
+            .clicked()
+            {
                 self.shell_view = super::ShellView::Settings;
                 self.settings_section = super::SettingsSection::Ollama;
             }
@@ -395,7 +489,10 @@ impl App {
         if self.transcript_text(entry).trim().is_empty() {
             ui.label(body_secondary(
                 ui,
-                "Esta grabación no tiene texto, así que la IA no puede analizarla.",
+                tr!(
+                    es: "Esta grabación no tiene texto, así que la IA no puede analizarla.",
+                    en: "This recording has no text, so the AI can't analyze it."
+                ),
             ));
             return true;
         }
@@ -425,8 +522,11 @@ impl App {
                 ui,
                 &mut self.summary_variant,
                 &[
-                    (SummaryVariant::Executive, "Ejecutivo"),
-                    (SummaryVariant::Complete, "Completo"),
+                    (
+                        SummaryVariant::Executive,
+                        tr!(es: "Ejecutivo", en: "Executive"),
+                    ),
+                    (SummaryVariant::Complete, tr!(es: "Completo", en: "Full")),
                 ],
             );
             ui.add_space(SPACE_12);
@@ -450,20 +550,32 @@ impl App {
         if !shown_any {
             components::card_frame(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                components::card_title(ui, icons::SPARKLE, "Todavía no hay resumen");
+                components::card_title(ui, icons::SPARKLE,
+                    tr!(es: "Todavía no hay resumen", en: "No summary yet"),
+                );
                 if self.ai_blocker(ui, entry) {
                     return;
                 }
                 ui.label(body_secondary(
                     ui,
-                    "La IA local puede leer la transcripción y escribir un resumen. Todo se \
+                    tr!(
+                        es: "La IA local puede leer la transcripción y escribir un resumen. Todo se \
                      hace en tu equipo.",
+                        en: "The local AI can read the transcript and write a summary. Everything \
+                     happens on your computer."
+                    ),
                 ));
                 ui.add_space(SPACE_12);
                 let busy = generating.iter().any(|g| g == "executive");
                 if busy {
-                    busy_label(ui, "Creando el resumen… puede tardar unos minutos.");
-                } else if components::primary_button(ui, Some(icons::SPARKLE), "Crear resumen")
+                    busy_label(
+                        ui,
+                        tr!(
+                            es: "Creando el resumen… puede tardar unos minutos.",
+                            en: "Creating the summary… this may take a few minutes."
+                        ),
+                    );
+                } else if components::primary_button(ui, Some(icons::SPARKLE), tr!(es: "Crear resumen", en: "Create summary"))
                     .clicked()
                 {
                     actions.push(RecordingAction::GenerateSummary {
@@ -475,19 +587,23 @@ impl App {
             return;
         }
 
-        let missing: Vec<_> = SUMMARY_KINDS
+        let kinds = summary_kinds();
+        let missing: Vec<_> = kinds
             .iter()
             .filter(|(template, ..)| latest_summary(&summaries, template).is_none())
             .collect();
         if !missing.is_empty() && self.ai_ready() {
             ui.add_space(SPACE_16);
-            ui.label(meta(ui, "También puedes crear:"));
+            ui.label(meta(
+                ui,
+                tr!(es: "También puedes crear:", en: "You can also create:"),
+            ));
             ui.add_space(SPACE_4);
             ui.horizontal_wrapped(|ui| {
                 for (template, _, create, glyph) in missing {
                     let busy = generating.iter().any(|g| g == template);
                     let label = if busy {
-                        format!("{} (creando…)", create)
+                        trf!(es: "{create} (creando…)", en: "{create} (creating…)")
                     } else {
                         create.to_string()
                     };
@@ -495,7 +611,7 @@ impl App {
                         .add(
                             ActionButton::new(ButtonKind::Secondary, &label)
                                 .icon(if busy { icons::HOURGLASS } else { glyph })
-                                .tooltip("Crear con la IA local")
+                                .tooltip(tr!(es: "Crear con la IA local", en: "Create with the local AI"))
                                 .enabled(!busy),
                         )
                         .clicked()
@@ -529,10 +645,10 @@ impl App {
                     components::icon_text(
                         ui,
                         icons::WARNING_CIRCLE,
-                        &format!("No se pudo crear «{}».", title_text),
+                        &trf!(es: "No se pudo crear «{title_text}».", en: "Couldn't create \"{title_text}\"."),
                         IconTextStyle::body(p.destructive),
                     );
-                    if components::secondary_button(ui, Some(icons::ARROWS_CLOCKWISE), "Reintentar")
+                    if components::secondary_button(ui, Some(icons::ARROWS_CLOCKWISE), tr!(es: "Reintentar", en: "Retry"))
                         .clicked()
                     {
                         actions.push(RecordingAction::GenerateSummary {
@@ -553,7 +669,7 @@ impl App {
                         && self.settings.summary_thinking_policy == "show_for_debug"
                     {
                         if let Some(raw) = &summary.raw_thinking {
-                            ui.label(meta(ui, "Razonamiento del modelo"));
+                            ui.label(meta(ui, tr!(es: "Razonamiento del modelo", en: "Model reasoning")));
                             ui.add(egui::Label::new(meta(ui, raw.as_str())).wrap(true));
                             ui.add_space(SPACE_8);
                         }
@@ -561,11 +677,11 @@ impl App {
                     ui.add(egui::Label::new(body(summary.content.trim())).wrap(true));
                     ui.add_space(SPACE_8);
                     ui.horizontal(|ui| {
-                        if components::ghost_button(ui, Some(icons::COPY), "Copiar").clicked() {
+                        if components::ghost_button(ui, Some(icons::COPY), tr!(es: "Copiar", en: "Copy")).clicked() {
                             ui.output_mut(|o| o.copied_text = summary.content.clone());
                         }
                         if let Some(model) = &summary.model_name {
-                            ui.label(meta(ui, format!("Creado con {}", model)));
+                            ui.label(meta(ui, trf!(es: "Creado con {model}", en: "Created with {model}")));
                         }
                     });
                 },
@@ -616,13 +732,22 @@ fn origin_and_privacy(ui: &mut egui::Ui, entry: &RecordingEntry, p: &Palette) {
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let style = IconTextStyle::body(p.text_secondary);
-    let origin = origin.unwrap_or("Origen sin indicar");
-    components::icon_text(ui, icons::MICROPHONE, origin, style.clone())
-        .on_hover_text("Aplicación o reunión de la que vino el audio");
+    let origin = origin.unwrap_or(tr!(es: "Origen sin indicar", en: "Unknown source"));
+    components::icon_text(ui, icons::MICROPHONE, origin, style.clone()).on_hover_text(tr!(
+        es: "Aplicación o reunión de la que vino el audio",
+        en: "App or meeting the audio came from"
+    ));
     components::icon_text_separator(ui, &style);
-    components::icon_text(ui, icons::SHIELD_CHECK, "Procesamiento local", style).on_hover_text(
-        "El audio, el texto y los resúmenes se crean en tu equipo. No se envían a internet.",
-    );
+    components::icon_text(
+        ui,
+        icons::SHIELD_CHECK,
+        tr!(es: "Procesamiento local", en: "Local processing"),
+        style,
+    )
+    .on_hover_text(tr!(
+        es: "El audio, el texto y los resúmenes se crean en tu equipo. No se envían a internet.",
+        en: "Audio, text and summaries are created on your computer. Nothing is sent online."
+    ));
 }
 
 fn busy_label(ui: &mut egui::Ui, text: &str) {
@@ -633,13 +758,28 @@ fn busy_label(ui: &mut egui::Ui, text: &str) {
 /// Title and icon of a summary section.
 fn section_title(template: &str) -> (&'static str, &'static str) {
     match template {
-        "executive" => ("Resumen ejecutivo", icons::FILE_TEXT),
-        "complete" => ("Resumen completo", icons::ARTICLE),
-        "tasks" => ("Tareas", icons::CHECK_CIRCLE),
-        "decisions" => ("Decisiones", icons::GAVEL),
-        "jira" => ("Tareas para Jira", icons::KANBAN),
-        _ => ("Resumen", icons::SPARKLE),
+        "executive" => (
+            tr!(es: "Resumen ejecutivo", en: "Executive summary"),
+            icons::FILE_TEXT,
+        ),
+        "complete" => (
+            tr!(es: "Resumen completo", en: "Full summary"),
+            icons::ARTICLE,
+        ),
+        "tasks" => (tr!(es: "Tareas", en: "Tasks"), icons::CHECK_CIRCLE),
+        "decisions" => (tr!(es: "Decisiones", en: "Decisions"), icons::GAVEL),
+        "jira" => (tr!(es: "Tareas para Jira", en: "Jira tasks"), icons::KANBAN),
+        _ => (tr!(es: "Resumen", en: "Summary"), icons::SPARKLE),
     }
+}
+
+/// "Categoría: …" label of the category menu (default categories are translated; the
+/// ones people typed are shown as stored).
+fn category_label(current: Option<&str>) -> String {
+    let category = current
+        .map(crate::recording_filter::category_label)
+        .unwrap_or(tr!(es: "ninguna", en: "none"));
+    trf!(es: "Categoría: {category}", en: "Category: {category}")
 }
 
 /// Static key for a stored template name (unknown ones regenerate as executive).
@@ -650,5 +790,22 @@ fn template_key(template: &str) -> &'static str {
         "decisions" => "decisions",
         "jira" => "jira",
         _ => "executive",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{with_lang, Lang};
+
+    #[test]
+    fn category_label_in_both_languages() {
+        assert_eq!(category_label(None), "Categoría: ninguna");
+        assert_eq!(category_label(Some("Cliente")), "Categoría: Cliente");
+        with_lang(Lang::En, || {
+            assert_eq!(category_label(None), "Category: none");
+            assert_eq!(section_title("jira").0, "Jira tasks");
+            assert_eq!(export_formats()[0].1, "Text (.txt)");
+        });
     }
 }

@@ -553,7 +553,7 @@ fn join_runtime(runtime: TrackRuntime) -> Result<ConsumerOutput, String> {
     match runtime.consumer {
         Some(handle) => handle
             .join()
-            .unwrap_or_else(|_| Err("el proceso de escritura se detuvo".to_string())),
+            .unwrap_or_else(|_| Err(crate::tr!(es: "el proceso de escritura se detuvo", en: "the writer process stopped").to_string())),
         None => Ok(ConsumerOutput::Nothing),
     }
 }

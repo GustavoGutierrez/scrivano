@@ -162,6 +162,7 @@ pub fn acquire(dir: &Path) -> io::Result<Role> {
             }))
         }
         Err(TryLockError::WouldBlock) => {
+            // i18n-ignore (log only)
             let mut last = io::Error::new(io::ErrorKind::NotFound, "sin socket");
             for _ in 0..CONNECT_ATTEMPTS {
                 match deliver(&socket, Request::Show) {

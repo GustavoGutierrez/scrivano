@@ -110,7 +110,8 @@ pub fn evidence_anchor(ids: &[i64], quote: &str, segments: &[AnchorSegment]) -> 
     cited.first().map(pick)
 }
 
-/// Why a result is not acceptable (in plain Spanish, shown on invalid drafts).
+/// Why a result is not acceptable (plain words in the interface language, shown on invalid
+/// drafts and sent back to the model on the retry).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Issue {
     /// Item index inside its list (`None` for the whole result).
@@ -145,7 +146,10 @@ fn check_evidence(
     issues: &mut Vec<Issue>,
 ) {
     if ids.is_empty() {
-        issues.push(Issue::at(item, "no cita ningún fragmento"));
+        issues.push(Issue::at(
+            item,
+            tr!(es: "no cita ningún fragmento", en: "cites no segment"),
+        ));
         return;
     }
     let unknown: Vec<i64> = ids
@@ -156,21 +160,27 @@ fn check_evidence(
     if !unknown.is_empty() {
         issues.push(Issue::at(
             item,
-            format!("cita fragmentos que no existen: {unknown:?}"),
+            trf!(
+                es: "cita fragmentos que no existen: {unknown:?}",
+                en: "cites segments that do not exist: {unknown:?}"
+            ),
         ));
         return;
     }
     if !quote_appears_in(quote, &set.cited_text(ids)) {
         issues.push(Issue::at(
             item,
-            "la cita no aparece en los fragmentos indicados",
+            tr!(
+                es: "la cita no aparece en los fragmentos indicados",
+                en: "the quote does not appear in the cited segments"
+            ),
         ));
     }
 }
 
 fn check_point(set: &EvidenceSet, item: usize, point: &EvidencePoint, issues: &mut Vec<Issue>) {
     if point.text.trim().is_empty() {
-        issues.push(Issue::at(item, "texto vacío"));
+        issues.push(Issue::at(item, tr!(es: "texto vacío", en: "empty text")));
     }
     check_evidence(set, item, &point.segment_ids, &point.quote, issues);
 }
@@ -188,7 +198,13 @@ pub fn executive(mut value: Executive, set: &EvidenceSet) -> Validation<Executiv
     let mut warnings = Vec::new();
     if value.points.len() > 5 {
         value.points.truncate(5);
-        warnings.push("se conservaron los cinco primeros puntos".to_string());
+        warnings.push(
+            tr!(
+                es: "se conservaron los cinco primeros puntos",
+                en: "kept the first five points"
+            )
+            .to_string(),
+        );
     }
     value.objective = value.objective.filter(|o| !o.trim().is_empty());
     let mut index = 0;
@@ -212,11 +228,26 @@ pub fn complete(value: Complete, set: &EvidenceSet) -> Validation<Complete> {
             set.position(chapter.end_segment_id),
         ) {
             (Some(start), Some(end)) if start <= end => {}
-            (Some(_), Some(_)) => issues.push(Issue::at(i, "el capítulo termina antes de empezar")),
-            _ => issues.push(Issue::at(i, "el capítulo usa fragmentos que no existen")),
+            (Some(_), Some(_)) => issues.push(Issue::at(
+                i,
+                tr!(
+                    es: "el capítulo termina antes de empezar",
+                    en: "the chapter ends before it starts"
+                ),
+            )),
+            _ => issues.push(Issue::at(
+                i,
+                tr!(
+                    es: "el capítulo usa fragmentos que no existen",
+                    en: "the chapter uses segments that do not exist"
+                ),
+            )),
         }
         if chapter.title.trim().is_empty() {
-            issues.push(Issue::at(i, "capítulo sin título"));
+            issues.push(Issue::at(
+                i,
+                tr!(es: "capítulo sin título", en: "chapter without a title"),
+            ));
         }
     }
     finish(value, Vec::new(), issues)
@@ -230,7 +261,10 @@ pub fn tasks(mut value: Tasks, set: &EvidenceSet) -> Validation<Tasks> {
     let mut warnings = Vec::new();
     for (i, task) in value.tasks.iter_mut().enumerate() {
         if task.title.trim().is_empty() {
-            issues.push(Issue::at(i, "tarea sin descripción"));
+            issues.push(Issue::at(
+                i,
+                tr!(es: "tarea sin descripción", en: "task without a description"),
+            ));
         }
         check_evidence(set, i, &task.segment_ids, &task.quote, &mut issues);
         let cited = set.cited_text(&task.segment_ids);
@@ -246,18 +280,20 @@ pub fn tasks(mut value: Tasks, set: &EvidenceSet) -> Validation<Tasks> {
                 .any(|k| normalize_for_match(k) == normalize_for_match(&owner));
             if owner.trim().is_empty() || !named || channel {
                 task.owner = None;
-                warnings.push(format!(
-                    "tarea {}: se quitó el responsable porque no aparece en la cita",
-                    i + 1
+                let n = i + 1;
+                warnings.push(trf!(
+                    es: "tarea {n}: se quitó el responsable porque no aparece en la cita",
+                    en: "task {n}: removed the owner because they do not appear in the quote"
                 ));
             }
         }
         if let Some(due) = task.due_text.clone() {
             if due.trim().is_empty() || !quote_appears_in(&due, &task.quote) {
                 task.due_text = None;
-                warnings.push(format!(
-                    "tarea {}: se quitó la fecha porque no se dijo para esta tarea",
-                    i + 1
+                let n = i + 1;
+                warnings.push(trf!(
+                    es: "tarea {n}: se quitó la fecha porque no se dijo para esta tarea",
+                    en: "task {n}: removed the due date because it was not said for this task"
                 ));
             }
         }
@@ -265,7 +301,9 @@ pub fn tasks(mut value: Tasks, set: &EvidenceSet) -> Validation<Tasks> {
     finish(value, warnings, issues)
 }
 
-/// Words that show an agreement was reached (as opposed to a proposal).
+/// Words that show an agreement was reached (as opposed to a proposal), in the
+/// normalized form of [`normalize_for_match`]. Spanish and English: the meeting and the
+/// model's answer may be in either language. Parse data, not interface text.
 const AGREEMENT_MARKERS: &[&str] = &[
     "acordamos",
     "acordado",
@@ -277,11 +315,22 @@ const AGREEMENT_MARKERS: &[&str] = &[
     "quedamos",
     "aprobado",
     "aprobamos",
-    "de acuerdo",
+    "de acuerdo", // i18n-ignore
     "vamos a",
-    "se hara",
-    "lo hacemos",
+    "se hara",    // i18n-ignore
+    "lo hacemos", // i18n-ignore
     "cerramos",
+    "agreed",
+    "we agree",
+    "decided",
+    "we decide",
+    "confirmed",
+    "approved",
+    "settled",
+    "we will",
+    "we ll",
+    "let s go with",
+    "go ahead",
 ];
 
 /// A decision is "confirmada" only when its evidence shows agreement; otherwise it is
@@ -298,7 +347,10 @@ pub fn decisions(mut value: Decisions, set: &EvidenceSet) -> Validation<Decision
     let mut warnings = Vec::new();
     for (i, decision) in value.decisions.iter_mut().enumerate() {
         if decision.text.trim().is_empty() {
-            issues.push(Issue::at(i, "decisión sin texto"));
+            issues.push(Issue::at(
+                i,
+                tr!(es: "decisión sin texto", en: "decision without text"),
+            ));
         }
         check_evidence(set, i, &decision.segment_ids, &decision.quote, &mut issues);
         downgrade_unconfirmed(decision, set, i, &mut warnings);
@@ -324,9 +376,10 @@ fn downgrade_unconfirmed(
     );
     if !shows_agreement(&evidence) {
         decision.state = DecisionState::Propuesta;
-        warnings.push(format!(
-            "decisión {}: se marcó como propuesta porque la cita no muestra un acuerdo",
-            index + 1
+        let n = index + 1;
+        warnings.push(trf!(
+            es: "decisión {n}: se marcó como propuesta porque la cita no muestra un acuerdo",
+            en: "decision {n}: marked as a proposal because the quote shows no agreement"
         ));
     }
 }
@@ -335,7 +388,10 @@ pub fn jira(mut value: Jira, set: &EvidenceSet) -> Validation<Jira> {
     let mut issues = Vec::new();
     for (i, draft) in value.drafts.iter_mut().enumerate() {
         if draft.summary.trim().is_empty() {
-            issues.push(Issue::at(i, "borrador sin resumen"));
+            issues.push(Issue::at(
+                i,
+                tr!(es: "borrador sin resumen", en: "draft without a summary"),
+            ));
         }
         check_evidence(set, i, &draft.segment_ids, &draft.quote, &mut issues);
         // A criterion that is not said in the cited text is a suggestion, whatever the
@@ -371,18 +427,30 @@ pub fn corrections(value: Corrections, set: &EvidenceSet) -> Vec<(i64, String)> 
 
 /// Ids an answer may cite; an answer without valid citations is "not found".
 /// Phrases of an answer that admits the fragments do not contain it.
-const MISSING_MARKERS: [&str; 11] = [
-    "no se ha definido",
-    "no se ha mencionado",
-    "no se dispone",
+/// Spanish and English (normalized), since the model may answer in either. Parse data.
+const MISSING_MARKERS: [&str; 22] = [
+    "no se ha definido",   // i18n-ignore
+    "no se ha mencionado", // i18n-ignore
+    "no se dispone",       // i18n-ignore
     "no esta disponible",
-    "no se menciona",
+    "no se menciona", // i18n-ignore
     "no aparece",
     "no hay informacion",
     "no encontre",
-    "no se especifica",
-    "no se indica",
-    "no se dice",
+    "no se especifica", // i18n-ignore
+    "no se indica",     // i18n-ignore
+    "no se dice",       // i18n-ignore
+    "not defined",
+    "not mentioned",
+    "not available",
+    "not specified",
+    "not stated",
+    "not said",
+    "no information",
+    "does not appear",
+    "doesn t appear",
+    "could not find",
+    "couldn t find",
 ];
 
 pub fn answer(mut value: Answer, set: &EvidenceSet) -> Answer {
@@ -424,6 +492,59 @@ mod generic_tests {
         let checked = super::tasks(tasks, &set).expect("valid");
         assert_eq!(checked.value.tasks[0].owner, None);
         assert_eq!(checked.warnings.len(), 1);
+    }
+
+    #[test]
+    fn english_answers_and_agreements_are_recognized() {
+        let set = EvidenceSet::new([(1, "We agreed to ship on Friday.".to_string(), None)]);
+        for text in [
+            "The marketing budget is not mentioned.",
+            "There is no information about that.",
+            "I couldn't find it in the segments.",
+        ] {
+            let checked = super::answer(
+                Answer {
+                    found: true,
+                    answer: text.into(),
+                    segment_ids: vec![1],
+                },
+                &set,
+            );
+            assert!(!checked.found, "{text}");
+        }
+        assert!(shows_agreement("We agreed to ship on Friday."));
+        assert!(shows_agreement("OK, we'll go with the new label."));
+        assert!(!shows_agreement("Maybe we could ship on Friday."));
+    }
+
+    #[test]
+    fn warnings_follow_the_interface_language() {
+        use crate::i18n::{with_lang, Lang};
+        let set = EvidenceSet::new([(
+            5,
+            "Sí, yo preparo la etiqueta mañana.".to_string(),
+            Some("Sistema".to_string()),
+        )]);
+        let tasks = Tasks {
+            tasks: vec![TaskItem {
+                title: "Preparar la etiqueta".into(),
+                owner: Some("Sistema".into()),
+                due_text: None,
+                segment_ids: vec![5],
+                quote: "yo preparo la etiqueta".into(),
+            }],
+        };
+        let checked = with_lang(Lang::En, || super::tasks(tasks, &set)).expect("valid");
+        assert_eq!(
+            checked.warnings,
+            vec!["task 1: removed the owner because they do not appear in the quote".to_string()]
+        );
+        let issues = with_lang(Lang::En, || {
+            let mut issues = Vec::new();
+            check_evidence(&set, 0, &[], "x", &mut issues);
+            issues
+        });
+        assert_eq!(issues[0].message, "cites no segment");
     }
 
     #[test]

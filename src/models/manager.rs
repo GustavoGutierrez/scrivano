@@ -215,7 +215,9 @@ impl DownloadManager {
                 Err(TryRecvError::Disconnected) => finished.push((
                     *id,
                     job.model,
-                    Err(DownloadError::Io("hilo terminado".into())),
+                    Err(DownloadError::Io(
+                        crate::tr!(es: "hilo terminado", en: "thread ended").into(),
+                    )),
                 )),
                 Err(TryRecvError::Empty) => {}
             }

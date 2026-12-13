@@ -30,7 +30,17 @@ use crate::recording_control::{ControlHub, Origin, Outcome, RecorderControl};
 use crate::settings_store::TranscribeWhen;
 
 /// Declared origins offered in "Nueva grabación" (stored as `source_app`, never inferred).
+// i18n-ignore
 pub(super) const SOURCE_APPS: [&str; 5] = ["Google Meet", "Zoom", "Teams", "Presencial", "Otro"];
+
+/// How a stored [`SOURCE_APPS`] value is shown (the stored value stays Spanish).
+pub(super) fn source_app_label(app: &str) -> &str {
+    match app {
+        "Presencial" => tr!(es: "Presencial", en: "In person"), // i18n-ignore
+        "Otro" => tr!(es: "Otro", en: "Other"),                 // i18n-ignore
+        other => other,
+    }
+}
 
 /// Length of "Probar 10 segundos".
 pub(super) const TEST_SECONDS: u64 = 10;
@@ -418,7 +428,7 @@ fn write_test_files(tracks: Vec<(TrackKind, Vec<f32>)>) -> Result<TestOutput, St
         let path = dir.join(format!("{}.wav", track.key()));
         write(&path, samples)?;
         files.push(TestFile {
-            label: track.speaker_label().to_string(),
+            label: track.display_label().to_string(),
             path,
         });
     }
@@ -426,10 +436,10 @@ fn write_test_files(tracks: Vec<(TrackKind, Vec<f32>)>) -> Result<TestOutput, St
         // Same normalized mix as the saved recordings.
         let mixed =
             crate::capture::loudness::mix_normalized(&[&tracks[0].1, &tracks[1].1], SAMPLE_RATE);
-        let path = dir.join("mezcla.wav");
+        let path = dir.join("mezcla.wav"); // i18n-ignore (file name)
         write(&path, &mixed)?;
         files.push(TestFile {
-            label: "Mezcla".to_string(),
+            label: tr!(es: "Mezcla", en: "Mix").to_string(),
             path,
         });
     }
@@ -510,7 +520,9 @@ impl App {
                 .iter()
                 .find(|(_, id)| *id == sink)
                 .map(|(n, _)| n.clone())
-                .unwrap_or_else(|| "Salida predeterminada".to_string());
+                .unwrap_or_else(|| {
+                    tr!(es: "Salida predeterminada", en: "Default output").to_string()
+                });
             return Some(SystemSource {
                 monitor: monitor_of(&sink),
                 label: name,
@@ -531,9 +543,12 @@ impl App {
     fn track_requests(&self, mode: CaptureMode) -> Vec<(TrackRequest, String)> {
         let mut requests = Vec::new();
         if mode.includes(TrackKind::Mic) {
-            let (source, name) = self
-                .mic_source()
-                .unwrap_or_else(|| ("@DEFAULT_SOURCE@".to_string(), "Micrófono".to_string()));
+            let (source, name) = self.mic_source().unwrap_or_else(|| {
+                (
+                    "@DEFAULT_SOURCE@".to_string(),
+                    tr!(es: "Micrófono", en: "Microphone").to_string(),
+                )
+            });
             requests.push((
                 TrackRequest {
                     track: TrackKind::Mic,
@@ -548,7 +563,7 @@ impl App {
                 Some(s) => (s.monitor.unwrap_or(s.sink), s.label),
                 None => (
                     DEFAULT_MONITOR.to_string(),
-                    "Salida predeterminada".to_string(),
+                    tr!(es: "Salida predeterminada", en: "Default output").to_string(),
                 ),
             };
             requests.push((
@@ -647,7 +662,10 @@ impl App {
         }
         self.mic_gain.reset_live();
         if !matches!(self.hub.snapshot().phase, Phase::Idle | Phase::Failed) {
-            self.show_info("Espera un momento: se está guardando la grabación anterior.");
+            self.show_info(tr!(
+                es: "Espera un momento: se está guardando la grabación anterior.",
+                en: "One moment: the previous recording is still being saved.",
+            ));
             return;
         }
         if self.needs_system_confirmation() {
@@ -691,10 +709,12 @@ impl App {
             .and_then(|()| session_manifest.write(&session_dir));
         if let Err(e) = prepared {
             eprintln!("[capture] no se pudo preparar la sesión: {e}");
-            self.show_error(
-                "No se puede guardar en la carpeta de grabaciones. Elige otra carpeta en \
+            self.show_error(tr!(
+                es: "No se puede guardar en la carpeta de grabaciones. Elige otra carpeta en \
                  Ajustes, sección Sistema.",
-            );
+                en: "Can't save to the recordings folder. Choose another folder in Settings, \
+                 System section.",
+            ));
             return;
         }
         let db = db_path();
@@ -725,7 +745,10 @@ impl App {
             // Another session became active meanwhile: nothing was recorded yet.
             drop(metered);
             remove_session(&session_dir, &session_id);
-            self.show_info("Espera un momento: se está guardando la grabación anterior.");
+            self.show_info(tr!(
+                es: "Espera un momento: se está guardando la grabación anterior.",
+                en: "One moment: the previous recording is still being saved.",
+            ));
             return;
         };
         self.session = Some(session);
@@ -798,10 +821,12 @@ impl App {
             if !self.write_error_reported {
                 self.write_error_reported = true;
                 eprintln!("[capture] error de escritura: {error}");
-                self.show_error(
-                    "No se puede seguir guardando el audio: el disco está lleno o no se puede \
+                self.show_error(tr!(
+                    es: "No se puede seguir guardando el audio: el disco está lleno o no se puede \
                      escribir. Lo grabado hasta ahora está a salvo: pulsa Finalizar.",
-                );
+                    en: "Can't keep saving the audio: the disk is full or can't be written to. \
+                     What was recorded so far is safe: press Finish.",
+                ));
             }
         }
         // "Finalizar" confirmed (here or from the tray): close the files now.
@@ -822,7 +847,10 @@ impl App {
             .dispatch(Command::Control(id, action), Origin::Window);
         if let Outcome::Failed(cause) = &outcome {
             eprintln!("[capture] {action:?}: {cause}");
-            self.show_error(&format!("No se pudo completar la acción. {cause}"));
+            self.show_error(&trf!(
+                es: "No se pudo completar la acción. {cause}",
+                en: "Couldn't complete the action. {cause}",
+            ));
         }
         outcome
     }
@@ -927,7 +955,7 @@ impl App {
             .unwrap_or(false);
         if confirmed {
             self.abandon_capture();
-            self.show_info("Grabación descartada.");
+            self.show_info(tr!(es: "Grabación descartada.", en: "Recording discarded."));
         }
     }
 
@@ -1045,15 +1073,21 @@ impl App {
             lock(&job.state).audio_saved_notice = false;
             self.recordings_dirty
                 .store(true, std::sync::atomic::Ordering::SeqCst);
-            self.show_info("Audio guardado. Ahora se crea el texto; puedes seguir trabajando.");
+            self.show_info(tr!(
+                es: "Audio guardado. Ahora se crea el texto; puedes seguir trabajando.",
+                en: "Audio saved. The text is being created now; you can keep working.",
+            ));
         }
         if let Some(error) = snapshot.save_error.clone() {
             if !self.job_reported {
                 self.job_reported = true;
                 self.select_newest_pending = false;
-                self.show_error(&format!(
-                    "No se pudo guardar el audio. {error} Lo que llegó a escribirse se ofrecerá \
-                     para recuperar al volver a abrir Scrivano."
+                self.show_error(&trf!(
+                    es: "No se pudo guardar el audio. {error} Lo que llegó a escribirse \
+                     se ofrecerá \
+                     para recuperar al volver a abrir Scrivano.",
+                    en: "Couldn't save the audio. {error} Whatever was written will be offered \
+                     for recovery the next time you open Scrivano.",
                 ));
                 self.recoverable = find_recoverable(Path::new(&self.settings.recordings_folder));
             }
@@ -1155,10 +1189,15 @@ impl App {
     pub(super) fn playback_blocked_reason(&self) -> Option<&'static str> {
         let capture = self.capture.as_ref()?;
         self.playback_conflicts(capture.captured_sink.as_deref())
-            .then_some(
-                "Mientras se graba el sonido del equipo no se puede reproducir audio, porque \
-                 también quedaría grabado. Podrás escucharlo al finalizar.",
-            )
+            .then(|| {
+                tr!(
+                    es: "Mientras se graba el sonido del equipo no se puede reproducir audio, \
+                     porque \
+                     también quedaría grabado. Podrás escucharlo al finalizar.",
+                    en: "Audio can't be played while the computer's sound is being recorded, \
+                     because it would be recorded too. You can listen once you finish.",
+                )
+            })
     }
 
     // ── Previews (live levels outside a recording) ──────────────────────────
@@ -1302,8 +1341,12 @@ impl App {
                 metered.pump();
                 match metered.engine.open_state() {
                     OpenState::Blocked(_) => AudioTest::Failed(
-                        "No se pudo abrir una de las fuentes. Revisa los dispositivos elegidos."
-                            .to_string(),
+                        tr!(
+                            es: "No se pudo abrir una de las fuentes. Revisa los dispositivos \
+                                 elegidos.",
+                            en: "Couldn't open one of the sources. Check the chosen devices.",
+                        )
+                        .to_string(),
                     ),
                     OpenState::Ready if !metered.engine.is_started() => {
                         metered.engine.start();
@@ -1349,7 +1392,13 @@ impl App {
                     },
                     Some(Err(e)) => {
                         eprintln!("[audio-test] {e}");
-                        AudioTest::Failed("No se pudo preparar la prueba para escucharla.".into())
+                        AudioTest::Failed(
+                            tr!(
+                                es: "No se pudo preparar la prueba para escucharla.",
+                                en: "Couldn't prepare the test for listening.",
+                            )
+                            .into(),
+                        )
                     }
                     None => AudioTest::Saving(slot),
                 }
@@ -1383,7 +1432,10 @@ impl App {
         if let Some(player) = self.audio_player.as_mut() {
             if let Err(e) = player.play(&path.to_string_lossy()) {
                 eprintln!("[audio-test] {e:#}");
-                self.show_error("No se pudo reproducir la prueba.");
+                self.show_error(tr!(
+                    es: "No se pudo reproducir la prueba.",
+                    en: "Couldn't play the test.",
+                ));
             }
         }
     }

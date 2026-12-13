@@ -845,7 +845,13 @@ pub fn notice_banner(
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    if ghost_icon_button(ui, egui_phosphor::regular::X, "Cerrar aviso").clicked() {
+                    if ghost_icon_button(
+                        ui,
+                        egui_phosphor::regular::X,
+                        tr!(es: "Cerrar aviso", en: "Close notice"),
+                    )
+                    .clicked()
+                    {
                         result = NoticeResponse::Dismissed;
                     }
                     if let Some((glyph, label)) = action {
@@ -961,7 +967,7 @@ pub fn help_tip(ui: &mut Ui, text: &str) -> Response {
     let button = ActionButton::new(ButtonKind::Ghost, "")
         .icon(egui_phosphor::regular::QUESTION)
         .icon_color(palette(ui).text_secondary)
-        .accessible("Ayuda");
+        .accessible(tr!(es: "Ayuda", en: "Help"));
     // While the popover is open the same text as a tooltip would only cover it.
     let response = if open {
         ui.add(button)

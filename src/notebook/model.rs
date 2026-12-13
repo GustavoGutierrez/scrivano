@@ -55,12 +55,12 @@ impl ArtifactKind {
     /// Name shown to the user.
     pub fn label(self) -> &'static str {
         match self {
-            ArtifactKind::Executive => "Resumen ejecutivo",
-            ArtifactKind::Complete => "Resumen completo",
-            ArtifactKind::Tasks => "Tareas",
-            ArtifactKind::Decisions => "Decisiones",
-            ArtifactKind::Jira => "Borradores para Jira",
-            ArtifactKind::Followup => "Seguimiento",
+            ArtifactKind::Executive => tr!(es: "Resumen ejecutivo", en: "Executive summary"),
+            ArtifactKind::Complete => tr!(es: "Resumen completo", en: "Full summary"),
+            ArtifactKind::Tasks => tr!(es: "Tareas", en: "Tasks"),
+            ArtifactKind::Decisions => tr!(es: "Decisiones", en: "Decisions"),
+            ArtifactKind::Jira => tr!(es: "Borradores para Jira", en: "Jira drafts"),
+            ArtifactKind::Followup => tr!(es: "Seguimiento", en: "Follow-up"),
         }
     }
 
@@ -140,10 +140,10 @@ impl TaskStatus {
 
     pub fn label(self) -> &'static str {
         match self {
-            TaskStatus::Sugerida => "Sugerida",
-            TaskStatus::Aceptada => "Aceptada",
-            TaskStatus::Hecha => "Hecha",
-            TaskStatus::Descartada => "Descartada",
+            TaskStatus::Sugerida => tr!(es: "Sugerida", en: "Suggested"),
+            TaskStatus::Aceptada => tr!(es: "Aceptada", en: "Accepted"),
+            TaskStatus::Hecha => tr!(es: "Hecha", en: "Done"),
+            TaskStatus::Descartada => tr!(es: "Descartada", en: "Dismissed"),
         }
     }
 
@@ -191,10 +191,14 @@ impl DecisionState {
 
     pub fn label(self) -> &'static str {
         match self {
-            DecisionState::Propuesta => "Propuestas sin acuerdo",
-            DecisionState::Confirmada => "Decisiones confirmadas",
-            DecisionState::Descartada => "Descartadas",
-            DecisionState::Reemplazada => "Reemplazadas",
+            DecisionState::Propuesta => {
+                tr!(es: "Propuestas sin acuerdo", en: "Proposals without agreement")
+            }
+            DecisionState::Confirmada => {
+                tr!(es: "Decisiones confirmadas", en: "Confirmed decisions")
+            }
+            DecisionState::Descartada => tr!(es: "Descartadas", en: "Discarded"),
+            DecisionState::Reemplazada => tr!(es: "Reemplazadas", en: "Replaced"),
         }
     }
 }
@@ -235,6 +239,20 @@ pub struct JiraDraft {
     pub labels: Vec<String>,
     pub segment_ids: Vec<i64>,
     pub quote: String,
+}
+
+impl JiraDraft {
+    /// The issue type shown to the user. `issue_type` keeps the value the model returned
+    /// (`Historia`, `Tarea`, `Error`, the schema enum); known values are translated, any
+    /// other text is shown as stored.
+    pub fn issue_type_label(&self) -> &str {
+        match self.issue_type.as_str() {
+            "Historia" => tr!(es: "Historia", en: "Story"), // i18n-ignore
+            "Tarea" => tr!(es: "Tarea", en: "Task"),        // i18n-ignore
+            "Error" => tr!(es: "Error", en: "Bug"),
+            other => other,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -368,6 +386,7 @@ pub fn schema_for(kind: ArtifactKind) -> Value {
                 &["issue_type", "summary", "description", "acceptance_criteria", "labels",
                   "segment_ids", "quote"],
                 json!({
+                    // i18n-ignore
                     "issue_type": {"type": "string", "enum": ["Historia", "Tarea", "Error"]},
                     "summary": {"type": "string"},
                     "description": {"type": "string"},

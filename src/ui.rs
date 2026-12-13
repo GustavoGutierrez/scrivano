@@ -237,6 +237,8 @@ pub struct App {
     // ── Theme ─────────────────────────────────────────────────────────────────
     applied_theme: Option<AppliedTheme>,
     desktop_theme: Option<ResolvedTheme>,
+    /// Language of the system locale, read once at startup (for `UiLanguage::System`).
+    system_lang: crate::i18n::Lang,
     window_focused: bool,
     /// Sidebar logo texture and the `pixels_per_point` it was rasterized for.
     logo: Option<(egui::TextureHandle, f32)>,
@@ -484,6 +486,7 @@ impl App {
             last_active_segment: None,
             applied_theme: None,
             desktop_theme: detect_desktop_theme(),
+            system_lang: crate::i18n::UiLanguage::System.resolve(),
             window_focused: true,
             logo: None,
             logo_source,
@@ -604,7 +607,10 @@ impl App {
             }
         }
         if failed {
-            self.show_error("No se pudo leer la biblioteca. Cierra y vuelve a abrir Scrivano.");
+            self.show_error(tr!(
+                es: "No se pudo leer la biblioteca. Cierra y vuelve a abrir Scrivano.",
+                en: "Couldn't read the library. Close and reopen Scrivano.",
+            ));
         }
         self.recordings_generation = self.recordings_generation.wrapping_add(1);
         let existing: HashSet<i64> = self.recordings.iter().map(|r| r.id).collect();

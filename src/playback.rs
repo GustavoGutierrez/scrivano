@@ -67,11 +67,14 @@ pub const PLAYBACK_SPEEDS: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
 /// Seconds skipped by the ±10 s buttons and the arrow keys.
 pub const SKIP_SECS: f64 = 10.0;
 
-/// Spanish label of a speed: `0,75×`, `1×`, `1,5×`.
+/// Label of a speed: `0,75×`, `1×`, `1,5×` in Spanish (`0.75×`, `1.5×` in English).
 pub fn speed_label(speed: f32) -> String {
     let text = format!("{:.2}", speed);
     let trimmed = text.trim_end_matches('0').trim_end_matches('.');
-    format!("{}×", trimmed.replace('.', ","))
+    match crate::i18n::lang() {
+        crate::i18n::Lang::Es => format!("{}×", trimmed.replace('.', ",")),
+        crate::i18n::Lang::En => format!("{trimmed}×"),
+    }
 }
 
 /// Target of a relative jump, clamped to `[0, total]` (no upper bound if `total` ≤ 0).
@@ -115,8 +118,8 @@ pub enum PlayerTrack {
 impl PlayerTrack {
     pub fn label(self) -> &'static str {
         match self {
-            PlayerTrack::Mix => "Mezcla",
-            PlayerTrack::Track(track) => track.speaker_label(),
+            PlayerTrack::Mix => tr!(es: "Mezcla", en: "Mix"),
+            PlayerTrack::Track(track) => track.display_label(),
         }
     }
 
@@ -609,6 +612,10 @@ mod clock_tests {
             .map(|s| super::speed_label(*s))
             .collect();
         assert_eq!(labels, vec!["0,75×", "1×", "1,25×", "1,5×", "2×"]);
+        crate::i18n::with_lang(crate::i18n::Lang::En, || {
+            assert_eq!(super::speed_label(1.5), "1.5×");
+            assert_eq!(super::PlayerTrack::Mix.label(), "Mix");
+        });
     }
 
     #[test]

@@ -8,7 +8,7 @@
 //! Inside a sandbox the portal may answer with a document portal folder
 //! (`/run/user/<uid>/doc/<id>/<name>`) instead of the real path: the desktop shares
 //! that one folder with the app. It is writable while the permission lasts; see
-//! [`DOCUMENT_PORTAL_NOTE`].
+//! [`document_portal_note`].
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
@@ -25,14 +25,27 @@ pub enum PickOutcome {
     Unavailable,
 }
 
-/// Shown when the chooser cannot open.
-pub const PICKER_UNAVAILABLE_MESSAGE: &str = "No se pudo abrir el selector de carpetas del \
-     escritorio. Escribe la ruta de la carpeta con «Escribir ruta».";
+/// Shown when the chooser cannot open (in the interface language).
+pub fn picker_unavailable_message() -> &'static str {
+    tr!(
+        es: "No se pudo abrir el selector de carpetas del \
+     escritorio. Escribe la ruta de la carpeta con «Escribir ruta».",
+        en: "Couldn't open the desktop folder chooser. Type the folder path with \
+     \"Type path\".",
+    )
+}
 
-/// Shown when the chooser returned a document portal folder.
-pub const DOCUMENT_PORTAL_NOTE: &str = "El escritorio ha compartido esa carpeta con Scrivano \
+/// Shown when the chooser returned a document portal folder (interface language).
+pub fn document_portal_note() -> &'static str {
+    tr!(
+        es: "El escritorio ha compartido esa carpeta con Scrivano \
      mediante un acceso especial (/run/user/…/doc). Funciona mientras ese permiso siga \
-     activo. Si prefieres guardar la ruta normal, escríbela con «Escribir ruta».";
+     activo. Si prefieres guardar la ruta normal, escríbela con «Escribir ruta».",
+        en: "The desktop shared that folder with Scrivano through special access \
+     (/run/user/…/doc). It works while that permission stays active. If you'd rather save \
+     the normal path, type it with \"Type path\".",
+    )
+}
 
 /// One folder request.
 #[derive(Debug, Clone, Default)]
@@ -130,7 +143,7 @@ fn pick_blocking(request: &PickRequest) -> PickOutcome {
                     .map(|xid| WindowIdentifier::from_xid(xid.into())),
             )
             .title(request.title.as_str())
-            .accept_label("Elegir")
+            .accept_label(tr!(es: "Elegir", en: "Choose"))
             .modal(true)
             .directory(true)
             .multiple(false)

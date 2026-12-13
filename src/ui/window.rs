@@ -20,10 +20,12 @@ impl App {
             self.reveal_window(ctx);
         } else if must_reveal(self.window_hidden, snapshot.tray_verified) {
             self.reveal_window(ctx);
-            self.show_info(
-                "El icono de Scrivano ya no aparece en la bandeja del sistema, así que la \
+            self.show_info(tr!(
+                es: "El icono de Scrivano ya no aparece en la bandeja del sistema, así que la \
                  ventana vuelve a mostrarse.",
-            );
+                en: "The Scrivano icon is no longer in the system tray, so the window is \
+                 shown again.",
+            ));
         }
 
         if ctx.input(|i| i.viewport().close_requested()) {
@@ -36,7 +38,10 @@ impl App {
                 CloseRequest::WaitForSave => {
                     ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                     self.exit_after_save = true;
-                    self.show_info("Scrivano se cerrará en cuanto termine de guardar el audio.");
+                    self.show_info(tr!(
+                        es: "Scrivano se cerrará en cuanto termine de guardar el audio.",
+                        en: "Scrivano will close as soon as it finishes saving the audio.",
+                    ));
                 }
             }
         }
@@ -95,54 +100,82 @@ impl App {
         let tray = self.hub.snapshot().tray_verified;
         let (where_text, keep_label, keep_icon) = if tray {
             (
-                "Scrivano se oculta y sigue en el icono de la bandeja del sistema, desde donde \
-                 puedes pausar, añadir marcadores o finalizar.",
-                "Ocultar y seguir grabando",
+                tr!(
+                    es: "Scrivano se oculta y sigue en el icono de la bandeja del sistema, \
+                     desde donde \
+                     puedes pausar, añadir marcadores o finalizar.",
+                    en: "Scrivano hides and stays in the system tray icon, where you can pause, \
+                     add markers or finish.",
+                ),
+                tr!(es: "Ocultar y seguir grabando", en: "Hide and keep recording"),
                 icons::EYE_SLASH,
             )
         } else {
             (
-                "Scrivano se minimiza y sigue disponible en la barra de tareas.",
-                "Minimizar y seguir grabando",
+                tr!(
+                    es: "Scrivano se minimiza y sigue disponible en la barra de tareas.",
+                    en: "Scrivano minimizes and stays available in the taskbar.",
+                ),
+                tr!(es: "Minimizar y seguir grabando", en: "Minimize and keep recording"),
                 icons::ARROW_DOWN,
             )
         };
         let mut keep = false;
         let mut finish = false;
         let mut cancel = false;
-        egui::Window::new("La grabación sigue en curso")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                // A fixed width keeps the right-aligned actions inside the dialog.
-                ui.set_width(DIALOG_WIDTH);
-                ui.label(body("Cerrar la ventana no detiene la grabación.").strong());
-                ui.add_space(SPACE_8);
-                ui.label(body(where_text));
-                ui.add_space(SPACE_8);
-                ui.label(meta(
-                    ui,
-                    "«Finalizar y salir» guarda el audio y después cierra Scrivano. La \
+        egui::Window::new(tr!(
+            es: "La grabación sigue en curso",
+            en: "The recording is still running",
+        ))
+        .id(egui::Id::new("close_while_recording"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            // A fixed width keeps the right-aligned actions inside the dialog.
+            ui.set_width(DIALOG_WIDTH);
+            ui.label(
+                body(tr!(
+                    es: "Cerrar la ventana no detiene la grabación.",
+                    en: "Closing the window doesn't stop the recording.",
+                ))
+                .strong(),
+            );
+            ui.add_space(SPACE_8);
+            ui.label(body(where_text));
+            ui.add_space(SPACE_8);
+            ui.label(meta(
+                ui,
+                tr!(
+                    es: "«Finalizar y salir» guarda el audio y después cierra Scrivano. La \
                      transcripción de esta grabación no se hará ahora.",
-                ));
-                ui.add_space(SPACE_16);
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if components::primary_button(ui, Some(keep_icon), keep_label).clicked() {
-                            keep = true;
-                        }
-                        if components::secondary_button(ui, Some(icons::STOP), "Finalizar y salir")
-                            .clicked()
-                        {
-                            finish = true;
-                        }
-                        if components::ghost_button(ui, None, "Cancelar").clicked() {
-                            cancel = true;
-                        }
-                    });
+                    en: "\"Finish and quit\" saves the audio and then closes Scrivano. This \
+                     recording won't be transcribed now.",
+                ),
+            ));
+            ui.add_space(SPACE_16);
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if components::primary_button(ui, Some(keep_icon), keep_label).clicked() {
+                        keep = true;
+                    }
+                    if components::secondary_button(
+                        ui,
+                        Some(icons::STOP),
+                        tr!(es: "Finalizar y salir", en: "Finish and quit"),
+                    )
+                    .clicked()
+                    {
+                        finish = true;
+                    }
+                    if components::ghost_button(ui, None, tr!(es: "Cancelar", en: "Cancel"))
+                        .clicked()
+                    {
+                        cancel = true;
+                    }
                 });
             });
+        });
         if keep {
             self.close_dialog = false;
             self.send_to_background(ctx);

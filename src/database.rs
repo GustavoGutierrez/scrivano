@@ -307,11 +307,14 @@ impl Database {
     /// `dest` exists, the copy fails, or the copy does not verify (it is then removed).
     pub fn backup_to(&self, dest: &std::path::Path) -> anyhow::Result<usize> {
         if dest.exists() {
-            anyhow::bail!("ya existe un archivo con ese nombre");
+            anyhow::bail!(crate::tr!(
+                es: "ya existe un archivo con ese nombre",
+                en: "a file with that name already exists"
+            ));
         }
         let dest_text = dest
             .to_str()
-            .ok_or_else(|| anyhow::anyhow!("ruta no válida"))?;
+            .ok_or_else(|| anyhow::anyhow!(crate::tr!(es: "ruta no válida", en: "invalid path")))?;
         self.conn.execute("VACUUM INTO ?1", params![dest_text])?;
         let verify = || -> anyhow::Result<usize> {
             // Read-write: the FTS5 part of `integrity_check` needs it (it is our copy).
@@ -319,7 +322,10 @@ impl Database {
                 Connection::open_with_flags(dest, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
             let check: String = copy.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
             if check != "ok" {
-                anyhow::bail!("la copia no está íntegra: {check}");
+                anyhow::bail!(crate::trf!(
+                    es: "la copia no está íntegra: {check}",
+                    en: "the copy is damaged: {check}"
+                ));
             }
             let copied: i64 =
                 copy.query_row("SELECT COUNT(*) FROM recordings", [], |r| r.get(0))?;
@@ -327,7 +333,10 @@ impl Database {
                 self.conn
                     .query_row("SELECT COUNT(*) FROM recordings", [], |r| r.get(0))?;
             if copied != original {
-                anyhow::bail!("la copia no tiene todas las grabaciones");
+                anyhow::bail!(crate::tr!(
+                    es: "la copia no tiene todas las grabaciones",
+                    en: "the copy is missing some recordings"
+                ));
             }
             Ok(usize::try_from(copied).unwrap_or(0))
         };
@@ -524,6 +533,7 @@ impl Database {
             .execute("ALTER TABLE summaries ADD COLUMN raw_thinking TEXT", []);
 
         self.conn.execute_batch(
+            // SQL (data). i18n-ignore
             "CREATE TABLE IF NOT EXISTS user_settings (
                 id                         INTEGER PRIMARY KEY,
                 language_default           TEXT NOT NULL DEFAULT 'es',

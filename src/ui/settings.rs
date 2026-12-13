@@ -261,6 +261,14 @@ impl App {
         }
     }
 
+    /// Interface language to show (previewed like the theme).
+    pub(super) fn ui_language_shown(&self) -> crate::i18n::UiLanguage {
+        match (&self.sx.draft, self.shell_view) {
+            (Some(d), ShellView::Settings) => d.settings.ui_language,
+            _ => self.settings.ui_language,
+        }
+    }
+
     /// Interface scale to show (previewed like the theme).
     pub(super) fn ui_scale_shown(&self) -> f32 {
         let scale = match (&self.sx.draft, self.shell_view) {
@@ -310,7 +318,10 @@ impl App {
         self.sx.folder_error = None;
         self.sx.picker_unavailable = None;
         self.sx.issues.clear();
-        self.sx.notification = Some(("Cambios descartados".to_string(), false));
+        self.sx.notification = Some((
+            tr!(es: "Cambios descartados", en: "Changes discarded").to_string(),
+            false,
+        ));
         self.ensure_settings_draft();
     }
 
@@ -365,7 +376,9 @@ impl App {
                 Err(problems) => issues.extend(
                     problems
                         .iter()
-                        .map(|p| format!("Prompt «{}»: {}", kind.label(), p.message())),
+                        .map(|p| {
+                            trf!(es: "Prompt «{}»: {}", en: "Prompt \"{}\": {}", kind.label(), p.message())
+                        }),
                 ),
             }
         }
@@ -380,7 +393,11 @@ impl App {
             if let Err(e) = store.save_to(&prompts_path()) {
                 eprintln!("[settings] no se pudieron guardar los prompts: {e:#}");
                 self.sx.notification = Some((
-                    "No se pudieron guardar los prompts. No se ha cambiado nada.".to_string(),
+                    tr!(
+                        es: "No se pudieron guardar los prompts. No se ha cambiado nada.",
+                        en: "Could not save the prompts. Nothing was changed."
+                    )
+                    .to_string(),
                     true,
                 ));
                 self.sx.draft = Some(draft);
@@ -399,8 +416,11 @@ impl App {
         if let Err(e) = merged.save() {
             eprintln!("[settings] no se pudieron guardar los ajustes: {e:#}");
             self.sx.notification = Some((
-                "No se pudieron guardar los ajustes. Revisa que haya espacio en el disco."
-                    .to_string(),
+                tr!(
+                    es: "No se pudieron guardar los ajustes. Revisa que haya espacio en el disco.",
+                    en: "Could not save the settings. Check that there is free disk space."
+                )
+                .to_string(),
                 true,
             ));
             self.sx.draft = Some(draft);
@@ -409,9 +429,12 @@ impl App {
         self.apply_saved_settings(merged);
         self.sx.issues.clear();
         let message = if new_versions.is_empty() {
-            "Cambios guardados"
+            tr!(es: "Cambios guardados", en: "Changes saved")
         } else {
-            "Cambios guardados. Lo creado con el prompt anterior queda como desactualizado."
+            tr!(
+                es: "Cambios guardados. Lo creado con el prompt anterior queda como desactualizado.",
+                en: "Changes saved. Results made with the previous prompt are marked as outdated."
+            )
         };
         self.sx.notification = Some((message.to_string(), false));
         self.ensure_settings_draft();
@@ -463,8 +486,17 @@ impl App {
             self.settings.ollama_model = model.clone();
         }
         self.config_save_notification = Some(match self.settings.save() {
-            Ok(()) => ("Cambios guardados".to_string(), false),
-            Err(e) => (format!("No se pudieron guardar los cambios: {}", e), true),
+            Ok(()) => (
+                tr!(es: "Cambios guardados", en: "Changes saved").to_string(),
+                false,
+            ),
+            Err(e) => (
+                trf!(
+                    es: "No se pudieron guardar los cambios: {e}",
+                    en: "Could not save the changes: {e}"
+                ),
+                true,
+            ),
         });
     }
 
@@ -513,9 +545,10 @@ impl App {
     fn save_footer(&mut self, ui: &mut egui::Ui) {
         let p = palette(ui);
         if !self.sx.issues.is_empty() {
-            let text = format!(
-                "No se ha guardado nada. Revisa esto:\n• {}",
-                self.sx.issues.join("\n• ")
+            let issues = self.sx.issues.join("\n• ");
+            let text = trf!(
+                es: "No se ha guardado nada. Revisa esto:\n• {issues}",
+                en: "Nothing was saved. Please check:\n• {issues}"
             );
             components::callout(ui, NoticeKind::Error, &text);
             ui.add_space(SPACE_12);
@@ -524,16 +557,22 @@ impl App {
         // Buttons on the right; the status line wraps in the space left of them.
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let save_tip = if dirty {
-                "Guarda los cambios de todas las secciones"
+                tr!(
+                    es: "Guarda los cambios de todas las secciones",
+                    en: "Saves the changes in every section"
+                )
             } else {
-                "No hay cambios que guardar"
+                tr!(es: "No hay cambios que guardar", en: "No changes to save")
             };
             if ui
                 .add(
-                    ActionButton::new(ButtonKind::Primary, "Guardar cambios")
-                        .icon(icons::CHECK)
-                        .enabled(dirty)
-                        .tooltip(save_tip),
+                    ActionButton::new(
+                        ButtonKind::Primary,
+                        tr!(es: "Guardar cambios", en: "Save changes"),
+                    )
+                    .icon(icons::CHECK)
+                    .enabled(dirty)
+                    .tooltip(save_tip),
                 )
                 .clicked()
             {
@@ -541,10 +580,13 @@ impl App {
             }
             if ui
                 .add(
-                    ActionButton::new(ButtonKind::Secondary, "Descartar")
+                    ActionButton::new(ButtonKind::Secondary, tr!(es: "Descartar", en: "Discard"))
                         .icon(icons::ARROW_U_UP_LEFT)
                         .enabled(dirty)
-                        .tooltip("Vuelve a los valores guardados"),
+                        .tooltip(tr!(
+                            es: "Vuelve a los valores guardados",
+                            en: "Goes back to the saved values"
+                        )),
                 )
                 .clicked()
             {
@@ -555,7 +597,11 @@ impl App {
                 let (glyph, text, style) = if dirty {
                     let style =
                         IconTextStyle::body(ui.visuals().text_color()).icon_color(p.warning);
-                    (icons::PENCIL_SIMPLE, "Hay cambios sin guardar", style)
+                    (
+                        icons::PENCIL_SIMPLE,
+                        tr!(es: "Hay cambios sin guardar", en: "Unsaved changes"),
+                        style,
+                    )
                 } else if let Some((msg, is_error)) = &self.sx.notification {
                     let (glyph, color) = if *is_error {
                         (icons::WARNING_CIRCLE, p.destructive)
@@ -583,30 +629,54 @@ impl App {
             return;
         }
         let mut choice = None;
-        egui::Window::new("Cambios sin guardar")
+        egui::Window::new(tr!(es: "Cambios sin guardar", en: "Unsaved changes"))
+            .id(egui::Id::new("settings_leave_dialog"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| {
                 ui.set_max_width(DIALOG_WIDTH);
-                ui.label(body("Has cambiado ajustes que todavía no se han guardado."));
+                ui.label(body(tr!(
+                    es: "Has cambiado ajustes que todavía no se han guardado.",
+                    en: "You changed settings that are not saved yet."
+                )));
                 ui.add_space(SPACE_8);
                 ui.label(meta(
                     ui,
-                    "«Guardar» los aplica. «Descartar» vuelve a los valores anteriores. \
+                    tr!(
+                        es: "«Guardar» los aplica. «Descartar» vuelve a los valores anteriores. \
                      «Seguir editando» te deja en los ajustes.",
+                        en: "\"Save\" applies them. \"Discard\" goes back to the previous values. \
+                     \"Keep editing\" leaves you in the settings."
+                    ),
                 ));
                 ui.add_space(SPACE_16);
                 ui.horizontal(|ui| {
-                    if components::primary_button(ui, Some(icons::CHECK), "Guardar").clicked() {
+                    if components::primary_button(
+                        ui,
+                        Some(icons::CHECK),
+                        tr!(es: "Guardar", en: "Save"),
+                    )
+                    .clicked()
+                    {
                         choice = Some(Choice::Save);
                     }
-                    if components::secondary_button(ui, Some(icons::ARROW_U_UP_LEFT), "Descartar")
-                        .clicked()
+                    if components::secondary_button(
+                        ui,
+                        Some(icons::ARROW_U_UP_LEFT),
+                        tr!(es: "Descartar", en: "Discard"),
+                    )
+                    .clicked()
                     {
                         choice = Some(Choice::Discard);
                     }
-                    if components::ghost_button(ui, None, "Seguir editando").clicked() {
+                    if components::ghost_button(
+                        ui,
+                        None,
+                        tr!(es: "Seguir editando", en: "Keep editing"),
+                    )
+                    .clicked()
+                    {
                         choice = Some(Choice::Stay);
                     }
                 });
@@ -638,7 +708,11 @@ impl App {
                 }
                 Err(mpsc::TryRecvError::Empty) => busy = true,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    let stopped = Err("La prueba se detuvo sin resultado.".to_string());
+                    let stopped = Err(tr!(
+                        es: "La prueba se detuvo sin resultado.",
+                        en: "The test stopped without a result."
+                    )
+                    .to_string());
                     self.sx.bench_result = Some((model.clone(), stopped));
                     self.sx.bench = None;
                 }
@@ -674,16 +748,24 @@ impl App {
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                components::card_title(ui, icons::MICROPHONE, "Qué se graba");
+                components::card_title(
+                    ui,
+                    icons::MICROPHONE,
+                    tr!(es: "Qué se graba", en: "What is recorded"),
+                );
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                     if ui
                         .add(
-                            ActionButton::new(ButtonKind::Secondary, "Actualizar dispositivos")
-                                .icon(icons::ARROW_CLOCKWISE)
-                                .enabled(!recording)
-                                .tooltip(
-                                    "Busca de nuevo micrófonos y salidas; mantiene lo elegido",
-                                ),
+                            ActionButton::new(
+                                ButtonKind::Secondary,
+                                tr!(es: "Actualizar dispositivos", en: "Refresh devices"),
+                            )
+                            .icon(icons::ARROW_CLOCKWISE)
+                            .enabled(!recording)
+                            .tooltip(tr!(
+                                es: "Busca de nuevo micrófonos y salidas; mantiene lo elegido",
+                                en: "Looks for microphones and outputs again; keeps your choice"
+                            )),
                         )
                         .clicked()
                     {
@@ -694,16 +776,27 @@ impl App {
             });
             let p = palette(ui);
             if self.input_devices.is_empty() {
-                components::status_badge(ui, "No se encontró ningún micrófono", p.warning);
+                components::status_badge(
+                    ui,
+                    tr!(es: "No se encontró ningún micrófono", en: "No microphone found"),
+                    p.warning,
+                );
             } else {
-                components::status_badge(ui, "Dispositivos encontrados", p.action);
+                components::status_badge(
+                    ui,
+                    tr!(es: "Dispositivos encontrados", en: "Devices found"),
+                    p.action,
+                );
             }
             ui.add_space(SPACE_16);
             if recording {
                 components::callout(
                     ui,
                     NoticeKind::Info,
-                    "Hay una grabación en curso: los cambios se aplicarán a la siguiente.",
+                    tr!(
+                        es: "Hay una grabación en curso: los cambios se aplicarán a la siguiente.",
+                        en: "A recording is in progress: changes will apply to the next one."
+                    ),
                 );
                 ui.add_space(SPACE_12);
             }
@@ -726,8 +819,12 @@ impl App {
             }
             ui.label(meta(
                 ui,
-                "Los dispositivos se aplican al momento. «Descartar» vuelve a los que tenías \
+                tr!(
+                    es: "Los dispositivos se aplican al momento. «Descartar» vuelve a los que tenías \
                  al abrir los ajustes.",
+                    en: "Devices apply right away. \"Discard\" goes back to the ones you had \
+                 when you opened the settings."
+                ),
             ));
         });
         ui.add_space(SPACE_16);
@@ -738,16 +835,22 @@ impl App {
             components::card_title_help(
                 ui,
                 icons::WAVEFORM,
-                "Calidad de la voz",
-                "Solo cambia lo que escuchas en Scrivano. La pista original del micrófono se \
+                tr!(es: "Calidad de la voz", en: "Voice quality"),
+                tr!(
+                    es: "Solo cambia lo que escuchas en Scrivano. La pista original del micrófono se \
                  guarda siempre sin tocar.",
+                    en: "Only changes what you hear in Scrivano. The original microphone track is \
+                 always kept untouched."
+                ),
             );
             let mut clarity = self.settings.voice_clarity;
-            if components::checkbox(ui, &mut clarity, body("Voz más clara"))
-                .on_hover_text(
-                    "Para micrófonos de auriculares que suenan apagados: baja el retumbe y \
+            if components::checkbox(ui, &mut clarity, body(tr!(es: "Voz más clara", en: "Clearer voice")))
+                .on_hover_text(tr!(
+                    es: "Para micrófonos de auriculares que suenan apagados: baja el retumbe y \
                      realza las consonantes. Se aplica a las grabaciones nuevas.",
-                )
+                    en: "For headset microphones that sound muffled: reduces boom and \
+                     brings out consonants. Applies to new recordings."
+                ))
                 .changed()
             {
                 self.settings.voice_clarity = clarity;
@@ -759,19 +862,24 @@ impl App {
         components::collapsible(
             ui,
             "audio_advanced",
-            section("Opciones avanzadas"),
+            section(tr!(es: "Opciones avanzadas", en: "Advanced options")),
             false,
             |ui| {
                 let mut follow = self.settings.follow_default_output;
                 if components::checkbox(
                     ui,
                     &mut follow,
-                    body("Grabar siempre la salida predeterminada del equipo"),
+                    body(tr!(
+                        es: "Grabar siempre la salida predeterminada del equipo",
+                        en: "Always record the computer's default output"
+                    )),
                 )
-                .on_hover_text(
-                    "Útil si cambias a menudo entre altavoces y auriculares: se graba la salida \
+                .on_hover_text(tr!(
+                    es: "Útil si cambias a menudo entre altavoces y auriculares: se graba la salida \
                      que esté activa al empezar.",
-                )
+                    en: "Useful if you often switch between speakers and headphones: the output \
+                     active when you start is recorded."
+                ))
                 .changed()
                 {
                     self.settings.follow_default_output = follow;
@@ -779,14 +887,19 @@ impl App {
                 }
                 ui.add_space(SPACE_8);
                 for (track, label) in [
-                    (TrackKind::Mic, "Micrófono"),
-                    (TrackKind::System, "Sonido del equipo"),
+                    (TrackKind::Mic, tr!(es: "Micrófono", en: "Microphone")),
+                    (
+                        TrackKind::System,
+                        tr!(es: "Sonido del equipo", en: "Computer sound"),
+                    ),
                 ] {
                     let detail = match track {
                         TrackKind::Mic => self.mic_source().map(|(id, _)| id),
-                        TrackKind::System => self
-                            .system_source()
-                            .map(|s| s.monitor.unwrap_or_else(|| "(sin monitor)".to_string())),
+                        TrackKind::System => self.system_source().map(|s| {
+                            s.monitor.unwrap_or_else(|| {
+                                tr!(es: "(sin monitor)", en: "(no monitor)").to_string()
+                            })
+                        }),
                     };
                     if let Some(detail) = detail {
                         ui.label(meta(ui, format!("{label}: {detail}")));
@@ -804,20 +917,30 @@ impl App {
             components::card_title_help(
                 ui,
                 icons::PLAY_CIRCLE,
-                "Prueba de grabación",
-                "Graba 10 segundos para que oigas cómo queda cada pista. La prueba no se \
+                tr!(es: "Prueba de grabación", en: "Recording test"),
+                tr!(
+                    es: "Graba 10 segundos para que oigas cómo queda cada pista. La prueba no se \
                  guarda: se borra al salir de esta sección.",
+                    en: "Records 10 seconds so you can hear how each track sounds. The test is \
+                 not kept: it is deleted when you leave this section."
+                ),
             );
             match &self.audio_test {
                 None => {
                     let tip = if recording {
-                        "No disponible mientras grabas"
+                        tr!(es: "No disponible mientras grabas", en: "Not available while recording")
                     } else {
-                        "Habla y pon algo de sonido en el equipo durante la prueba"
+                        tr!(
+                            es: "Habla y pon algo de sonido en el equipo durante la prueba",
+                            en: "Speak and play some sound on the computer during the test"
+                        )
                     };
                     if ui
                         .add(
-                            ActionButton::new(ButtonKind::Secondary, "Probar 10 segundos")
+                            ActionButton::new(
+                                ButtonKind::Secondary,
+                                tr!(es: "Probar 10 segundos", en: "Test 10 seconds"),
+                            )
                                 .icon(icons::RECORD)
                                 .enabled(!recording)
                                 .tooltip(tip),
@@ -831,8 +954,9 @@ impl App {
                     let left = TEST_SECONDS.saturating_sub(started.elapsed().as_secs());
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(body(format!(
-                            "Grabando la prueba… quedan {left} s. Habla y pon algo de sonido."
+                        ui.label(body(trf!(
+                            es: "Grabando la prueba… quedan {left} s. Habla y pon algo de sonido.",
+                            en: "Recording the test… {left} s left. Speak and play some sound."
                         )));
                     });
                     ui.add_space(SPACE_8);
@@ -848,12 +972,15 @@ impl App {
                 Some(AudioTest::Saving(_)) => {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(body("Preparando la prueba para escucharla…"));
+                        ui.label(body(tr!(
+                            es: "Preparando la prueba para escucharla…",
+                            en: "Getting the test ready to play…"
+                        )));
                     });
                 }
                 Some(AudioTest::Ready { files, .. }) => {
                     let files = files.clone();
-                    ui.label(body("Escucha cómo ha quedado:"));
+                    ui.label(body(tr!(es: "Escucha cómo ha quedado:", en: "Listen to how it sounds:")));
                     ui.add_space(SPACE_8);
                     ui.horizontal_wrapped(|ui| {
                         for file in &files {
@@ -866,7 +993,11 @@ impl App {
                             #[cfg(not(feature = "audio-playback"))]
                             ui.label(meta(ui, file.label.clone()));
                         }
-                        if components::ghost_button(ui, Some(icons::TRASH), "Descartar prueba")
+                        if components::ghost_button(
+                            ui,
+                            Some(icons::TRASH),
+                            tr!(es: "Descartar prueba", en: "Discard test"),
+                        )
                             .clicked()
                         {
                             self.discard_audio_test();
@@ -877,7 +1008,11 @@ impl App {
                     let reason = reason.clone();
                     components::callout(ui, NoticeKind::Error, &reason);
                     ui.add_space(SPACE_8);
-                    if components::secondary_button(ui, Some(icons::ARROW_CLOCKWISE), "Reintentar")
+                    if components::secondary_button(
+                        ui,
+                        Some(icons::ARROW_CLOCKWISE),
+                        tr!(es: "Reintentar", en: "Try again"),
+                    )
                         .clicked()
                     {
                         self.start_audio_test();
@@ -901,7 +1036,11 @@ impl App {
         ui.add_space(SPACE_16);
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            components::card_title(ui, icons::CLOCK, "Cuándo transcribir");
+            components::card_title(
+                ui,
+                icons::CLOCK,
+                tr!(es: "Cuándo transcribir", en: "When to transcribe"),
+            );
             for option in TranscribeWhen::ALL {
                 let selected = draft.settings.transcribe_when == option;
                 if components::radio_option(ui, selected, option.label(), option.description())
@@ -922,7 +1061,7 @@ impl App {
             .file_name()
             .and_then(|n| n.to_str())
             .map(|name| match crate::models::catalog::by_file(name) {
-                Some(model) => model.name.to_string(),
+                Some(model) => model.display_name().to_string(),
                 None => ModelFile::from_path(name, &chosen_path).display_name(),
             })
             .unwrap_or_default();
@@ -934,24 +1073,38 @@ impl App {
             components::card_title_help(
                 ui,
                 icons::WAVEFORM,
-                "Modelo de transcripción",
-                "El modelo que convierte la voz en texto en tu equipo, sin internet. Se \
+                tr!(es: "Modelo de transcripción", en: "Transcription model"),
+                tr!(
+                    es: "El modelo que convierte la voz en texto en tu equipo, sin internet. Se \
                  descarga una sola vez. Los más grandes entienden mejor, pero ocupan más y \
                  tardan algo más.",
+                    en: "The model that turns speech into text on your computer, offline. It is \
+                 downloaded once. Larger ones understand better, but take more space and \
+                 are a bit slower."
+                ),
             );
             if chosen_exists {
                 ui.horizontal(|ui| {
-                    ui.label(body(format!("Modelo elegido: {chosen_name}")));
+                    ui.label(body(trf!(
+                        es: "Modelo elegido: {chosen_name}",
+                        en: "Chosen model: {chosen_name}"
+                    )));
                     let tooltip = if recording {
-                        "No disponible mientras grabas"
+                        tr!(es: "No disponible mientras grabas", en: "Not available while recording")
                     } else if benchmarking {
-                        "Probando…"
+                        tr!(es: "Probando…", en: "Testing…")
                     } else {
-                        "Mide cuánto tarda en pasar a texto 30 segundos de tu última grabación"
+                        tr!(
+                            es: "Mide cuánto tarda en pasar a texto 30 segundos de tu última grabación",
+                            en: "Measures how long it takes to transcribe 30 seconds of your last recording"
+                        )
                     };
                     if ui
                         .add(
-                            ActionButton::new(ButtonKind::Secondary, "Probar modelo")
+                            ActionButton::new(
+                                ButtonKind::Secondary,
+                                tr!(es: "Probar modelo", en: "Test model"),
+                            )
                                 .icon(icons::GAUGE)
                                 .enabled(!recording && !benchmarking)
                                 .tooltip(tooltip),
@@ -966,8 +1119,12 @@ impl App {
                 components::callout(
                     ui,
                     NoticeKind::Warning,
-                    "No hay ningún modelo instalado: Scrivano graba, pero no puede pasar la \
+                    tr!(
+                        es: "No hay ningún modelo instalado: Scrivano graba, pero no puede pasar la \
                      voz a texto. Descarga el recomendado.",
+                        en: "No model is installed: Scrivano records, but cannot turn speech \
+                     into text. Download the recommended one."
+                    ),
                 );
             }
             ui.add_space(SPACE_16);
@@ -989,8 +1146,12 @@ impl App {
                 ui.spinner();
                 ui.label(body_secondary(
                     ui,
-                    "Probando el modelo con 30 segundos de tu última grabación… puede tardar \
+                    tr!(
+                        es: "Probando el modelo con 30 segundos de tu última grabación… puede tardar \
                      un minuto.",
+                        en: "Testing the model with 30 seconds of your last recording… this can take \
+                     a minute."
+                    ),
                 ));
             });
             return;
@@ -1013,7 +1174,10 @@ impl App {
                 ui.label(meta(ui, report.details()));
                 ui.label(meta(
                     ui,
-                    "La velocidad no dice nada de la calidad: revisa también cómo queda el texto.",
+                    tr!(
+                        es: "La velocidad no dice nada de la calidad: revisa también cómo queda el texto.",
+                        en: "Speed says nothing about quality: also check how the text looks."
+                    ),
                 ));
             }
             Err(reason) => components::callout(ui, NoticeKind::Error, reason),
@@ -1033,24 +1197,35 @@ impl App {
             .unwrap_or(TranscriptionLanguage::Spanish);
         let db_path = super::capture::db_path();
         let spawned = std::thread::Builder::new()
-            .name("probar-modelo".into())
+            .name("probar-modelo".into()) // i18n-ignore: thread name
             .spawn(move || {
                 let result = crate::database::Database::open(&db_path)
-                    .map_err(|_| "No se pudo abrir la biblioteca.".to_string())
+                    .map_err(|_| {
+                        tr!(es: "No se pudo abrir la biblioteca.", en: "Could not open the library.")
+                            .to_string()
+                    })
                     .and_then(|db| {
                         model_catalog::bench_samples(&db).map_err(|_| {
-                            "Graba primero una reunión: la prueba usa 30 segundos de tu \
-                             última grabación con sonido."
-                                .to_string()
+                            tr!(
+                                es: "Graba primero una reunión: la prueba usa 30 segundos de tu \
+                             última grabación con sonido.",
+                                en: "Record a meeting first: the test uses 30 seconds of your \
+                             last recording with sound."
+                            )
+                            .to_string()
                         })
                     })
                     .and_then(|samples| {
                         model_catalog::run_benchmark(&path, use_gpu, loaded, &samples, language)
                             .map_err(|e| {
                                 eprintln!("[settings] Probar modelo: {e:#}");
-                                "No se pudo cargar o usar este modelo. Comprueba que el \
-                                 archivo está completo."
-                                    .to_string()
+                                tr!(
+                                    es: "No se pudo cargar o usar este modelo. Comprueba que el \
+                                 archivo está completo.",
+                                    en: "Could not load or use this model. Check that the \
+                                 file is complete."
+                                )
+                                .to_string()
                             })
                     });
                 let _ = tx.send(result);
@@ -1062,7 +1237,11 @@ impl App {
             }
             Err(e) => {
                 eprintln!("[settings] no se pudo iniciar la prueba: {e}");
-                let failed = Err("No se pudo iniciar la prueba.".to_string());
+                let failed = Err(tr!(
+                    es: "No se pudo iniciar la prueba.",
+                    en: "Could not start the test."
+                )
+                .to_string());
                 self.sx.bench_result = Some((model_path.to_string(), failed));
             }
         }
@@ -1075,37 +1254,62 @@ impl App {
             components::card_title_help(
                 ui,
                 icons::CPU,
-                "Procesador",
-                "Dónde se hace la transcripción. La tarjeta gráfica (GPU) suele ser mucho más \
+                tr!(es: "Procesador", en: "Processor"),
+                tr!(
+                    es: "Dónde se hace la transcripción. La tarjeta gráfica (GPU) suele ser mucho más \
                  rápida. Si no hay una compatible, Scrivano usa el procesador (CPU).",
+                    en: "Where transcription runs. The graphics card (GPU) is usually much \
+                 faster. If there is no compatible one, Scrivano uses the processor (CPU)."
+                ),
             );
             let now = match self.speech.state() {
-                LoadState::Loaded(backend) => format!("Ahora se usa: {}", backend.label()),
-                LoadState::Failed(_) => "No se pudo cargar el modelo elegido.".to_string(),
-                LoadState::Unloaded => "El modelo se carga al transcribir y se libera de la \
-                                        memoria tras un minuto sin uso."
-                    .to_string(),
+                LoadState::Loaded(backend) => trf!(
+                    es: "Ahora se usa: {}",
+                    en: "Now using: {}",
+                    backend.label()
+                ),
+                LoadState::Failed(_) => tr!(
+                    es: "No se pudo cargar el modelo elegido.",
+                    en: "Could not load the chosen model."
+                )
+                .to_string(),
+                LoadState::Unloaded => tr!(
+                    es: "El modelo se carga al transcribir y se libera de la \
+                                        memoria tras un minuto sin uso.",
+                    en: "The model loads when transcribing and is freed from \
+                                        memory after a minute without use."
+                )
+                .to_string(),
             };
             ui.label(body(now));
             ui.add_space(SPACE_8);
             match COMPILED_GPU {
                 Some(gpu) => {
-                    let text = format!(
-                        "Usar la tarjeta gráfica si está disponible ({})",
+                    let text = trf!(
+                        es: "Usar la tarjeta gráfica si está disponible ({})",
+                        en: "Use the graphics card if available ({})",
                         gpu.label()
                     );
                     components::checkbox(ui, &mut draft.settings.whisper_use_gpu, body(text));
                     ui.label(meta(
                         ui,
-                        "La primera vez, Scrivano comprueba si en tu equipo es más rápida la \
+                        tr!(
+                            es: "La primera vez, Scrivano comprueba si en tu equipo es más rápida la \
                          tarjeta gráfica o el procesador, y usa la más rápida.",
+                            en: "The first time, Scrivano checks whether the graphics card or the \
+                         processor is faster on your computer, and uses the faster one."
+                        ),
                     ));
                 }
                 None => {
                     ui.label(meta(
                         ui,
-                        "Esta versión de Scrivano solo usa el procesador (CPU): no incluye \
+                        tr!(
+                            es: "Esta versión de Scrivano solo usa el procesador (CPU): no incluye \
                          aceleración con tarjeta gráfica.",
+                            en: "This version of Scrivano only uses the processor (CPU): it has no \
+                         graphics card acceleration."
+                        ),
                     ));
                 }
             }
@@ -1128,9 +1332,13 @@ fn language_card(ui: &mut egui::Ui, settings: &mut AppSettings) {
         components::card_title_help(
             ui,
             icons::GLOBE,
-            "Idioma de las grabaciones",
-            "El idioma en el que se habla. Elegirlo bien mejora mucho el texto. «Detectar \
+            tr!(es: "Idioma de las grabaciones", en: "Language of the recordings"),
+            tr!(
+                es: "El idioma en el que se habla. Elegirlo bien mejora mucho el texto. «Detectar \
              automáticamente» sirve si cambias de idioma entre reuniones.",
+                en: "The language spoken. Choosing it well greatly improves the text. \"Detect \
+             automatically\" helps if you switch languages between meetings."
+            ),
         );
         let width = components::field_width(ui);
         let current = settings.language_default.clone();
@@ -1141,7 +1349,8 @@ fn language_card(ui: &mut egui::Ui, settings: &mut AppSettings) {
             body(settings_store::language_label(&current)),
             width,
             |ui| {
-                for (code, label) in LANGUAGES {
+                for (code, _) in LANGUAGES {
+                    let label = settings_store::language_label(code);
                     if components::combo_option(ui, current == code, body(label)).clicked() {
                         chosen = Some(code.to_string());
                     }
@@ -1154,14 +1363,22 @@ fn language_card(ui: &mut egui::Ui, settings: &mut AppSettings) {
         ui.add_space(SPACE_16);
         components::field_label_help(
             ui,
-            "Glosario",
-            "Nombres de personas, productos y palabras técnicas que se dicen en tus reuniones, \
+            tr!(es: "Glosario", en: "Glossary"),
+            tr!(
+                es: "Nombres de personas, productos y palabras técnicas que se dicen en tus reuniones, \
              separados por comas. Ayudan a que se escriban bien. Se aplica a las próximas \
              transcripciones.",
+                en: "Names of people, products and technical words said in your meetings, \
+             separated by commas. They help get them spelled right. Applies to upcoming \
+             transcriptions."
+            ),
         );
         ui.add(
             egui::TextEdit::multiline(&mut settings.glossary)
-                .hint_text("Por ejemplo: Laura, Carlos, Postgres, Scrivano")
+                .hint_text(tr!(
+                    es: "Por ejemplo: Laura, Carlos, Postgres, Scrivano",
+                    en: "For example: Laura, Carlos, Postgres, Scrivano"
+                ))
                 .desired_rows(2)
                 .desired_width(ui.available_width())
                 .margin(egui::vec2(SPACE_8, SPACE_8)),
@@ -1173,37 +1390,61 @@ fn language_card(ui: &mut egui::Ui, settings: &mut AppSettings) {
         } else {
             p.text_secondary
         };
-        let count = format!(
-            "{used} de {} caracteres",
-            settings_store::GLOSSARY_MAX_CHARS
-        );
+        let count = glossary_count_label(used);
         ui.label(RichText::new(count).size(FONT_META).color(color));
     });
+}
+
+/// "120 de 2000 caracteres" under the glossary field.
+fn glossary_count_label(used: usize) -> String {
+    let max = settings_store::GLOSSARY_MAX_CHARS;
+    trf!(es: "{used} de {max} caracteres", en: "{used} of {max} characters")
 }
 
 /// Title and one-line description of each settings section.
 fn section_copy(section: SettingsSection) -> (&'static str, &'static str) {
     match section {
-        SettingsSection::Audio => ("Audio", "Elige de dónde se graba el sonido."),
+        SettingsSection::Audio => (
+            "Audio",
+            tr!(
+                es: "Elige de dónde se graba el sonido.",
+                en: "Choose where the sound is recorded from."
+            ),
+        ),
         SettingsSection::Transcription => (
-            "Transcripción",
-            "El modelo que convierte la voz en texto, sin conexión a internet.",
+            tr!(es: "Transcripción", en: "Transcription"),
+            tr!(
+                es: "El modelo que convierte la voz en texto, sin conexión a internet.",
+                en: "The model that turns speech into text, with no internet connection."
+            ),
         ),
         SettingsSection::Ollama => (
-            "IA",
-            "Notas y resúmenes con IA en tu equipo, sin enviar datos fuera.",
+            tr!(es: "IA", en: "AI"),
+            tr!(
+                es: "Notas y resúmenes con IA en tu equipo, sin enviar datos fuera.",
+                en: "AI notes and summaries on your computer, without sending data out."
+            ),
         ),
         SettingsSection::Summaries => (
-            "Resúmenes",
-            "Qué se crea automáticamente al terminar cada grabación.",
+            tr!(es: "Resúmenes", en: "Summaries"),
+            tr!(
+                es: "Qué se crea automáticamente al terminar cada grabación.",
+                en: "What is created automatically when each recording ends."
+            ),
         ),
         SettingsSection::Prompts => (
             "Prompts",
-            "Las instrucciones que recibe la IA para cada tipo de resultado.",
+            tr!(
+                es: "Las instrucciones que recibe la IA para cada tipo de resultado.",
+                en: "The instructions the AI gets for each kind of result."
+            ),
         ),
         SettingsSection::System => (
-            "Sistema",
-            "Apariencia, bandeja, atajos, carpeta, papelera y copias de seguridad.",
+            tr!(es: "Sistema", en: "System"),
+            tr!(
+                es: "Apariencia, bandeja, atajos, carpeta, papelera y copias de seguridad.",
+                en: "Appearance, tray, shortcuts, folder, trash and backups."
+            ),
         ),
     }
 }
@@ -1216,7 +1457,10 @@ pub(super) fn device_combo(
     selected: &mut usize,
 ) {
     if devices.is_empty() {
-        ui.label(body_secondary(ui, "No se encontraron dispositivos."));
+        ui.label(body_secondary(
+            ui,
+            tr!(es: "No se encontraron dispositivos.", en: "No devices found."),
+        ));
         return;
     }
     let current = devices
@@ -1243,5 +1487,28 @@ pub(super) fn device_combo(
     );
     if let Some(i) = chosen {
         *selected = i;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{with_lang, Lang};
+
+    #[test]
+    fn glossary_count_is_translated() {
+        let max = settings_store::GLOSSARY_MAX_CHARS;
+        assert_eq!(glossary_count_label(12), format!("12 de {max} caracteres"));
+        let en = with_lang(Lang::En, || glossary_count_label(12));
+        assert_eq!(en, format!("12 of {max} characters"));
+    }
+
+    #[test]
+    fn section_titles_follow_the_language() {
+        assert_eq!(section_copy(SettingsSection::Ollama).0, "IA");
+        let (title, _) = with_lang(Lang::En, || section_copy(SettingsSection::Ollama));
+        assert_eq!(title, "AI");
+        let (title, _) = with_lang(Lang::En, || section_copy(SettingsSection::Transcription));
+        assert_eq!(title, "Transcription");
     }
 }

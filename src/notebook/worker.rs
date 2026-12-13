@@ -145,14 +145,23 @@ pub fn provider_factory(gate: Arc<dyn ConsentGate>) -> BackendFactory {
         Some(AiProvider::Embedded) => {
             let wanted = config.embedded.clone().ok_or_else(|| {
                 LlmError::Embedded(
-                    "Descarga un modelo de la IA integrada en Ajustes → IA y vuelve a \
-                     intentarlo."
-                        .to_string(),
+                    tr!(
+                        es: "Descarga un modelo de la IA integrada en Ajustes → IA y vuelve a \
+                     intentarlo.",
+                        en: "Download an integrated AI model in Settings > AI and try again."
+                    )
+                    .to_string(),
                 )
             })?;
-            let mut slot = embedded
-                .lock()
-                .map_err(|_| LlmError::Embedded("La IA integrada no responde.".to_string()))?;
+            let mut slot = embedded.lock().map_err(|_| {
+                LlmError::Embedded(
+                    tr!(
+                        es: "La IA integrada no responde.",
+                        en: "The integrated AI is not responding."
+                    )
+                    .to_string(),
+                )
+            })?;
             if let Some(current) = slot.as_ref().filter(|l| *l.config() == wanted) {
                 return Ok(current.clone() as Arc<dyn TextGenerator>);
             }
@@ -178,16 +187,37 @@ impl Activity {
     /// Plain description for the processing card.
     pub fn label(&self) -> String {
         match (self.stage, self.kind.as_deref()) {
-            (Stage::Transcribe, _) => "Convirtiendo la voz en texto…".to_string(),
-            (Stage::Correct, _) => "Corrigiendo el texto con la IA local…".to_string(),
-            (Stage::Summarize, Some("title")) => "Poniendo título y etiquetas…".to_string(),
+            (Stage::Transcribe, _) => {
+                tr!(es: "Convirtiendo la voz en texto…", en: "Turning speech into text…")
+                    .to_string()
+            }
+            (Stage::Correct, _) => tr!(
+                es: "Corrigiendo el texto con la IA local…",
+                en: "Correcting the text with local AI…"
+            )
+            .to_string(),
+            (Stage::Summarize, Some("title")) => tr!(
+                es: "Poniendo título y etiquetas…",
+                en: "Adding a title and tags…"
+            )
+            .to_string(),
             (_, Some(kind)) => match ArtifactKind::from_key(kind) {
-                Some(k) => format!("Creando «{}» con la IA local…", k.label()),
-                None => "Trabajando con la IA local…".to_string(),
+                Some(k) => {
+                    let name = k.label();
+                    trf!(
+                        es: "Creando «{name}» con la IA local…",
+                        en: "Creating \"{name}\" with local AI…"
+                    )
+                }
+                None => working_label(),
             },
-            _ => "Trabajando con la IA local…".to_string(),
+            _ => working_label(),
         }
     }
+}
+
+fn working_label() -> String {
+    tr!(es: "Trabajando con la IA local…", en: "Working with local AI…").to_string()
 }
 
 struct Shared {
@@ -482,7 +512,10 @@ impl From<ExtractError> for StageError {
 
 fn db_error(e: impl std::fmt::Display) -> StageError {
     eprintln!("[worker] error de la biblioteca: {e}");
-    StageError::failed("No se pudo guardar en la biblioteca. Inténtalo de nuevo.")
+    StageError::failed(tr!(
+        es: "No se pudo guardar en la biblioteca. Inténtalo de nuevo.",
+        en: "Could not save to the library. Try again."
+    ))
 }
 
 /// Runs one job to completion (idempotent: running it again gives the same result).
@@ -505,7 +538,7 @@ pub fn run_job(db: &Database, job: &JobRow, env: &JobEnv<'_>) -> Result<(), Stag
                 .as_deref()
                 .and_then(ArtifactKind::from_key)
                 .ok_or_else(|| StageError::Failed {
-                    message: "Trabajo desconocido.".into(),
+                    message: tr!(es: "Trabajo desconocido.", en: "Unknown job.").into(),
                     recoverable: false,
                 })?;
             artifact(db, job, kind, env)
@@ -520,7 +553,10 @@ fn model_of(env: &JobEnv<'_>, correction: bool) -> Result<String, StageError> {
         env.config.ai_model.clone()
     };
     model.filter(|m| !m.trim().is_empty()).ok_or_else(|| {
-        StageError::failed("Elige un modelo de IA en Ajustes → IA y vuelve a intentarlo.")
+        StageError::failed(tr!(
+            es: "Elige un modelo de IA en Ajustes → IA y vuelve a intentarlo.",
+            en: "Choose an AI model in Settings > AI and try again."
+        ))
     })
 }
 
@@ -537,10 +573,12 @@ fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), 
         .clone()
         .filter(|speech| speech.model_available())
     else {
-        return Err(StageError::failed(
-            "Falta el modelo que convierte la voz en texto. El audio está guardado: \
+        return Err(StageError::failed(tr!(
+            es: "Falta el modelo que convierte la voz en texto. El audio está guardado: \
              descárgalo en Ajustes > Transcripción y pulsa Reintentar.",
-        ));
+            en: "The speech-to-text model is missing. The audio is saved: download the model \
+             in Settings > Transcription and press Retry."
+        )));
     };
     let language = TranscriptionLanguage::from_code(&env.config.language)
         .unwrap_or(TranscriptionLanguage::Spanish);
@@ -548,7 +586,11 @@ fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), 
         .get_recording(recording_id)
         .map_err(db_error)?
         .ok_or_else(|| StageError::Failed {
-            message: "La grabación ya no existe.".into(),
+            message: tr!(
+                es: "La grabación ya no existe.",
+                en: "The recording no longer exists."
+            )
+            .into(),
             recoverable: false,
         })?;
     let tracks = tracks_of_recording(db, recording_id).map_err(db_error)?;
@@ -566,7 +608,11 @@ fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), 
         let mut samples = read_wav_mono_16k(&wav).map_err(|e| {
             eprintln!("[worker] no se pudo leer el audio: {e:#}");
             StageError::Failed {
-                message: "No se pudo leer el audio de esta grabación.".into(),
+                message: tr!(
+                    es: "No se pudo leer el audio de esta grabación.",
+                    en: "Could not read this recording's audio."
+                )
+                .into(),
                 recoverable: false,
             }
         })?;
@@ -583,9 +629,10 @@ fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), 
                     "[worker] no se pudo leer la pista {}: {e}",
                     track.track.key()
                 );
-                StageError::failed(format!(
-                    "No se pudo leer la pista {}.",
-                    track.track.speaker_label()
+                let track_name = super::voices::display_voice_name(track.track.speaker_label());
+                StageError::failed(trf!(
+                    es: "No se pudo leer la pista {track_name}.",
+                    en: "Could not read the {track_name} track."
                 ))
             })?;
             if cancelled(env) {
@@ -689,10 +736,14 @@ fn whisper(
         Ok(Ok(segments)) => Ok(segments),
         Ok(Err(e)) => {
             eprintln!("[worker] Whisper falló: {e:#}");
-            Err(StageError::failed("No se pudo convertir la voz en texto."))
+            Err(StageError::failed(speech_failed()))
         }
-        Err(_) => Err(StageError::failed("No se pudo convertir la voz en texto.")),
+        Err(_) => Err(StageError::failed(speech_failed())),
     }
+}
+
+fn speech_failed() -> &'static str {
+    tr!(es: "No se pudo convertir la voz en texto.", en: "Could not turn speech into text.")
 }
 
 /// Reads any PCM WAV as 16 kHz mono (linear resampling; legacy single-file recordings).
@@ -708,6 +759,7 @@ pub fn whisper_samples(input: WhisperInput) -> Option<Vec<f32>> {
 }
 
 pub fn read_wav_mono_16k(path: &Path) -> anyhow::Result<Vec<f32>> {
+    // i18n-ignore (only logged)
     let mut reader = hound::WavReader::open(path).context("abrir WAV")?;
     let spec = reader.spec();
     let channels = usize::from(spec.channels.max(1));
@@ -799,7 +851,7 @@ pub fn write_transcript_mirror(db: &Database, recording_id: i64) -> rusqlite::Re
     let names = voices::load(db.conn(), recording_id)?;
     let text = segments
         .iter()
-        .map(|s| match names.of_segment(s) {
+        .map(|s| match names.label_of_segment(s) {
             Some(voice) => format!(
                 "[{}] {}: {}",
                 format_offset(s.start_sec),
@@ -846,6 +898,22 @@ fn run_context<'a>(
     }
 }
 
+/// Spanish name of the language the AI writes this recording's notes in (its own
+/// language when known, else the transcription language, else the interface language).
+fn notes_language_name(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> String {
+    let recorded = db
+        .get_recording(recording_id)
+        .ok()
+        .flatten()
+        .and_then(|e| e.language);
+    let code = super::prompts::notes_language(
+        recorded.as_deref(),
+        &env.config.language,
+        crate::i18n::lang(),
+    );
+    super::prompts::language_name(&code).to_string()
+}
+
 fn correct(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), StageError> {
     let model = model_of(env, true)?;
     let backend = backend(env)?;
@@ -872,7 +940,12 @@ fn title(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), Stage
     }
     let progress = |_: usize, _: usize| {};
     let cancel = || cancelled(env);
-    let ctx = run_context(env, backend, &model, &progress, &cancel);
+    let language = notes_language_name(db, recording_id, env);
+    let vars = [("idioma", language.as_str())];
+    let ctx = RunContext {
+        vars: &vars,
+        ..run_context(env, backend, &model, &progress, &cancel)
+    };
     if let Some(tt) = extract::title_and_tags(&ctx, &source)? {
         let tags = tt.tags.join(", ");
         db.set_generated_title_and_tags(recording_id, Some(&tt.title), Some(&tags))
@@ -906,7 +979,7 @@ fn artifact(
         .map_err(db_error)?
         .and_then(|e| e.title)
         .unwrap_or_default();
-    let language = crate::settings_store::language_label(&env.config.language).to_string();
+    let language = notes_language_name(db, job.recording_id, env);
     let vars = [("titulo", title.as_str()), ("idioma", language.as_str())];
     let ctx = RunContext {
         prompt: Some(&prompt),
@@ -1432,7 +1505,13 @@ mod tests {
         let sent = backend.requests();
         assert!(sent[0]
             .system
-            .starts_with("Solo tareas con responsable. Idioma: Español."));
+            .starts_with("Solo tareas con responsable. Idioma: español."));
+        assert!(
+            sent[0]
+                .system
+                .ends_with(&super::super::prompts::language_rule("español")),
+            "the notes language rule comes last"
+        );
         assert!(sent[0].user.starts_with("Datos:\n{\"fragmentos\""));
         let stored = artifacts::latest(db.conn(), rid, ArtifactKind::Tasks)
             .expect("q")
@@ -1716,5 +1795,25 @@ mod tests {
         let samples = read_wav_mono_16k(&path).expect("read");
         assert_eq!(samples.len(), 16_000);
         assert!((samples[100] - 0.25).abs() < 1e-3);
+    }
+
+    #[test]
+    fn activity_labels_follow_the_interface_language() {
+        use crate::i18n::{with_lang, Lang};
+        let activity = Activity {
+            job_id: 1,
+            recording_id: 1,
+            stage: Stage::Extract,
+            kind: Some("tasks".to_string()),
+            progress: -1,
+        };
+        assert_eq!(
+            with_lang(Lang::En, || activity.label()),
+            "Creating \"Tasks\" with local AI…"
+        );
+        assert_eq!(
+            with_lang(Lang::Es, || activity.label()),
+            "Creando «Tareas» con la IA local…"
+        );
     }
 }

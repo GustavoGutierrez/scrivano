@@ -22,15 +22,85 @@ use super::model::ArtifactKind;
 /// Variable that carries the transcript (required in the message template).
 pub const VAR_FRAGMENTS: &str = "fragmentos";
 
-/// Variables the templates may use, with their description.
-pub const VARIABLES: [(&str, &str); 3] = [
-    (
-        VAR_FRAGMENTS,
-        "La transcripción (obligatoria en el mensaje)",
-    ),
-    ("titulo", "El título de la grabación"),
-    ("idioma", "El idioma de la reunión"),
+/// Names of the variables the templates may use.
+pub const VARIABLE_NAMES: [&str; 3] = [VAR_FRAGMENTS, "titulo", "idioma"];
+
+/// Variables the templates may use, with their description (interface language).
+pub fn variables() -> [(&'static str, &'static str); 3] {
+    [
+        (
+            VAR_FRAGMENTS,
+            tr!(
+                es: "La transcripción (obligatoria en el mensaje)",
+                en: "The transcript (required in the message)"
+            ),
+        ),
+        (
+            "titulo",
+            tr!(es: "El título de la grabación", en: "The recording's title"),
+        ),
+        (
+            "idioma",
+            tr!(
+                es: "El idioma de la reunión",
+                en: "The language the notes are written in"
+            ),
+        ),
+    ]
+}
+
+/// Language codes the notes can be written in, with their Spanish name (the prompts are
+/// written in Spanish, so `{idioma}` and the language rule use these names).
+// Names used inside the Spanish AI prompts (data, not copy).
+const NOTE_LANGUAGES: [(&str, &str); 7] = [
+    ("es", "español"),   // i18n-ignore
+    ("en", "inglés"),    // i18n-ignore
+    ("pt", "portugués"), // i18n-ignore
+    ("fr", "francés"),   // i18n-ignore
+    ("de", "alemán"),    // i18n-ignore
+    ("it", "italiano"),  // i18n-ignore
+    ("ca", "catalán"),   // i18n-ignore
 ];
+
+/// The language AI notes (summaries, tasks, answers) are written in: the recording's
+/// language when it is known (a detected language, or the transcription language when it
+/// is fixed rather than "auto"), otherwise the interface language. Returns a code such as
+/// `es` or `en`.
+pub fn notes_language(
+    recording: Option<&str>,
+    transcription_setting: &str,
+    interface: crate::i18n::Lang,
+) -> String {
+    let known = |code: &str| {
+        let code = code.trim().to_ascii_lowercase();
+        NOTE_LANGUAGES
+            .iter()
+            .any(|(c, _)| *c == code)
+            .then_some(code)
+    };
+    recording
+        .and_then(known)
+        .or_else(|| known(transcription_setting))
+        .unwrap_or_else(|| interface.code().to_string())
+}
+
+/// Spanish name of a notes language code (`en` → `inglés`), or the code itself.
+pub fn language_name(code: &str) -> &str {
+    NOTE_LANGUAGES
+        .iter()
+        .find(|(c, _)| *c == code)
+        .map_or(code, |(_, name)| name)
+}
+
+/// Fixed rule appended to every prompt: write the result in the language named `name`
+/// (a Spanish name from [`language_name`]), but keep literal quotes as they were said.
+pub fn language_rule(name: &str) -> String {
+    format!(
+        // i18n-ignore: AI prompt (Spanish instructions; the output language is the variable)
+        "Escribe todos los textos del resultado en {name}, aunque la transcripción esté en \
+         otro idioma, salvo «quote», que copia literalmente el texto de los fragmentos."
+    )
+}
 
 /// Kinds whose prompts can be edited.
 pub const EDITABLE: [ArtifactKind; 5] = ArtifactKind::PER_RECORDING;
@@ -70,7 +140,7 @@ pub struct PromptVersion {
     pub text: PromptText,
 }
 
-/// A problem that blocks saving a prompt (plain Spanish).
+/// A problem that blocks saving a prompt (message in the interface language).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptIssue {
     EmptyInstructions,
@@ -83,29 +153,42 @@ pub enum PromptIssue {
 
 impl PromptIssue {
     pub fn message(&self) -> String {
+        let fragments = format!("{{{VAR_FRAGMENTS}}}");
         match self {
-            PromptIssue::EmptyInstructions => "Las instrucciones no pueden quedar vacías.".into(),
-            PromptIssue::TooLong => {
-                format!("Las instrucciones son demasiado largas (máximo {MAX_PROMPT_CHARS} caracteres).")
-            }
-            PromptIssue::MissingFragments => {
-                format!("El mensaje debe incluir {{{VAR_FRAGMENTS}}}: ahí va la transcripción.")
-            }
-            PromptIssue::RepeatedFragments => {
-                format!("Usa {{{VAR_FRAGMENTS}}} una sola vez en el mensaje.")
-            }
-            PromptIssue::FragmentsInInstructions => format!(
-                "Las instrucciones no pueden incluir {{{VAR_FRAGMENTS}}}: la transcripción va \
-                 en el mensaje, separada de las instrucciones."
+            PromptIssue::EmptyInstructions => tr!(
+                es: "Las instrucciones no pueden quedar vacías.",
+                en: "The instructions can't be empty."
+            )
+            .into(),
+            PromptIssue::TooLong => trf!(
+                es: "Las instrucciones son demasiado largas (máximo {MAX_PROMPT_CHARS} caracteres).",
+                en: "The instructions are too long (up to {MAX_PROMPT_CHARS} characters)."
             ),
-            PromptIssue::UnknownVariable(name) => format!(
-                "La variable {{{name}}} no existe. Puedes usar: {}.",
-                VARIABLES
+            PromptIssue::MissingFragments => trf!(
+                es: "El mensaje debe incluir {fragments}: ahí va la transcripción.",
+                en: "The message must include {fragments}: that's where the transcript goes."
+            ),
+            PromptIssue::RepeatedFragments => trf!(
+                es: "Usa {fragments} una sola vez en el mensaje.",
+                en: "Use {fragments} only once in the message."
+            ),
+            PromptIssue::FragmentsInInstructions => trf!(
+                es: "Las instrucciones no pueden incluir {fragments}: la transcripción va \
+                     en el mensaje, separada de las instrucciones.",
+                en: "The instructions can't include {fragments}: the transcript goes in the \
+                     message, apart from the instructions."
+            ),
+            PromptIssue::UnknownVariable(name) => {
+                let known = VARIABLE_NAMES
                     .iter()
-                    .map(|(v, _)| format!("{{{v}}}"))
+                    .map(|v| format!("{{{v}}}"))
                     .collect::<Vec<_>>()
-                    .join(", ")
-            ),
+                    .join(", ");
+                trf!(
+                    es: "La variable {{{name}}} no existe. Puedes usar: {known}.",
+                    en: "There is no {{{name}}} variable. You can use: {known}."
+                )
+            }
         }
     }
 }
@@ -157,7 +240,7 @@ pub fn validate(text: &PromptText) -> Vec<PromptIssue> {
     let mut unknown: Vec<String> = system_vars
         .into_iter()
         .chain(user_vars)
-        .filter(|v| !VARIABLES.iter().any(|(known, _)| known == v))
+        .filter(|v| !VARIABLE_NAMES.iter().any(|known| known == v))
         .collect();
     unknown.dedup();
     issues.extend(unknown.into_iter().map(PromptIssue::UnknownVariable));
@@ -327,6 +410,43 @@ mod tests {
             system: system.into(),
             user: user.into(),
         }
+    }
+
+    #[test]
+    fn notes_follow_the_recording_then_the_transcription_then_the_interface() {
+        use crate::i18n::Lang;
+        assert_eq!(notes_language(Some("en"), "es", Lang::Es), "en");
+        assert_eq!(notes_language(None, "pt", Lang::En), "pt");
+        assert_eq!(notes_language(None, "auto", Lang::En), "en");
+        assert_eq!(notes_language(Some(""), "auto", Lang::Es), "es");
+        assert_eq!(notes_language(Some("xx"), "EN", Lang::Es), "en");
+    }
+
+    #[test]
+    fn the_language_rule_names_the_language_and_keeps_quotes_literal() {
+        let rule = language_rule(language_name("en"));
+        assert!(rule.contains("en inglés"), "{rule}");
+        assert!(rule.contains("«quote»"), "{rule}");
+        assert_eq!(language_name("es"), "español");
+        assert_eq!(language_name("zz"), "zz");
+    }
+
+    #[test]
+    fn issues_are_written_in_the_interface_language() {
+        use crate::i18n::{with_lang, Lang};
+        let issue = PromptIssue::UnknownVariable("nombre".into());
+        assert_eq!(
+            with_lang(Lang::En, || issue.message()),
+            "There is no {nombre} variable. You can use: {fragmentos}, {titulo}, {idioma}."
+        );
+        assert_eq!(
+            with_lang(Lang::Es, || issue.message()),
+            "La variable {nombre} no existe. Puedes usar: {fragmentos}, {titulo}, {idioma}."
+        );
+        assert_eq!(
+            with_lang(Lang::En, variables)[0].1,
+            "The transcript (required in the message)"
+        );
     }
 
     #[test]

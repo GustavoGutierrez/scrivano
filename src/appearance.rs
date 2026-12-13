@@ -22,12 +22,12 @@ impl ThemeMode {
     /// All modes in the order they are offered in the UI.
     pub const ALL: [ThemeMode; 3] = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark];
 
-    /// User-facing Spanish label.
+    /// User-facing label in the interface language.
     pub fn label(self) -> &'static str {
         match self {
-            ThemeMode::System => "Sistema",
-            ThemeMode::Light => "Claro",
-            ThemeMode::Dark => "Oscuro",
+            ThemeMode::System => tr!(es: "Sistema", en: "System"),
+            ThemeMode::Light => tr!(es: "Claro", en: "Light"),
+            ThemeMode::Dark => tr!(es: "Oscuro", en: "Dark"),
         }
     }
 }

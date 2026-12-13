@@ -256,12 +256,12 @@ pub enum SignalState {
 impl SignalState {
     pub fn label(self) -> &'static str {
         match self {
-            SignalState::Waiting => "Esperando sonido",
-            SignalState::Signal => "Señal detectada",
-            SignalState::Silence => "Silencio",
-            SignalState::Clipping => "Saturación",
-            SignalState::Disconnected => "Desconectado",
-            SignalState::Muted => "Silenciada",
+            SignalState::Waiting => crate::tr!(es: "Esperando sonido", en: "Waiting for sound"),
+            SignalState::Signal => crate::tr!(es: "Señal detectada", en: "Signal detected"),
+            SignalState::Silence => crate::tr!(es: "Silencio", en: "Silence"),
+            SignalState::Clipping => crate::tr!(es: "Saturación", en: "Clipping"),
+            SignalState::Disconnected => crate::tr!(es: "Desconectado", en: "Disconnected"),
+            SignalState::Muted => crate::tr!(es: "Silenciada", en: "Muted"),
         }
     }
 }

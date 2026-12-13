@@ -32,16 +32,20 @@ pub trait RecorderControl: Send + Sync {
 
 impl RecorderControl for EngineShared {
     fn pause(&self) -> Result<(), String> {
-        EngineShared::pause(self)
-            .map(|_| ())
-            .ok_or_else(|| "La grabación no estaba en marcha.".to_string())
+        EngineShared::pause(self).map(|_| ()).ok_or_else(|| {
+            tr!(es: "La grabación no estaba en marcha.", en: "The recording wasn't running.")
+                .to_string()
+        })
     }
 
     fn resume(&self) -> Result<(), String> {
         if EngineShared::resume(self) {
             Ok(())
         } else {
-            Err("La grabación no estaba en pausa.".to_string())
+            Err(
+                tr!(es: "La grabación no estaba en pausa.", en: "The recording wasn't paused.")
+                    .to_string(),
+            )
         }
     }
 
@@ -49,7 +53,11 @@ impl RecorderControl for EngineShared {
         if self.is_started() {
             Ok(EngineShared::mark(self, None))
         } else {
-            Err("La grabación todavía no ha empezado.".to_string())
+            Err(tr!(
+                es: "La grabación todavía no ha empezado.",
+                en: "The recording hasn't started yet.",
+            )
+            .to_string())
         }
     }
 
@@ -229,7 +237,11 @@ impl ControlHub {
             Decision::Rejected(why) => return Outcome::Rejected(why),
         };
         let Some(control) = control else {
-            let cause = "No hay ninguna grabación en curso.".to_string();
+            let cause = tr!(
+                es: "No hay ninguna grabación en curso.",
+                en: "There's no recording in progress.",
+            )
+            .to_string();
             lock(&self.state)
                 .coordinator
                 .confirm(id, action, Err(cause.clone()));

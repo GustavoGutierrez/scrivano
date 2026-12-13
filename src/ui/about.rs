@@ -10,42 +10,57 @@ use super::theme::*;
 pub(super) fn render_about_card(ui: &mut egui::Ui) {
     components::card_frame(ui).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        components::card_title(ui, icons::INFO, "Acerca de");
+        components::card_title(ui, icons::INFO, tr!(es: "Acerca de", en: "About"));
         ui.horizontal(|ui| {
             ui.label(section("Scrivano"));
             let p = palette(ui);
             components::status_badge(
                 ui,
-                &format!("Versión {}", env!("CARGO_PKG_VERSION")),
+                &trf!(es: "Versión {}", en: "Version {}", env!("CARGO_PKG_VERSION")),
                 p.action,
             );
         });
         ui.label(body_secondary(
             ui,
-            "Graba y transcribe tus reuniones en tu equipo. Todo funciona sin conexión.",
+            tr!(
+                es: "Graba y transcribe tus reuniones en tu equipo. Todo funciona sin conexión.",
+                en: "Record and transcribe your meetings on your computer. Everything works offline."
+            ),
         ));
         ui.add_space(SPACE_12);
 
         for (glyph, heading, description) in [
             (
                 icons::MICROPHONE,
-                "Captura de audio",
-                "Graba el micrófono o lo que suena en tu equipo (PulseAudio / PipeWire).",
+                tr!(es: "Captura de audio", en: "Audio capture"),
+                tr!(
+                    es: "Graba el micrófono o lo que suena en tu equipo (PulseAudio / PipeWire).",
+                    en: "Records the microphone or what plays on your computer (PulseAudio / PipeWire)."
+                ),
             ),
             (
                 icons::FILE_TEXT,
-                "Transcripción local",
-                "Whisper convierte la voz en texto; tus datos no salen de tu equipo.",
+                tr!(es: "Transcripción local", en: "Local transcription"),
+                tr!(
+                    es: "Whisper convierte la voz en texto; tus datos no salen de tu equipo.",
+                    en: "Whisper turns speech into text; your data never leaves your computer."
+                ),
             ),
             (
                 icons::SPARKLE,
-                "IA local opcional",
-                "Ollama corrige el texto y crea resúmenes con modelos instalados en tu equipo.",
+                tr!(es: "IA local opcional", en: "Optional local AI"),
+                tr!(
+                    es: "Ollama corrige el texto y crea resúmenes con modelos instalados en tu equipo.",
+                    en: "Ollama fixes the text and writes summaries with models on your computer."
+                ),
             ),
             (
                 icons::FOLDER,
-                "Biblioteca",
-                "Busca, organiza y exporta tus grabaciones con su audio, texto y resúmenes.",
+                tr!(es: "Biblioteca", en: "Library"),
+                tr!(
+                    es: "Busca, organiza y exporta tus grabaciones con su audio, texto y resúmenes.",
+                    en: "Search, organize and export your recordings with their audio, text and summaries."
+                ),
             ),
         ] {
             let style = IconTextStyle::body(ui.visuals().strong_text_color())
@@ -75,7 +90,10 @@ pub(super) fn render_about_card(ui: &mut egui::Ui) {
         ui.add_space(SPACE_12);
         ui.label(meta(
             ui,
-            "Desarrollado por Gustavo Gutiérrez · Bogotá, Colombia",
+            tr!(
+                es: "Desarrollado por Gustavo Gutiérrez · Bogotá, Colombia",
+                en: "Made by Gustavo Gutiérrez · Bogotá, Colombia"
+            ),
         ));
     });
 }

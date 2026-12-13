@@ -17,48 +17,90 @@ use super::catalog::CatalogModel;
 use super::store::ModelStore;
 
 /// Why a download did not finish.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DownloadError {
     /// No connection, or it dropped: the partial file is kept to resume.
-    #[error("sin conexión")]
     Offline,
     /// The server answered something else than the file.
-    #[error("respuesta inesperada del servidor ({0})")]
     Http(u16),
     /// The file is not the expected one (size or SHA-256): it was deleted.
-    #[error("el archivo descargado no es correcto")]
     Corrupt,
     /// The person stopped it: the partial file is kept to resume.
-    #[error("descarga cancelada")]
     Cancelled,
     /// Not enough free space for the rest of the file.
-    #[error("no hay espacio suficiente")]
     NoSpace { needed: u64, free: u64 },
     /// The models folder cannot be written.
-    #[error("no se puede escribir en la carpeta de modelos: {0}")]
     Io(String),
 }
+
+impl std::fmt::Display for DownloadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = match self {
+            DownloadError::Offline => crate::tr!(es: "sin conexión", en: "offline").to_string(),
+            DownloadError::Http(code) => crate::trf!(
+                es: "respuesta inesperada del servidor ({code})",
+                en: "unexpected server response ({code})"
+            ),
+            DownloadError::Corrupt => crate::tr!(
+                es: "el archivo descargado no es correcto",
+                en: "the downloaded file is not correct"
+            )
+            .to_string(),
+            DownloadError::Cancelled => {
+                crate::tr!(es: "descarga cancelada", en: "download cancelled").to_string()
+            }
+            DownloadError::NoSpace { .. } => {
+                crate::tr!(es: "no hay espacio suficiente", en: "not enough free space").to_string()
+            }
+            DownloadError::Io(reason) => crate::trf!(
+                es: "no se puede escribir en la carpeta de modelos: {reason}",
+                en: "cannot write to the models folder: {reason}"
+            ),
+        };
+        f.write_str(&text)
+    }
+}
+
+impl std::error::Error for DownloadError {}
 
 impl DownloadError {
     /// One plain sentence for the UI.
     pub fn message(&self) -> String {
         match self {
-            DownloadError::Offline => "Se perdió la conexión. Pulsa «Continuar» para seguir \
-                                       donde se quedó."
-                .to_string(),
-            DownloadError::Http(_) => "El servidor de descargas no respondió bien. Inténtalo \
-                                       de nuevo más tarde."
-                .to_string(),
-            DownloadError::Corrupt => "El archivo descargado no es correcto y se ha borrado. \
-                                       Vuelve a descargarlo."
-                .to_string(),
-            DownloadError::Cancelled => "Descarga en pausa.".to_string(),
-            DownloadError::NoSpace { needed, free } => format!(
-                "No hay espacio suficiente: hacen falta {} y quedan {} libres.",
-                crate::health::format_bytes(*needed),
-                crate::health::format_bytes(*free)
-            ),
-            DownloadError::Io(_) => "No se puede guardar en la carpeta de modelos.".to_string(),
+            DownloadError::Offline => crate::tr!(
+                es: "Se perdió la conexión. Pulsa «Continuar» para seguir \
+                                       donde se quedó.",
+                en: "The connection was lost. Press \"Continue\" to pick up where it left off."
+            )
+            .to_string(),
+            DownloadError::Http(_) => crate::tr!(
+                es: "El servidor de descargas no respondió bien. Inténtalo \
+                                       de nuevo más tarde.",
+                en: "The download server did not respond properly. Try again later."
+            )
+            .to_string(),
+            DownloadError::Corrupt => crate::tr!(
+                es: "El archivo descargado no es correcto y se ha borrado. \
+                                       Vuelve a descargarlo.",
+                en: "The downloaded file was not correct and has been deleted. Download it again."
+            )
+            .to_string(),
+            DownloadError::Cancelled => {
+                crate::tr!(es: "Descarga en pausa.", en: "Download paused.").to_string()
+            }
+            DownloadError::NoSpace { needed, free } => {
+                let needed = crate::health::format_bytes(*needed);
+                let free = crate::health::format_bytes(*free);
+                crate::trf!(
+                    es: "No hay espacio suficiente: hacen falta {needed} y quedan {free} libres.",
+                    en: "Not enough free space: {needed} needed and {free} free."
+                )
+            }
+            DownloadError::Io(_) => crate::tr!(
+                es: "No se puede guardar en la carpeta de modelos.",
+                en: "Cannot save to the models folder."
+            )
+            .to_string(),
         }
     }
 
@@ -137,11 +179,9 @@ impl Progress {
 
     /// [`Progress::label`] without the percentage (shown next to a progress bar).
     pub fn detail(&self) -> String {
-        let mut parts = vec![format!(
-            "{} de {}",
-            crate::health::format_bytes(self.done),
-            crate::health::format_bytes(self.total)
-        )];
+        let done = crate::health::format_bytes(self.done);
+        let total = crate::health::format_bytes(self.total);
+        let mut parts = vec![crate::trf!(es: "{done} de {total}", en: "{done} of {total}")];
         if self.bytes_per_sec >= 1.0 {
             parts.push(format!(
                 "{}/s",
@@ -149,7 +189,8 @@ impl Progress {
             ));
         }
         if let Some(secs) = self.remaining_secs() {
-            parts.push(format!("quedan {}", format_duration(secs)));
+            let left = format_duration(secs);
+            parts.push(crate::trf!(es: "quedan {left}", en: "{left} left"));
         }
         parts.join(" · ")
     }
@@ -418,12 +459,33 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn messages_follow_the_interface_language() {
+        use crate::i18n::{with_lang, Lang};
+        assert_eq!(DownloadError::Cancelled.message(), "Descarga en pausa.");
+        with_lang(Lang::En, || {
+            assert_eq!(DownloadError::Cancelled.message(), "Download paused.");
+            assert_eq!(
+                DownloadError::Http(503).to_string(),
+                "unexpected server response (503)"
+            );
+            let progress = Progress {
+                done: 0,
+                total: 0,
+                bytes_per_sec: 0.0,
+            };
+            assert!(progress.detail().contains(" of "), "{}", progress.detail());
+        });
+    }
+
     pub(crate) fn model_for(bytes: &[u8]) -> CatalogModel {
         let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
         CatalogModel {
             id: "test",
             name: "Test",
+            name_en: "Test",
             about: "",
+            about_en: "",
             engine: Engine::WhisperCpp,
             tier: Tier::Light,
             repo: "owner/repo",

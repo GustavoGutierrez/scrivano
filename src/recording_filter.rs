@@ -6,7 +6,23 @@
 use crate::database::RecordingEntry;
 
 /// Categories offered by default in the category selector, even if no recording uses them yet.
-pub const DEFAULT_CATEGORIES: [&str; 4] = ["Trabajo", "Clase", "Reunión", "Personal"];
+/// These are the values stored in the library (data): show them with [`category_label`].
+pub const DEFAULT_CATEGORIES: [&str; 4] = ["Trabajo", "Clase", "Reunión", "Personal"]; // i18n-ignore
+
+/// How a stored category reads in the interface language: the default categories are
+/// translated, anything the person typed is shown as stored.
+pub fn category_label(stored: &str) -> &str {
+    if crate::i18n::lang() == crate::i18n::Lang::Es {
+        return stored;
+    }
+    // Stored default category names (data). i18n-ignore
+    match stored.trim().to_lowercase().as_str() {
+        "trabajo" => "Work",
+        "clase" => "Class",
+        "reunión" => "Meeting", // i18n-ignore
+        _ => stored,
+    }
+}
 
 /// Filter applied to the recordings list.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -156,5 +172,16 @@ mod tests {
             sanitize_filter(RecordingFilter::Favorites, &categories),
             RecordingFilter::Favorites
         );
+    }
+
+    #[test]
+    fn default_categories_are_translated_for_display_only() {
+        use crate::i18n::{with_lang, Lang};
+        assert_eq!(category_label("Reunión"), "Reunión");
+        with_lang(Lang::En, || {
+            assert_eq!(category_label("Reunión"), "Meeting");
+            assert_eq!(category_label(" trabajo "), "Work");
+            assert_eq!(category_label("Proyecto X"), "Proyecto X");
+        });
     }
 }

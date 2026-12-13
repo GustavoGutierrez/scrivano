@@ -86,7 +86,7 @@ impl WindowBridge {
             .roots
             .get(screen)
             .map(|s| s.root)
-            .ok_or("pantalla X11 desconocida")?;
+            .ok_or("pantalla X11 desconocida")?; // i18n-ignore (log only)
         let timestamp = server_time(&conn, root).unwrap_or(0);
         let active = atom(&conn, b"_NET_ACTIVE_WINDOW")?;
         let event = ClientMessageEvent::new(32, window, active, activation_data(timestamp));
@@ -115,6 +115,7 @@ impl WindowBridge {
         }
         std::thread::sleep(RESTORE_RETRY);
         if self.is_minimized()? {
+            // i18n-ignore (log only)
             Err("el gestor de ventanas no restauró la ventana".to_string())
         } else {
             Ok(())
@@ -123,7 +124,7 @@ impl WindowBridge {
 
     fn connect(&self) -> Result<(RustConnection, usize, u32), String> {
         let Some(window) = self.window else {
-            return Err("sin ventana X11".to_string());
+            return Err("sin ventana X11".to_string()); // i18n-ignore (log only)
         };
         let (conn, screen) = x11rb::connect(None).map_err(|e| e.to_string())?;
         Ok((conn, screen, window))
@@ -163,7 +164,7 @@ fn server_time(conn: &RustConnection, root: u32) -> Result<u32, String> {
     }
     let _ = conn.destroy_window(probe);
     let _ = conn.flush();
-    time.ok_or_else(|| "el servidor X no respondió".to_string())
+    time.ok_or_else(|| "el servidor X no respondió".to_string()) // i18n-ignore (log only)
 }
 
 fn atom(conn: &RustConnection, name: &[u8]) -> Result<u32, String> {

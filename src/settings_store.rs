@@ -78,22 +78,34 @@ impl AiProvider {
 
     pub fn label(self) -> &'static str {
         match self {
-            AiProvider::Embedded => "IA integrada (recomendada)",
+            AiProvider::Embedded => {
+                tr!(es: "IA integrada (recomendada)", en: "Integrated AI (recommended)")
+            }
             AiProvider::Ollama => "Ollama",
-            AiProvider::OpenAiCompatible => "Servidor local compatible con OpenAI",
+            AiProvider::OpenAiCompatible => tr!(
+                es: "Servidor local compatible con OpenAI",
+                en: "Local OpenAI-compatible server",
+            ),
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
-            AiProvider::Embedded => {
-                "Funciona dentro de Scrivano: solo hay que descargar un modelo una vez. \
-                 Usa la tarjeta gráfica si la hay y, si no, el procesador."
-            }
-            AiProvider::Ollama => "Usa los modelos que ya tienes instalados en Ollama.",
-            AiProvider::OpenAiCompatible => {
-                "Para quien ya usa llama-server, LM Studio u otro servidor en este equipo."
-            }
+            AiProvider::Embedded => tr!(
+                es: "Funciona dentro de Scrivano: solo hay que descargar un modelo una vez. \
+                 Usa la tarjeta gráfica si la hay y, si no, el procesador.",
+                en: "Runs inside Scrivano: you only download a model once. It uses the \
+                 graphics card if there is one, otherwise the processor.",
+            ),
+            AiProvider::Ollama => tr!(
+                es: "Usa los modelos que ya tienes instalados en Ollama.",
+                en: "Uses the models you already have installed in Ollama.",
+            ),
+            AiProvider::OpenAiCompatible => tr!(
+                es: "Para quien ya usa llama-server, LM Studio u otro servidor en este equipo.",
+                en: "For people who already use llama-server, LM Studio or another server on \
+                 this computer.",
+            ),
         }
     }
 }
@@ -113,39 +125,55 @@ impl TranscribeWhen {
 
     pub fn label(self) -> &'static str {
         match self {
-            TranscribeWhen::OnFinish => "Al finalizar la grabación",
-            TranscribeWhen::Manual => "Solo cuando lo pida",
+            TranscribeWhen::OnFinish => {
+                tr!(es: "Al finalizar la grabación", en: "When the recording ends")
+            }
+            TranscribeWhen::Manual => tr!(es: "Solo cuando lo pida", en: "Only when I ask"),
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
-            TranscribeWhen::OnFinish => {
-                "Prioriza la captura de audio y convierte la voz en texto al terminar."
-            }
-            TranscribeWhen::Manual => "El audio se guarda y tú decides cuándo pasarlo a texto.",
+            TranscribeWhen::OnFinish => tr!(
+                es: "Prioriza la captura de audio y convierte la voz en texto al terminar.",
+                en: "Puts audio capture first and turns speech into text when it ends.",
+            ),
+            TranscribeWhen::Manual => tr!(
+                es: "El audio se guarda y tú decides cuándo pasarlo a texto.",
+                en: "The audio is saved and you decide when to turn it into text.",
+            ),
         }
     }
 }
 
-/// Spoken languages offered for transcription (`auto` lets Whisper detect it).
+/// Spoken languages offered for transcription (`auto` lets Whisper detect it). The
+/// names are the Spanish reference: show them through [`language_label`], which follows
+/// the interface language.
 pub const LANGUAGES: [(&str, &str); 8] = [
-    ("es", "Español"),
-    ("auto", "Detectar automáticamente"),
-    ("en", "Inglés"),
-    ("pt", "Portugués"),
-    ("fr", "Francés"),
-    ("de", "Alemán"),
-    ("it", "Italiano"),
-    ("ca", "Catalán"),
+    ("es", "Español"),                    // i18n-ignore
+    ("auto", "Detectar automáticamente"), // i18n-ignore
+    ("en", "Inglés"),                     // i18n-ignore
+    ("pt", "Portugués"),                  // i18n-ignore
+    ("fr", "Francés"),                    // i18n-ignore
+    ("de", "Alemán"),                     // i18n-ignore
+    ("it", "Italiano"),                   // i18n-ignore
+    ("ca", "Catalán"),                    // i18n-ignore
 ];
 
-/// Name shown for a language code.
+/// Name shown for a language code, in the interface language (the code itself when
+/// unknown).
 pub fn language_label(code: &str) -> &str {
-    LANGUAGES
-        .iter()
-        .find(|(c, _)| *c == code)
-        .map_or(code, |(_, label)| label)
+    match code {
+        "es" => tr!(es: "Español", en: "Spanish"),
+        "auto" => tr!(es: "Detectar automáticamente", en: "Detect automatically"),
+        "en" => tr!(es: "Inglés", en: "English"),
+        "pt" => tr!(es: "Portugués", en: "Portuguese"),
+        "fr" => tr!(es: "Francés", en: "French"),
+        "de" => tr!(es: "Alemán", en: "German"),
+        "it" => tr!(es: "Italiano", en: "Italian"),
+        "ca" => tr!(es: "Catalán", en: "Catalan"),
+        other => other,
+    }
 }
 
 /// AI results that can be created automatically after the transcript.
@@ -174,7 +202,7 @@ pub const GLOSSARY_MAX_CHARS: usize = 600;
 /// Longest trash retention offered.
 pub const RETENTION_MAX_DAYS: u32 = 365;
 
-/// One invalid value, in plain Spanish.
+/// One invalid value, in plain words (interface language).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsIssue {
     /// Settings key (`ollama_port`, `ui_scale`…).
@@ -197,14 +225,22 @@ pub fn validate(s: &AppSettings) -> Vec<SettingsIssue> {
     if s.ollama_port == 0 {
         issues.push(SettingsIssue::new(
             "ollama_port",
-            "El puerto de la IA debe ser un número entre 1 y 65535.",
+            tr!(
+                es: "El puerto de la IA debe ser un número entre 1 y 65535.",
+                en: "The AI port must be a number between 1 and 65535.",
+            ),
         ));
     }
     if crate::notebook::llm::check_endpoint(&s.ollama_host, s.ollama_port.max(1), true).is_err() {
         issues.push(SettingsIssue::new(
             "ollama_host",
-            "La dirección de la IA no es válida: escribe solo un nombre de equipo o una IP, \
-             por ejemplo «localhost».",
+            tr!(
+                es: "La dirección de la IA no es válida: escribe solo un nombre de equipo \
+                 o una IP, \
+                 por ejemplo «localhost».",
+                en: "The AI address isn't valid: type only a computer name or an IP, for \
+                 example \"localhost\".",
+            ),
         ));
     }
     if s.openai_port == 0
@@ -212,32 +248,49 @@ pub fn validate(s: &AppSettings) -> Vec<SettingsIssue> {
     {
         issues.push(SettingsIssue::new(
             "openai_endpoint",
-            "La dirección del servidor local no es válida: escribe un nombre de equipo o una \
-             IP (por ejemplo «127.0.0.1») y un puerto entre 1 y 65535.",
+            tr!(
+                es: "La dirección del servidor local no es válida: escribe un nombre de \
+                 equipo o una \
+                 IP (por ejemplo «127.0.0.1») y un puerto entre 1 y 65535.",
+                en: "The local server address isn't valid: type a computer name or an IP (for \
+                 example \"127.0.0.1\") and a port between 1 and 65535.",
+            ),
         ));
     }
     if !(UI_SCALE_MIN..=UI_SCALE_MAX).contains(&s.ui_scale) || !s.ui_scale.is_finite() {
         issues.push(SettingsIssue::new(
             "ui_scale",
-            "La escala de la interfaz debe estar entre el 75 % y el 200 %.",
+            tr!(
+                es: "La escala de la interfaz debe estar entre el 75 % y el 200 %.",
+                en: "The interface scale must be between 75% and 200%.",
+            ),
         ));
     }
     if s.ollama_context != 0 && !(CONTEXT_MIN..=CONTEXT_MAX).contains(&s.ollama_context) {
         issues.push(SettingsIssue::new(
             "ollama_context",
-            format!("El contexto debe ser automático o estar entre {CONTEXT_MIN} y {CONTEXT_MAX}."),
+            trf!(
+                es: "El contexto debe ser automático o estar entre {CONTEXT_MIN} y {CONTEXT_MAX}.",
+                en: "The context must be automatic or between {CONTEXT_MIN} and {CONTEXT_MAX}.",
+            ),
         ));
     }
     if !(TIMEOUT_MIN..=TIMEOUT_MAX).contains(&s.ollama_timeout_secs) {
         issues.push(SettingsIssue::new(
             "ollama_timeout_secs",
-            format!("El tiempo límite debe estar entre {TIMEOUT_MIN} y {TIMEOUT_MAX} segundos."),
+            trf!(
+                es: "El tiempo límite debe estar entre {TIMEOUT_MIN} y {TIMEOUT_MAX} segundos.",
+                en: "The time limit must be between {TIMEOUT_MIN} and {TIMEOUT_MAX} seconds.",
+            ),
         ));
     }
     if s.glossary.chars().count() > GLOSSARY_MAX_CHARS {
         issues.push(SettingsIssue::new(
             "glossary",
-            format!("El glosario es demasiado largo: como mucho {GLOSSARY_MAX_CHARS} caracteres."),
+            trf!(
+                es: "El glosario es demasiado largo: como mucho {GLOSSARY_MAX_CHARS} caracteres.",
+                en: "The glossary is too long: at most {GLOSSARY_MAX_CHARS} characters.",
+            ),
         ));
     }
     if !LANGUAGES
@@ -246,21 +299,28 @@ pub fn validate(s: &AppSettings) -> Vec<SettingsIssue> {
     {
         issues.push(SettingsIssue::new(
             "language_default",
-            "Elige un idioma de la lista.",
+            tr!(es: "Elige un idioma de la lista.", en: "Choose a language from the list."),
         ));
     }
     let folder = Path::new(s.recordings_folder.trim());
     if s.recordings_folder.trim().is_empty() || !folder.is_absolute() {
         issues.push(SettingsIssue::new(
             "recordings_folder",
-            "La carpeta de grabaciones debe ser una ruta completa, por ejemplo \
-             /home/tu-usuario/Scrivano.",
+            tr!(
+                es: "La carpeta de grabaciones debe ser una ruta completa, por ejemplo \
+                 /home/tu-usuario/Scrivano.",
+                en: "The recordings folder must be a full path, for example \
+                 /home/your-user/Scrivano.",
+            ),
         ));
     }
     if s.trash_retention_days > RETENTION_MAX_DAYS {
         issues.push(SettingsIssue::new(
             "trash_retention_days",
-            format!("La papelera puede guardar como mucho {RETENTION_MAX_DAYS} días."),
+            trf!(
+                es: "La papelera puede guardar como mucho {RETENTION_MAX_DAYS} días.",
+                en: "The trash can keep recordings for at most {RETENTION_MAX_DAYS} days.",
+            ),
         ));
     }
     if let Some(unknown) = s
@@ -270,7 +330,10 @@ pub fn validate(s: &AppSettings) -> Vec<SettingsIssue> {
     {
         issues.push(SettingsIssue::new(
             "auto_artifacts",
-            format!("Tipo de resultado desconocido: «{unknown}»."),
+            trf!(
+                es: "Tipo de resultado desconocido: «{unknown}».",
+                en: "Unknown result type: \"{unknown}\".",
+            ),
         ));
     }
     if let Err(problem) = crate::shortcuts::Keymap::from_overrides(&s.shortcuts) {
@@ -361,7 +424,7 @@ pub fn merge_draft(
 /// so (see [`crate::snap_paths::classify_snap_location`]).
 ///
 /// # Errors
-/// A plain-Spanish reason.
+/// A plain-language reason (interface language).
 pub fn check_recordings_folder(text: &str) -> Result<PathBuf, String> {
     check_recordings_folder_in(text, crate::snap_paths::SnapEnv::from_env().as_ref())
 }
@@ -370,19 +433,27 @@ pub fn check_recordings_folder(text: &str) -> Result<PathBuf, String> {
 /// snap).
 ///
 /// # Errors
-/// A plain-Spanish reason.
+/// A plain-language reason (interface language).
 pub fn check_recordings_folder_in(
     text: &str,
     snap: Option<&crate::snap_paths::SnapEnv>,
 ) -> Result<PathBuf, String> {
-    use crate::snap_paths::{classify_snap_location, SnapLocation, SNAP_BLOCKED_MESSAGE};
+    use crate::snap_paths::{classify_snap_location, snap_blocked_message, SnapLocation};
     let text = text.trim();
     if text.is_empty() {
-        return Err("Escribe la carpeta donde guardar las grabaciones.".into());
+        return Err(tr!(
+            es: "Escribe la carpeta donde guardar las grabaciones.",
+            en: "Type the folder where recordings are saved.",
+        )
+        .into());
     }
     let mut path = PathBuf::from(text);
     if !path.is_absolute() {
-        return Err("Escribe la ruta completa de la carpeta (empieza por «/»).".into());
+        return Err(tr!(
+            es: "Escribe la ruta completa de la carpeta (empieza por «/»).",
+            en: "Type the full path of the folder (it starts with \"/\").",
+        )
+        .into());
     }
     if let Some(env) = snap {
         path = crate::snap_paths::rebase_snap_revision_path(&path, env);
@@ -390,21 +461,34 @@ pub fn check_recordings_folder_in(
     // What the snap rules forbid explains the failure better than "permissions".
     let reason = |generic: &str| match snap {
         Some(env) if classify_snap_location(&path, env) == SnapLocation::Blocked => {
-            SNAP_BLOCKED_MESSAGE.to_string()
+            snap_blocked_message().to_string()
         }
         _ => generic.to_string(),
     };
     if path.exists() && !path.is_dir() {
-        return Err("Esa ruta es un archivo, no una carpeta.".into());
+        return Err(tr!(
+            es: "Esa ruta es un archivo, no una carpeta.",
+            en: "That path is a file, not a folder.",
+        )
+        .into());
     }
-    std::fs::create_dir_all(&path)
-        .map_err(|_| reason("No se pudo crear la carpeta. Comprueba los permisos."))?;
+    std::fs::create_dir_all(&path).map_err(|_| {
+        reason(tr!(
+            es: "No se pudo crear la carpeta. Comprueba los permisos.",
+            en: "Couldn't create the folder. Check the permissions.",
+        ))
+    })?;
     let probe = path.join(format!(".scrivano-prueba-{}", std::process::id()));
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&probe)
-        .map_err(|_| reason("No se puede escribir en esa carpeta. Elige otra."))?;
+        .map_err(|_| {
+            reason(tr!(
+                es: "No se puede escribir en esa carpeta. Elige otra.",
+                en: "Can't write to that folder. Choose another.",
+            ))
+        })?;
     let _ = std::fs::remove_file(&probe);
     Ok(path)
 }
@@ -609,6 +693,20 @@ mod tests {
         assert_eq!(language_label("es"), "Español");
         assert_eq!(language_label("auto"), "Detectar automáticamente");
         assert_eq!(language_label("xx"), "xx");
+        for (code, label) in LANGUAGES {
+            assert_eq!(language_label(code), label);
+        }
+        crate::i18n::with_lang(crate::i18n::Lang::En, || {
+            assert_eq!(language_label("en"), "English");
+            assert_eq!(AiProvider::Embedded.label(), "Integrated AI (recommended)");
+            let s = AppSettings {
+                ollama_timeout_secs: 1,
+                ..AppSettings::default()
+            };
+            assert!(validate(&s)
+                .iter()
+                .any(|i| i.message == "The time limit must be between 30 and 1800 seconds."));
+        });
     }
 
     #[test]
@@ -634,7 +732,7 @@ mod tests {
 
     #[test]
     fn inside_a_snap_blocked_folders_explain_the_snap_rules() {
-        use crate::snap_paths::{SnapEnv, SNAP_BLOCKED_MESSAGE};
+        use crate::snap_paths::{snap_blocked_message, SnapEnv};
         let dir = tempfile::tempdir().expect("temp dir");
         let home = dir.path().join("home");
         let env = SnapEnv {
@@ -649,19 +747,19 @@ mod tests {
         let hidden = blocker.join("rec");
         assert_eq!(
             check_recordings_folder_in(&hidden.to_string_lossy(), Some(&env)),
-            Err(SNAP_BLOCKED_MESSAGE.to_string())
+            Err(snap_blocked_message().to_string())
         );
         // Outside a snap the same failure keeps the generic reason.
         let plain = check_recordings_folder_in(&hidden.to_string_lossy(), None);
         assert!(plain.is_err());
-        assert_ne!(plain, Err(SNAP_BLOCKED_MESSAGE.to_string()));
+        assert_ne!(plain, Err(snap_blocked_message().to_string()));
         // A visible home folder that fails is not blamed on the snap rules.
         let visible_blocker = home.join("archivo");
         std::fs::write(&visible_blocker, b"x").expect("file");
         let visible = visible_blocker.join("rec");
         assert_ne!(
             check_recordings_folder_in(&visible.to_string_lossy(), Some(&env)),
-            Err(SNAP_BLOCKED_MESSAGE.to_string())
+            Err(snap_blocked_message().to_string())
         );
     }
 

@@ -9,7 +9,7 @@ use egui_phosphor::regular as icons;
 
 use super::capture::Metered;
 use super::components::{self, ActionButton, ButtonKind, IconTextStyle, NoticeKind};
-use super::health::check_row;
+use super::health::{check_row, checking_computer_label};
 use super::settings::device_combo;
 use super::theme::*;
 use super::App;
@@ -75,7 +75,10 @@ impl App {
         self.settings.onboarding_completed = true;
         self.save_settings();
         if let Some((_, true)) = &self.config_save_notification {
-            self.show_error("No se pudieron guardar los ajustes del asistente.");
+            self.show_error(tr!(
+                es: "No se pudieron guardar los ajustes del asistente.",
+                en: "The assistant's settings could not be saved."
+            ));
         }
         self.config_save_notification = None;
         self.open_recorder();
@@ -166,8 +169,12 @@ impl App {
         ui.horizontal(|ui| {
             if ui
                 .add(
-                    ActionButton::new(ButtonKind::Ghost, "Omitir")
-                        .tooltip("Puedes volver a este asistente desde «Estado y ayuda»"),
+                    ActionButton::new(ButtonKind::Ghost, tr!(es: "Omitir", en: "Skip")).tooltip(
+                        tr!(
+                            es: "Puedes volver a este asistente desde «Estado y ayuda»",
+                            en: "You can come back to this assistant from \"Status & help\""
+                        ),
+                    ),
                 )
                 .clicked()
             {
@@ -178,10 +185,12 @@ impl App {
                 // step can wait.
                 let model_pending = step == OnboardingStep::Model && !self.onboarding_model_ready;
                 let (label, icon) = match step {
-                    OnboardingStep::Welcome => ("Empezar", icons::ARROW_RIGHT),
-                    OnboardingStep::Ai => ("Terminar", icons::CHECK),
-                    _ if model_pending => ("Más tarde", icons::ARROW_RIGHT),
-                    _ => ("Siguiente", icons::ARROW_RIGHT),
+                    OnboardingStep::Welcome => {
+                        (tr!(es: "Empezar", en: "Start"), icons::ARROW_RIGHT)
+                    }
+                    OnboardingStep::Ai => (tr!(es: "Terminar", en: "Finish"), icons::CHECK),
+                    _ if model_pending => (tr!(es: "Más tarde", en: "Later"), icons::ARROW_RIGHT),
+                    _ => (tr!(es: "Siguiente", en: "Next"), icons::ARROW_RIGHT),
                 };
                 // One primary action per view: the permission guide's or the download's
                 // button wins.
@@ -199,7 +208,12 @@ impl App {
                     }
                 }
                 if let Some(previous) = step.previous() {
-                    if components::secondary_button(ui, Some(icons::ARROW_LEFT), "Atrás").clicked()
+                    if components::secondary_button(
+                        ui,
+                        Some(icons::ARROW_LEFT),
+                        tr!(es: "Atrás", en: "Back"),
+                    )
+                    .clicked()
                     {
                         go_to = Some(previous);
                     }
@@ -218,12 +232,18 @@ impl App {
             ui.add(egui::Image::new(&logo).fit_to_exact_size(egui::vec2(LOGO_SIZE, LOGO_SIZE)));
             ui.add_space(SPACE_8);
         }
-        ui.label(title("Te damos la bienvenida a Scrivano"));
+        ui.label(title(tr!(
+            es: "Te damos la bienvenida a Scrivano",
+            en: "Welcome to Scrivano"
+        )));
         ui.add_space(SPACE_4);
         ui.add(
             egui::Label::new(body_secondary(
                 ui,
-                "Graba tus reuniones, clases o notas de voz y conviértelas en texto.",
+                tr!(
+                    es: "Graba tus reuniones, clases o notas de voz y conviértelas en texto.",
+                    en: "Record your meetings, classes or voice notes and turn them into text."
+                ),
             ))
             .wrap(true),
         );
@@ -232,15 +252,25 @@ impl App {
         for (glyph, text) in [
             (
                 icons::LOCK_KEY,
-                "Todo ocurre en tu equipo: tus grabaciones no se envían a internet.",
+                tr!(
+                    es: "Todo ocurre en tu equipo: tus grabaciones no se envían a internet.",
+                    en: "Everything happens on your computer: your recordings are not sent \
+                         to the internet."
+                ),
             ),
             (
                 icons::FILE_TEXT,
-                "La voz se convierte en texto automáticamente, sin conexión.",
+                tr!(
+                    es: "La voz se convierte en texto automáticamente, sin conexión.",
+                    en: "Speech is turned into text automatically, offline."
+                ),
             ),
             (
                 icons::SPARKLE,
-                "Si quieres, crea resúmenes con IA local (opcional).",
+                tr!(
+                    es: "Si quieres, crea resúmenes con IA local (opcional).",
+                    en: "If you like, write summaries with local AI (optional)."
+                ),
             ),
         ] {
             let style = IconTextStyle::body(ui.visuals().text_color()).icon_color(p.action);
@@ -253,22 +283,35 @@ impl App {
         components::callout(
             ui,
             NoticeKind::Info,
-            "Antes de grabar, avisa a las personas de la reunión y pide su permiso.",
+            tr!(
+                es: "Antes de grabar, avisa a las personas de la reunión y pide su permiso.",
+                en: "Before recording, tell the people in the meeting and ask for their \
+                     permission."
+            ),
         );
         ui.add_space(SPACE_12);
         ui.label(meta(
             ui,
-            "Te llevará un minuto. Puedes omitirlo y volver cuando quieras.",
+            tr!(
+                es: "Te llevará un minuto. Puedes omitirlo y volver cuando quieras.",
+                en: "It takes a minute. You can skip it and come back any time."
+            ),
         ));
     }
 
     fn sound_step(&mut self, ui: &mut egui::Ui) {
-        ui.label(title("Permisos y sonido"));
+        ui.label(title(
+            tr!(es: "Permisos y sonido", en: "Permissions and sound"),
+        ));
         ui.add_space(SPACE_4);
         ui.add(
             egui::Label::new(body_secondary(
                 ui,
-                "Comprobamos que Scrivano puede oír tu micrófono y el sonido del equipo.",
+                tr!(
+                    es: "Comprobamos que Scrivano puede oír tu micrófono y el sonido del equipo.",
+                    en: "We check that Scrivano can hear your microphone and this computer's \
+                         sound."
+                ),
             ))
             .wrap(true),
         );
@@ -282,8 +325,13 @@ impl App {
 
         components::field_label_help(
             ui,
-            "Micrófono",
-            "El micrófono que recoge tu voz. Si usas auriculares con micrófono, elígelos aquí.",
+            tr!(es: "Micrófono", en: "Microphone"),
+            tr!(
+                es: "El micrófono que recoge tu voz. Si usas auriculares con micrófono, elígelos \
+                     aquí.",
+                en: "The microphone that picks up your voice. If you use a headset, choose it \
+                     here."
+            ),
         );
         let before = self.selected_input_index;
         device_combo(
@@ -298,9 +346,13 @@ impl App {
         ui.add_space(SPACE_12);
         components::field_label_help(
             ui,
-            "Salida de sonido",
-            "Los altavoces o auriculares por los que escuchas. Si no hay micrófono, Scrivano \
-             graba lo que suena por aquí.",
+            tr!(es: "Salida de sonido", en: "Sound output"),
+            tr!(
+                es: "Los altavoces o auriculares por los que escuchas. Si no hay micrófono, \
+                     Scrivano graba lo que suena por aquí.",
+                en: "The speakers or headphones you listen with. Without a microphone, \
+                     Scrivano records what plays here."
+            ),
         );
         device_combo(
             ui,
@@ -317,16 +369,22 @@ impl App {
         let active = self.mic_test.is_some();
         ui.horizontal(|ui| {
             let (label, icon) = if active {
-                ("Detener prueba", icons::STOP)
+                (tr!(es: "Detener prueba", en: "Stop test"), icons::STOP)
             } else {
-                ("Probar micrófono", icons::MICROPHONE)
+                (
+                    tr!(es: "Probar micrófono", en: "Test microphone"),
+                    icons::MICROPHONE,
+                )
             };
             if ui
                 .add(
                     ActionButton::new(ButtonKind::Secondary, label)
                         .icon(icon)
                         .enabled(!recording)
-                        .tooltip("Habla durante unos segundos para ver si llega el sonido"),
+                        .tooltip(tr!(
+                            es: "Habla durante unos segundos para ver si llega el sonido",
+                            en: "Speak for a few seconds to see if the sound comes through"
+                        )),
                 )
                 .clicked()
             {
@@ -338,7 +396,10 @@ impl App {
             }
             components::help_tip(
                 ui,
-                "La barra se mueve cuando el micrófono recoge sonido. No se guarda nada.",
+                tr!(
+                    es: "La barra se mueve cuando el micrófono recoge sonido. No se guarda nada.",
+                    en: "The bar moves when the microphone picks up sound. Nothing is saved."
+                ),
             );
         });
 
@@ -363,24 +424,39 @@ impl App {
             components::callout(
                 ui,
                 NoticeKind::Error,
-                "No se pudo usar el micrófono. Revisa los permisos de arriba o elige otro \
-                 micrófono.",
+                tr!(
+                    es: "No se pudo usar el micrófono. Revisa los permisos de arriba o elige otro \
+                         micrófono.",
+                    en: "The microphone could not be used. Check the permissions above or \
+                         choose another microphone."
+                ),
             );
             self.stop_mic_test();
             return;
         }
         let p = palette(ui);
-        components::level_meter(ui, level, p.track_mic, "Nivel del micrófono");
+        components::level_meter(
+            ui,
+            level,
+            p.track_mic,
+            tr!(es: "Nivel del micrófono", en: "Microphone level"),
+        );
         ui.add_space(SPACE_4);
         if heard {
             components::icon_text(
                 ui,
                 icons::CHECK_CIRCLE,
-                "¡Se te oye bien!",
+                tr!(es: "¡Se te oye bien!", en: "We can hear you well!"),
                 IconTextStyle::body(ui.visuals().text_color()).icon_color(p.action),
             );
         } else {
-            ui.label(meta(ui, "Habla con normalidad: la barra debería moverse."));
+            ui.label(meta(
+                ui,
+                tr!(
+                    es: "Habla con normalidad: la barra debería moverse.",
+                    en: "Speak normally: the bar should move."
+                ),
+            ));
         }
         if expired {
             self.stop_mic_test();
@@ -390,12 +466,15 @@ impl App {
     }
 
     fn transcription_step(&mut self, ui: &mut egui::Ui) {
-        ui.label(title("Transcripción"));
+        ui.label(title(tr!(es: "Transcripción", en: "Transcription")));
         ui.add_space(SPACE_4);
         ui.add(
             egui::Label::new(body_secondary(
                 ui,
-                "Scrivano convierte la voz en texto en tu equipo, sin internet.",
+                tr!(
+                    es: "Scrivano convierte la voz en texto en tu equipo, sin internet.",
+                    en: "Scrivano turns speech into text on your computer, without internet."
+                ),
             ))
             .wrap(true),
         );
@@ -404,15 +483,22 @@ impl App {
         ui.add_space(SPACE_16);
         components::field_label_help(
             ui,
-            "Idioma de tus grabaciones",
-            "El idioma en el que se habla. Elegirlo bien mejora mucho el texto.",
+            tr!(es: "Idioma de tus grabaciones", en: "Language of your recordings"),
+            tr!(
+                es: "El idioma en el que se habla. Elegirlo bien mejora mucho el texto.",
+                en: "The language being spoken. Choosing it right greatly improves the text."
+            ),
         );
         let mut language = if self.settings.language_default == "en" {
             "en"
         } else {
             "es"
         };
-        if components::segmented(ui, &mut language, &[("es", "Español"), ("en", "Inglés")]) {
+        let options = [
+            ("es", tr!(es: "Español", en: "Spanish")),
+            ("en", tr!(es: "Inglés", en: "English")),
+        ];
+        if components::segmented(ui, &mut language, &options) {
             self.settings.language_default = language.to_string();
         }
     }
@@ -420,13 +506,21 @@ impl App {
     /// Downloads the speech model recommended for this machine. Returns whether a model
     /// is usable or on its way.
     fn model_step(&mut self, ui: &mut egui::Ui) -> bool {
-        ui.label(title("Modelo de transcripción"));
+        ui.label(title(tr!(
+            es: "Modelo de transcripción",
+            en: "Transcription model"
+        )));
         ui.add_space(SPACE_4);
         ui.add(
             egui::Label::new(body_secondary(
                 ui,
-                "Para pasar la voz a texto, Scrivano usa un modelo que se descarga una sola \
-                 vez. Después funciona sin internet y nada sale de tu equipo.",
+                tr!(
+                    es: "Para pasar la voz a texto, Scrivano usa un modelo que se descarga una \
+                         sola vez. Después funciona sin internet y nada sale de tu equipo.",
+                    en: "To turn speech into text, Scrivano uses a model that is downloaded \
+                         only once. After that it works offline and nothing leaves your \
+                         computer."
+                ),
             ))
             .wrap(true),
         );
@@ -435,14 +529,19 @@ impl App {
     }
 
     fn ai_step(&mut self, ui: &mut egui::Ui) {
-        ui.label(title("IA opcional"));
+        ui.label(title(tr!(es: "IA opcional", en: "Optional AI")));
         ui.add_space(SPACE_4);
         ui.add(
             egui::Label::new(body_secondary(
                 ui,
-                "La IA integrada crea resúmenes, tareas y decisiones sin salir de tu equipo. \
-                 Su modelo se descarga una vez desde Ajustes → IA. No hace falta para grabar \
-                 ni para transcribir.",
+                tr!(
+                    es: "La IA integrada crea resúmenes, tareas y decisiones sin salir de tu \
+                         equipo. Su modelo se descarga una vez desde Ajustes → IA. No hace falta \
+                         para grabar ni para transcribir.",
+                    en: "The integrated AI writes summaries, tasks and decisions without \
+                         leaving your computer. Its model is downloaded once from Settings > \
+                         AI. It is not needed to record or transcribe."
+                ),
             ))
             .wrap(true),
         );
@@ -453,7 +552,10 @@ impl App {
             components::checkbox(
                 ui,
                 &mut self.ollama_enabled,
-                body("Mejorar el texto automáticamente al terminar de grabar"),
+                body(tr!(
+                    es: "Mejorar el texto automáticamente al terminar de grabar",
+                    en: "Improve the text automatically when a recording ends"
+                )),
             );
         }
         ui.add_space(SPACE_16);
@@ -461,7 +563,10 @@ impl App {
         components::icon_text(
             ui,
             icons::CHECK_CIRCLE,
-            "Todo listo. Pulsa «Terminar» para empezar a grabar.",
+            tr!(
+                es: "Todo listo. Pulsa «Terminar» para empezar a grabar.",
+                en: "All set. Press \"Finish\" to start recording."
+            ),
             IconTextStyle::body(ui.visuals().text_color()).icon_color(p.action),
         );
     }
@@ -471,7 +576,7 @@ impl App {
         let mut fix = None;
         match self.health.report.clone() {
             None => {
-                ui.label(meta(ui, "Comprobando tu equipo…"));
+                ui.label(meta(ui, checking_computer_label()));
             }
             Some(report) => {
                 for group in groups {
@@ -492,8 +597,12 @@ impl App {
                             components::callout(
                                 ui,
                                 NoticeKind::Info,
-                                "Falta el modelo de transcripción: lo descargas en el paso \
-                                 siguiente.",
+                                tr!(
+                                    es: "Falta el modelo de transcripción: lo descargas en el \
+                                         paso siguiente.",
+                                    en: "The transcription model is missing: you download it \
+                                         in the next step."
+                                ),
                             );
                             ui.add_space(SPACE_8);
                             continue;
@@ -524,7 +633,11 @@ impl App {
 fn step_indicator(ui: &mut egui::Ui, step: OnboardingStep) {
     let p = palette(ui);
     let total = OnboardingStep::ALL.len();
-    ui.label(meta(ui, format!("Paso {} de {}", step.index() + 1, total)));
+    let current = step.index() + 1;
+    ui.label(meta(
+        ui,
+        trf!(es: "Paso {current} de {total}", en: "Step {current} of {total}"),
+    ));
     ui.add_space(SPACE_4);
     let width = ui.available_width();
     let gap = SPACE_4;

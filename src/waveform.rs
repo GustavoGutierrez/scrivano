@@ -77,8 +77,10 @@ pub fn played_fraction(position_secs: f64, duration_secs: f64) -> f32 {
 /// Reads a WAV file and returns [`PEAK_RESOLUTION`] peaks and its duration. Streams the
 /// samples, so long recordings never load fully into memory.
 pub fn read_wav_peaks(path: &Path) -> Result<WavPeaks> {
-    let mut reader = hound::WavReader::open(path)
-        .with_context(|| format!("No se pudo abrir {}", path.display()))?;
+    let mut reader = hound::WavReader::open(path).with_context(|| {
+        let path = path.display();
+        crate::trf!(es: "No se pudo abrir {path}", en: "Could not open {path}")
+    })?;
     let spec = reader.spec();
     let frames = reader.duration() as usize;
     let duration_secs = if spec.sample_rate > 0 {
@@ -90,13 +92,20 @@ pub fn read_wav_peaks(path: &Path) -> Result<WavPeaks> {
     match spec.sample_format {
         hound::SampleFormat::Float => {
             for sample in reader.samples::<f32>() {
-                acc.push(sample.context("Archivo de audio dañado")?);
+                acc.push(sample.with_context(
+                    || crate::tr!(es: "Archivo de audio dañado", en: "Damaged audio file"),
+                )?);
             }
         }
         hound::SampleFormat::Int => {
             let scale = 2f32.powi(i32::from(spec.bits_per_sample.saturating_sub(1)));
             for sample in reader.samples::<i32>() {
-                acc.push(sample.context("Archivo de audio dañado")? as f32 / scale);
+                acc.push(
+                    sample.with_context(
+                        || crate::tr!(es: "Archivo de audio dañado", en: "Damaged audio file"),
+                    )? as f32
+                        / scale,
+                );
             }
         }
     }

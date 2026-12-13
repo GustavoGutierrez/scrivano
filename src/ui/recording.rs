@@ -18,11 +18,30 @@ use crate::health::RecordingBlocker;
 use crate::processing::Stage;
 use crate::shortcuts::{with_shortcut, Shortcut};
 
-/// "12/12/2026 a las 11:51" from a stored local time ("2026-12-12 11:51:33").
+/// "12/12/2026 a las 11:51" (or "Dec 12, 2026 at 11:51") from a stored local time
+/// ("2026-12-12 11:51:33").
 fn friendly_time(stored: &str) -> String {
     chrono::NaiveDateTime::parse_from_str(stored, "%Y-%m-%d %H:%M:%S")
-        .map(|t| t.format("%d/%m/%Y a las %H:%M").to_string())
+        .map(|t| {
+            let date = crate::i18n::format_date(crate::i18n::lang(), t.date());
+            let time = t.format("%H:%M");
+            trf!(es: "{date} a las {time}", en: "{date} at {time}")
+        })
         .unwrap_or_else(|_| stored.to_string())
+}
+
+/// Display name of an entry of [`SOURCE_APPS`] (the stored value stays in Spanish).
+fn source_app_label(app: &'static str) -> &'static str {
+    match app {
+        "Presencial" => tr!(es: "Presencial", en: "In person"), // i18n-ignore: stored value
+        "Otro" => tr!(es: "Otro", en: "Other"),                 // i18n-ignore: stored value
+        other => other,
+    }
+}
+
+/// Label of the "no place declared" choice.
+fn no_source_label() -> &'static str {
+    tr!(es: "Sin indicar", en: "Not set")
 }
 
 /// Icon and colour of a track.
@@ -61,7 +80,7 @@ pub(super) struct RowStyle {
 pub(super) fn track_row(ui: &mut egui::Ui, view: &TrackMeterView, style: RowStyle) {
     let p = palette(ui);
     let (glyph, color) = track_style(p, view.track);
-    let name = view.track.speaker_label();
+    let name = view.track.display_label();
     ui.horizontal(|ui| {
         components::icon_text(
             ui,
@@ -72,7 +91,7 @@ pub(super) fn track_row(ui: &mut egui::Ui, view: &TrackMeterView, style: RowStyl
         ui.label(meta(ui, super::truncate_ui_text(&view.device, 40)));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let (label, state_glyph, state_color) = if view.paused {
-                ("En pausa", icons::PAUSE, p.warning)
+                (paused_label(), icons::PAUSE, p.warning)
             } else {
                 let (g, c) = signal_style(p, view.state);
                 (view.state.label(), g, c)
@@ -87,13 +106,13 @@ pub(super) fn track_row(ui: &mut egui::Ui, view: &TrackMeterView, style: RowStyl
     });
     if style.reduce_motion {
         let text = if view.paused {
-            "Sin nivel mientras está en pausa".to_string()
+            tr!(es: "Sin nivel mientras está en pausa", en: "No level while paused").to_string()
         } else {
-            format!(
-                "Nivel {} · pico {}",
+            let (level, peak) = (
                 viz::format_dbfs(view.rms_dbfs),
-                viz::format_dbfs(view.peak_dbfs)
-            )
+                viz::format_dbfs(view.peak_dbfs),
+            );
+            trf!(es: "Nivel {level} · pico {peak}", en: "Level {level} · peak {peak}")
         };
         ui.label(meta(ui, text));
         return;
@@ -120,22 +139,26 @@ pub(super) fn track_row(ui: &mut egui::Ui, view: &TrackMeterView, style: RowStyl
                     view.rms_dbfs,
                     view.peak_dbfs,
                     color,
-                    &format!("Nivel de {name}"),
+                    &trf!(es: "Nivel de {name}", en: "{name} level"),
                 );
                 ui.add_space(SPACE_8);
             }
             ui.with_layout(
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| match style.live_view {
-                    LiveView::Waveform => {
-                        viz::draw_bars(ui, &view.waveform, color, true, &format!("Onda de {name}"))
-                    }
+                    LiveView::Waveform => viz::draw_bars(
+                        ui,
+                        &view.waveform,
+                        color,
+                        true,
+                        &trf!(es: "Onda de {name}", en: "{name} waveform"),
+                    ),
                     LiveView::Spectrum => viz::draw_bars(
                         ui,
                         &view.spectrum,
                         color,
                         false,
-                        &format!("Espectro de {name}"),
+                        &trf!(es: "Espectro de {name}", en: "{name} spectrum"),
                     ),
                 },
             );
@@ -152,18 +175,27 @@ impl App {
                 ui.set_max_width(CONTENT_MAX_WIDTH.min(ui.available_width()));
                 let (heading, subtitle) = if self.capture_started() {
                     (
-                        "Grabación en curso",
-                        "Puedes cerrar o minimizar la ventana: la grabación continúa.",
+                        tr!(es: "Grabación en curso", en: "Recording in progress"),
+                        tr!(
+                            es: "Puedes cerrar o minimizar la ventana: la grabación continúa.",
+                            en: "You can close or minimize the window: recording continues."
+                        ),
                     )
                 } else if self.is_recording() {
                     (
-                        "Preparando la grabación",
-                        "Comprobando el micrófono y el sonido.",
+                        tr!(es: "Preparando la grabación", en: "Preparing the recording"),
+                        tr!(
+                            es: "Comprobando el micrófono y el sonido.",
+                            en: "Checking the microphone and sound."
+                        ),
                     )
                 } else {
                     (
-                        "Nueva grabación",
-                        "Graba una reunión, una clase o una nota de voz.",
+                        tr!(es: "Nueva grabación", en: "New recording"),
+                        tr!(
+                            es: "Graba una reunión, una clase o una nota de voz.",
+                            en: "Record a meeting, a class or a voice note."
+                        ),
                     )
                 };
                 components::screen_header(ui, heading, Some(subtitle));
@@ -192,33 +224,46 @@ impl App {
     // ── Pre-check ───────────────────────────────────────────────────────────
 
     fn precheck_card(&mut self, ui: &mut egui::Ui) {
-        components::field_label(ui, "Título (opcional)");
+        components::field_label(ui, tr!(es: "Título (opcional)", en: "Title (optional)"));
         let width = components::field_width(ui);
-        components::text_input(ui, &mut self.precheck.title, width)
-            .on_hover_text("Puedes cambiarlo después");
+        components::text_input(ui, &mut self.precheck.title, width).on_hover_text(tr!(
+            es: "Puedes cambiarlo después",
+            en: "You can change it later"
+        ));
         ui.add_space(SPACE_12);
 
         components::field_label_help(
             ui,
-            "Dónde es la reunión",
-            "Solo sirve para organizar tus grabaciones. Scrivano no lo detecta por su cuenta.",
+            tr!(es: "Dónde es la reunión", en: "Where the meeting is"),
+            tr!(
+                es: "Solo sirve para organizar tus grabaciones. Scrivano no lo detecta por su cuenta.",
+                en: "Only used to organize your recordings. Scrivano does not detect it by itself."
+            ),
         );
         let current = self
             .precheck
             .source_app
             .and_then(|i| SOURCE_APPS.get(i))
             .copied()
-            .unwrap_or("Sin indicar");
+            .map_or_else(no_source_label, source_app_label);
         let mut chosen = None;
         components::combo_box(ui, "precheck_source_app", body(current), width, |ui| {
-            if components::combo_option(ui, self.precheck.source_app.is_none(), body("Sin indicar"))
-                .clicked()
+            if components::combo_option(
+                ui,
+                self.precheck.source_app.is_none(),
+                body(no_source_label()),
+            )
+            .clicked()
             {
                 chosen = Some(None);
             }
-            for (i, app) in SOURCE_APPS.iter().enumerate() {
-                if components::combo_option(ui, self.precheck.source_app == Some(i), body(*app))
-                    .clicked()
+            for (i, app) in SOURCE_APPS.iter().copied().enumerate() {
+                if components::combo_option(
+                    ui,
+                    self.precheck.source_app == Some(i),
+                    body(source_app_label(app)),
+                )
+                .clicked()
                 {
                     chosen = Some(Some(i));
                 }
@@ -249,7 +294,10 @@ impl App {
         components::callout(
             ui,
             NoticeKind::Info,
-            "Antes de empezar, avisa a las personas de la reunión de que vas a grabar.",
+            tr!(
+                es: "Antes de empezar, avisa a las personas de la reunión de que vas a grabar.",
+                en: "Before you start, tell the people in the meeting that you are recording."
+            ),
         );
         ui.add_space(SPACE_12);
         self.recording_readiness(ui);
@@ -264,10 +312,14 @@ impl App {
         } else {
             ButtonKind::Primary
         };
-        let tip = with_shortcut("Empezar a grabar", &self.keymap, Shortcut::StartRecording);
+        let tip = with_shortcut(
+            tr!(es: "Empezar a grabar", en: "Start recording"),
+            &self.keymap,
+            Shortcut::StartRecording,
+        );
         if ui
             .add(
-                ActionButton::new(kind, "Iniciar grabación")
+                ActionButton::new(kind, tr!(es: "Iniciar grabación", en: "Start recording"))
                     .icon(icons::RECORD)
                     .min_width(MIN_TARGET * 6.0)
                     .tooltip(&tip),
@@ -282,9 +334,13 @@ impl App {
     pub(super) fn capture_mode_picker(&mut self, ui: &mut egui::Ui) {
         components::field_label_help(
             ui,
-            "Qué grabar",
-            "«Micrófono + sistema» graba tu voz y lo que suena en el equipo (lo que dicen los \
+            tr!(es: "Qué grabar", en: "What to record"),
+            tr!(
+                es: "«Micrófono + sistema» graba tu voz y lo que suena en el equipo (lo que dicen los \
              demás en una videollamada) en dos pistas separadas.",
+                en: "\"Microphone + system\" records your voice and what plays on the computer \
+             (what others say in a video call) on two separate tracks."
+            ),
         );
         let mut mode = self.settings.capture_mode;
         let options: Vec<(CaptureMode, &str)> = [
@@ -308,7 +364,7 @@ impl App {
     pub(super) fn capture_device_pickers(&mut self, ui: &mut egui::Ui, id: &str) {
         let mode = self.settings.capture_mode;
         if mode.includes(TrackKind::Mic) {
-            components::field_label(ui, "Micrófono");
+            components::field_label(ui, tr!(es: "Micrófono", en: "Microphone"));
             let before = self.selected_input_index;
             device_combo(
                 ui,
@@ -324,19 +380,28 @@ impl App {
         if mode.includes(TrackKind::System) {
             components::field_label_help(
                 ui,
-                "Sonido del equipo",
-                "La salida por la que escuchas la reunión (altavoces o auriculares). Se graba \
+                tr!(es: "Sonido del equipo", en: "Computer sound"),
+                tr!(
+                    es: "La salida por la que escuchas la reunión (altavoces o auriculares). Se graba \
                  lo que suena por ella.",
+                    en: "The output you hear the meeting through (speakers or headphones). \
+                 Whatever plays through it is recorded."
+                ),
             );
             if self.settings.follow_default_output {
-                let label = self
-                    .system_source()
-                    .map(|s| s.label)
-                    .unwrap_or_else(|| "Salida predeterminada".to_string());
-                ui.label(body(format!("La salida predeterminada ({label})")));
+                let label = self.system_source().map(|s| s.label).unwrap_or_else(|| {
+                    tr!(es: "Salida predeterminada", en: "Default output").to_string()
+                });
+                ui.label(body(trf!(
+                    es: "La salida predeterminada ({label})",
+                    en: "The default output ({label})"
+                )));
                 ui.label(meta(
                     ui,
-                    "Cámbialo en Ajustes → Audio → Opciones avanzadas.",
+                    tr!(
+                        es: "Cámbialo en Ajustes → Audio → Opciones avanzadas.",
+                        en: "Change it in Settings > Audio > Advanced options."
+                    ),
                 ));
             } else {
                 let before = self.selected_output_index;
@@ -358,17 +423,30 @@ impl App {
         components::callout(
             ui,
             NoticeKind::Warning,
-            "Ahora Scrivano también puede grabar el sonido del equipo: lo que dicen las demás \
+            tr!(
+                es: "Ahora Scrivano también puede grabar el sonido del equipo: lo que dicen las demás \
              personas en una videollamada. ¿Quieres grabarlo además de tu micrófono?",
+                en: "Scrivano can now also record the computer's sound: what other people say in \
+             a video call. Do you want to record it along with your microphone?"
+            ),
         );
         ui.add_space(SPACE_8);
         ui.horizontal(|ui| {
-            if components::primary_button(ui, Some(icons::RECORD), "Sí, grabar los dos").clicked()
+            if components::primary_button(
+                ui,
+                Some(icons::RECORD),
+                tr!(es: "Sí, grabar los dos", en: "Yes, record both"),
+            )
+            .clicked()
             {
                 self.answer_system_confirmation(true);
             }
-            if components::secondary_button(ui, Some(icons::MICROPHONE), "Solo mi micrófono")
-                .clicked()
+            if components::secondary_button(
+                ui,
+                Some(icons::MICROPHONE),
+                tr!(es: "Solo mi micrófono", en: "Only my microphone"),
+            )
+            .clicked()
             {
                 self.answer_system_confirmation(false);
             }
@@ -389,15 +467,22 @@ impl App {
             self.readiness_notice(
                 ui,
                 NoticeKind::Warning,
-                "Scrivano no consigue usar el sonido del equipo, así que la grabación podría \
+                tr!(
+                    es: "Scrivano no consigue usar el sonido del equipo, así que la grabación podría \
                  quedar vacía.",
+                    en: "Scrivano cannot use the computer's sound, so the recording could end up \
+                 empty."
+                ),
             );
         }
         if !crate::speech::SpeechRecognizer::model_available(self.speech.as_ref()) {
             self.readiness_notice(
                 ui,
                 NoticeKind::Info,
-                "Falta el modelo de transcripción: se guardará el audio, pero no el texto.",
+                tr!(
+                    es: "Falta el modelo de transcripción: se guardará el audio, pero no el texto.",
+                    en: "The transcription model is missing: the audio will be saved, but not the text."
+                ),
             );
         }
     }
@@ -405,7 +490,13 @@ impl App {
     fn readiness_notice(&mut self, ui: &mut egui::Ui, kind: NoticeKind, text: &str) {
         components::callout(ui, kind, text);
         ui.add_space(SPACE_4);
-        if components::ghost_button(ui, Some(icons::LIFEBUOY), "Ver cómo arreglarlo").clicked() {
+        if components::ghost_button(
+            ui,
+            Some(icons::LIFEBUOY),
+            tr!(es: "Ver cómo arreglarlo", en: "See how to fix it"),
+        )
+        .clicked()
+        {
             self.open_health(ui.ctx());
         }
         ui.add_space(SPACE_12);
@@ -421,7 +512,10 @@ impl App {
         let OpenState::Blocked(failed) = state else {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(body("Abriendo las fuentes de sonido…"));
+                ui.label(body(tr!(
+                    es: "Abriendo las fuentes de sonido…",
+                    en: "Opening the sound sources…"
+                )));
             });
             return;
         };
@@ -435,7 +529,7 @@ impl App {
                     .find(|m| m.track == *t)
                     .map(|m| m.device.clone())
                     .unwrap_or_default();
-                format!("{} ({device})", t.speaker_label())
+                format!("{} ({device})", t.display_label())
             })
             .collect();
         let available: Vec<TrackKind> = capture
@@ -443,40 +537,41 @@ impl App {
             .into_iter()
             .filter(|t| !failed.contains(t))
             .collect();
-        components::callout(
-            ui,
-            NoticeKind::Error,
-            &format!(
-                "No se pudo abrir: {}. Comprueba que está conectado y encendido.",
-                names.join(", ")
-            ),
-        );
+        components::callout(ui, NoticeKind::Error, &{
+            let names = names.join(", ");
+            trf!(
+                es: "No se pudo abrir: {names}. Comprueba que está conectado y encendido.",
+                en: "Could not open: {names}. Check that it is plugged in and turned on."
+            )
+        });
         ui.add_space(SPACE_12);
         ui.horizontal_wrapped(|ui| {
-            if components::primary_button(ui, Some(icons::ARROW_CLOCKWISE), "Reintentar").clicked()
+            if components::primary_button(ui, Some(icons::ARROW_CLOCKWISE), retry_label()).clicked()
             {
                 self.retry_failed_tracks();
             }
-            if components::secondary_button(ui, Some(icons::SLIDERS), "Elegir dispositivo")
-                .clicked()
+            if components::secondary_button(
+                ui,
+                Some(icons::SLIDERS),
+                tr!(es: "Elegir dispositivo", en: "Choose device"),
+            )
+            .clicked()
             {
                 self.abandon_capture();
             }
             if let Some(track) = available.first() {
-                let label = format!(
-                    "Continuar solo con {}",
-                    track.speaker_label().to_lowercase()
-                );
                 let label = if available.len() == 1 {
-                    label
+                    let track = track.display_label().to_lowercase();
+                    trf!(es: "Continuar solo con {track}", en: "Continue with {track} only")
                 } else {
-                    "Continuar con las disponibles".to_string()
+                    tr!(es: "Continuar con las disponibles", en: "Continue with the available ones")
+                        .to_string()
                 };
                 if components::secondary_button(ui, Some(icons::PLAY), &label).clicked() {
                     self.continue_with_available();
                 }
             }
-            if components::ghost_button(ui, None, "Cancelar").clicked() {
+            if components::ghost_button(ui, None, tr!(es: "Cancelar", en: "Cancel")).clicked() {
                 self.abandon_capture();
             }
         });
@@ -495,7 +590,7 @@ impl App {
         self.capture_warnings(ui);
         self.feed_live_voice_check();
         if self.mic_gain.live.is_quiet() {
-            components::callout(ui, NoticeKind::Warning, crate::mic_gain::LIVE_QUIET_TEXT);
+            components::callout(ui, NoticeKind::Warning, crate::mic_gain::live_quiet_text());
             ui.add_space(SPACE_8);
         }
 
@@ -521,14 +616,20 @@ impl App {
                 let (glyph, label, tip) = if muted {
                     (
                         icons::MICROPHONE,
-                        "Activar mi pista",
-                        "Tu micrófono vuelve a grabarse",
+                        tr!(es: "Activar mi pista", en: "Unmute my track"),
+                        tr!(
+                            es: "Tu micrófono vuelve a grabarse",
+                            en: "Your microphone is recorded again"
+                        ),
                     )
                 } else {
                     (
                         icons::MICROPHONE_SLASH,
-                        "Silenciar mi pista",
-                        "Tu micrófono graba silencio hasta que lo actives; el resto sigue",
+                        tr!(es: "Silenciar mi pista", en: "Mute my track"),
+                        tr!(
+                            es: "Tu micrófono graba silencio hasta que lo actives; el resto sigue",
+                            en: "Your microphone records silence until you unmute it; the rest goes on"
+                        ),
                     )
                 };
                 if ui
@@ -544,22 +645,31 @@ impl App {
             }
             let confirm = self.capture.as_ref().is_some_and(|c| c.discard_confirm);
             let label = if confirm {
-                "Sí, descartar"
+                tr!(es: "Sí, descartar", en: "Yes, discard")
             } else {
-                "Descartar"
+                discard_label()
             };
             if ui
                 .add(
                     ActionButton::new(ButtonKind::GhostDanger, label)
                         .icon(icons::TRASH)
-                        .tooltip("Detiene la grabación y la borra sin guardarla"),
+                        .tooltip(tr!(
+                            es: "Detiene la grabación y la borra sin guardarla",
+                            en: "Stops the recording and deletes it without saving"
+                        )),
                 )
                 .clicked()
             {
                 self.discard_capture();
             }
             if confirm {
-                ui.label(meta(ui, "Pulsa otra vez para borrar esta grabación."));
+                ui.label(meta(
+                    ui,
+                    tr!(
+                        es: "Pulsa otra vez para borrar esta grabación.",
+                        en: "Click again to delete this recording."
+                    ),
+                ));
             }
         });
     }
@@ -571,29 +681,40 @@ impl App {
         };
         let mut messages = Vec::new();
         if capture.reduced() {
-            let kept: Vec<&str> = capture.tracks().iter().map(|t| t.speaker_label()).collect();
-            messages.push((
-                NoticeKind::Info,
-                format!("Esta grabación solo incluye: {}.", kept.join(" y ")),
-            ));
+            let kept: Vec<&str> = capture.tracks().iter().map(|t| t.display_label()).collect();
+            messages.push((NoticeKind::Info, {
+                let kept = kept.join(tr!(es: " y ", en: " and "));
+                trf!(
+                    es: "Esta grabación solo incluye: {kept}.",
+                    en: "This recording only includes: {kept}."
+                )
+            }));
         }
         if capture.auto_paused {
             messages.push((
                 NoticeKind::Error,
-                "Se perdió el sonido de todas las fuentes, así que la grabación está en pausa. \
-                 Revisa que los dispositivos estén conectados y pulsa Reanudar."
-                    .to_string(),
+                tr!(
+                    es: "Se perdió el sonido de todas las fuentes, así que la grabación está en pausa. \
+                 Revisa que los dispositivos estén conectados y pulsa Reanudar.",
+                    en: "Sound from all sources was lost, so the recording is paused. Check that \
+                 the devices are connected and click Resume."
+                )
+                .to_string(),
             ));
         } else {
             for (track, status) in capture.metered.engine.statuses() {
                 if let TrackPhase::Reconnecting { .. } = status.phase {
                     messages.push((
                         NoticeKind::Warning,
-                        format!(
-                            "Se perdió la señal de {}. Scrivano vuelve a intentarlo solo; el \
+                        {
+                            let track = track.display_label().to_lowercase();
+                            trf!(
+                                es: "Se perdió la señal de {track}. Scrivano vuelve a intentarlo solo; el \
                              resto sigue grabando y el hueco quedará marcado.",
-                            track.speaker_label().to_lowercase()
-                        ),
+                                en: "The {track} signal was lost. Scrivano keeps retrying on its own; \
+                             the rest keeps recording and the gap will be marked."
+                            )
+                        },
                     ));
                 }
             }
@@ -601,9 +722,13 @@ impl App {
         if capture.write_error().is_some() {
             messages.push((
                 NoticeKind::Error,
-                "No se puede seguir guardando el audio (¿disco lleno?). Lo grabado hasta ahora \
-                 está a salvo: pulsa Finalizar."
-                    .to_string(),
+                tr!(
+                    es: "No se puede seguir guardando el audio (¿disco lleno?). Lo grabado hasta ahora \
+                 está a salvo: pulsa Finalizar.",
+                    en: "The audio can no longer be saved (disk full?). What was recorded so far \
+                 is safe: click Finish."
+                )
+                .to_string(),
             ));
         }
         for (kind, text) in messages {
@@ -647,7 +772,10 @@ impl App {
         if self.mic_gain.raising() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(body("Subiendo el volumen del micrófono…"));
+                ui.label(body(tr!(
+                    es: "Subiendo el volumen del micrófono…",
+                    en: "Raising the microphone volume…"
+                )));
             });
             ui.add_space(SPACE_12);
             return;
@@ -677,8 +805,10 @@ impl App {
         if self.mic_gain.dismissed.as_ref() == Some(&key) {
             return;
         }
-        let action = can_raise(volume.as_ref())
-            .then_some((icons::SPEAKER_HIGH, "Subir volumen del micrófono"));
+        let action = can_raise(volume.as_ref()).then_some((
+            icons::SPEAKER_HIGH,
+            tr!(es: "Subir volumen del micrófono", en: "Raise microphone volume"),
+        ));
         match components::notice_banner(ui, NoticeKind::Warning, &text, action) {
             components::NoticeResponse::Action => self.raise_mic_volume(),
             components::NoticeResponse::Dismissed => self.mic_gain.dismissed = Some(key),
@@ -686,13 +816,13 @@ impl App {
         }
         ui.add_space(SPACE_4);
         ui.horizontal(|ui| {
-            ui.label(meta(
-                ui,
-                format!(
-                    "Es lo mismo que subirlo en {}.",
-                    crate::mic_gain::SYSTEM_SETTINGS_PATH
-                ),
-            ));
+            ui.label(meta(ui, {
+                let path = crate::mic_gain::system_settings_path();
+                trf!(
+                    es: "Es lo mismo que subirlo en {path}.",
+                    en: "It is the same as raising it in {path}."
+                )
+            }));
             components::help_tip(ui, &help_text());
         });
         ui.add_space(SPACE_12);
@@ -703,7 +833,10 @@ impl App {
         if self.settings.reduce_motion {
             ui.label(meta(
                 ui,
-                "Movimiento reducido: se muestran solo los niveles en números.",
+                tr!(
+                    es: "Movimiento reducido: se muestran solo los niveles en números.",
+                    en: "Reduced motion: levels are shown as numbers only."
+                ),
             ));
             ui.add_space(SPACE_8);
             return;
@@ -751,9 +884,9 @@ impl App {
         let p = palette(ui);
         let paused = self.capture_paused();
         let (color, label) = if paused {
-            (p.warning, "En pausa")
+            (p.warning, paused_label())
         } else {
-            (p.destructive, "Grabando")
+            (p.destructive, tr!(es: "Grabando", en: "Recording"))
         };
         let (rect, _) =
             ui.allocate_exact_size(egui::vec2(SPACE_12, SPACE_12), egui::Sense::hover());
@@ -765,7 +898,10 @@ impl App {
             components::icon_text(
                 ui,
                 icons::BOOKMARK_SIMPLE,
-                &format!("Marcador en {}", super::format_time_simple(secs)),
+                &{
+                    let at = super::format_time_simple(secs);
+                    trf!(es: "Marcador en {at}", en: "Bookmark at {at}")
+                },
                 IconTextStyle::meta(p.text_secondary).icon_color(p.action),
             );
         }
@@ -784,27 +920,27 @@ impl App {
         let busy = self.control_pending();
         let keys = &self.keymap;
         let finish_tip = with_shortcut(
-            "Detener y guardar la grabación",
+            tr!(es: "Detener y guardar la grabación", en: "Stop and save the recording"),
             keys,
             Shortcut::FinishRecording,
         );
         let mark_tip = with_shortcut(
-            "Añadir un marcador en este momento",
+            tr!(es: "Añadir un marcador en este momento", en: "Add a bookmark at this moment"),
             keys,
             Shortcut::AddMarker,
         );
         let pause_tip = with_shortcut(
             if paused {
-                "Seguir grabando"
+                tr!(es: "Seguir grabando", en: "Keep recording")
             } else {
-                "Pausar la grabación"
+                tr!(es: "Pausar la grabación", en: "Pause the recording")
             },
             keys,
             Shortcut::PauseResume,
         );
         if ui
             .add(
-                ActionButton::new(ButtonKind::Danger, "Finalizar")
+                ActionButton::new(ButtonKind::Danger, tr!(es: "Finalizar", en: "Finish"))
                     .icon(icons::STOP)
                     .tooltip(&finish_tip),
             )
@@ -815,7 +951,7 @@ impl App {
         }
         if ui
             .add(
-                ActionButton::new(ButtonKind::Secondary, "Marcar")
+                ActionButton::new(ButtonKind::Secondary, tr!(es: "Marcar", en: "Mark"))
                     .icon(icons::BOOKMARK_SIMPLE)
                     .enabled(!paused && !busy)
                     .tooltip(&mark_tip),
@@ -825,9 +961,9 @@ impl App {
             self.mark_moment();
         }
         let (icon, label) = if paused {
-            (icons::PLAY, "Reanudar")
+            (icons::PLAY, tr!(es: "Reanudar", en: "Resume"))
         } else {
-            (icons::PAUSE, "Pausar")
+            (icons::PAUSE, tr!(es: "Pausar", en: "Pause"))
         };
         if ui
             .add(
@@ -861,15 +997,29 @@ impl App {
             }
         };
         match &state.stage {
-            Stage::SavingAudio => running(ui, "Guardando el audio…", None, p.action),
+            Stage::SavingAudio => running(
+                ui,
+                tr!(es: "Guardando el audio…", en: "Saving the audio…"),
+                None,
+                p.action,
+            ),
             Stage::Done => {
-                ui.label(body("Audio guardado. El texto se crea en segundo plano."));
+                ui.label(body(tr!(
+                    es: "Audio guardado. El texto se crea en segundo plano.",
+                    en: "Audio saved. The text is created in the background."
+                )));
             }
             Stage::Failed(reason) => {
                 let text = if state.saved.is_some() {
-                    format!("El audio está guardado, pero no se pudo preparar el texto. {reason}")
+                    trf!(
+                        es: "El audio está guardado, pero no se pudo preparar el texto. {reason}",
+                        en: "The audio is saved, but the text could not be prepared. {reason}"
+                    )
                 } else {
-                    format!("No se pudo guardar el audio. {reason}")
+                    trf!(
+                        es: "No se pudo guardar el audio. {reason}",
+                        en: "Could not save the audio. {reason}"
+                    )
                 };
                 components::callout(ui, NoticeKind::Error, &text);
             }
@@ -879,17 +1029,21 @@ impl App {
             if state.stage.is_running() {
                 ui.label(meta(
                     ui,
-                    "Puedes revisar otras grabaciones mientras tanto. Al terminar se abrirá la \
+                    tr!(
+                        es: "Puedes revisar otras grabaciones mientras tanto. Al terminar se abrirá la \
                      nueva.",
+                        en: "You can look at other recordings meanwhile. The new one opens when \
+                     it is done."
+                    ),
                 ));
             } else {
                 if state.saved.is_some()
-                    && components::secondary_button(ui, Some(icons::ARROW_CLOCKWISE), "Reintentar")
+                    && components::secondary_button(ui, Some(icons::ARROW_CLOCKWISE), retry_label())
                         .clicked()
                 {
                     self.retry_job(ui.ctx());
                 }
-                if components::ghost_button(ui, None, "Cerrar").clicked() {
+                if components::ghost_button(ui, None, tr!(es: "Cerrar", en: "Close")).clicked() {
                     self.dismiss_job();
                 }
             }
@@ -907,36 +1061,30 @@ impl App {
         for session in sessions {
             ui.scope(|ui| {
                 ui.set_max_width(CONTENT_MAX_WIDTH.min(ui.available_width()));
-                let name = session
-                    .title
-                    .as_deref()
-                    .map(|t| format!("«{t}», del "))
-                    .unwrap_or_else(|| "del ".to_string());
                 components::callout(
                     ui,
                     NoticeKind::Warning,
-                    &format!(
-                        "La grabación {name}{} se interrumpió antes de guardarse. Se puede \
-                         recuperar lo que llegó a grabarse.",
-                        friendly_time(&session.started_at)
-                    ),
+                    &recovery_message(session.title.as_deref(), &session.started_at),
                 );
                 ui.add_space(SPACE_4);
                 ui.horizontal(|ui| {
                     if components::primary_button(
                         ui,
                         Some(icons::ARROW_COUNTER_CLOCKWISE),
-                        "Recuperar grabación",
+                        tr!(es: "Recuperar grabación", en: "Recover recording"),
                     )
                     .clicked()
                     {
                         self.recover_session(&session.dir, ui.ctx());
                     }
                     if ui
-                        .add(ActionButton::new(ButtonKind::Ghost, "Descartar").tooltip(
-                            "Deja de ofrecerla. Los archivos se quedan en la carpeta de \
+                        .add(
+                            ActionButton::new(ButtonKind::Ghost, discard_label()).tooltip(tr!(
+                                es: "Deja de ofrecerla. Los archivos se quedan en la carpeta de \
                                  grabaciones.",
-                        ))
+                                en: "Stops offering it. The files stay in the recordings folder."
+                            )),
+                        )
                         .clicked()
                     {
                         self.dismiss_recovery(&session.dir);
@@ -948,9 +1096,64 @@ impl App {
     }
 }
 
+/// Notice of an interrupted session that can be recovered.
+fn recovery_message(title: Option<&str>, started_at: &str) -> String {
+    let when = friendly_time(started_at);
+    match title {
+        Some(title) => trf!(
+            es: "La grabación «{title}», del {when} se interrumpió antes de guardarse. Se puede \
+                 recuperar lo que llegó a grabarse.",
+            en: "The recording \"{title}\" from {when} was interrupted before it was saved. \
+                 What was recorded can be recovered."
+        ),
+        None => trf!(
+            es: "La grabación del {when} se interrumpió antes de guardarse. Se puede \
+                 recuperar lo que llegó a grabarse.",
+            en: "The recording from {when} was interrupted before it was saved. What was \
+                 recorded can be recovered."
+        ),
+    }
+}
+
+/// State label of a paused recording or track.
+fn paused_label() -> &'static str {
+    tr!(es: "En pausa", en: "Paused")
+}
+
+fn retry_label() -> &'static str {
+    tr!(es: "Reintentar", en: "Retry")
+}
+
+fn discard_label() -> &'static str {
+    tr!(es: "Descartar", en: "Discard")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::friendly_time;
+    use super::{friendly_time, recovery_message, source_app_label};
+    use crate::i18n::{with_lang, Lang};
+
+    #[test]
+    fn recovery_notice_in_both_languages() {
+        assert_eq!(
+            recovery_message(Some("Equipo"), "2026-12-12 11:51:33"),
+            "La grabación «Equipo», del 12/12/2026 a las 11:51 se interrumpió antes de \
+             guardarse. Se puede recuperar lo que llegó a grabarse."
+        );
+        with_lang(Lang::En, || {
+            assert_eq!(
+                friendly_time("2026-12-12 11:51:33"),
+                "Dec 12, 2026 at 11:51"
+            );
+            assert_eq!(
+                recovery_message(None, "2026-12-12 11:51:33"),
+                "The recording from Dec 12, 2026 at 11:51 was interrupted before it was \
+                 saved. What was recorded can be recovered."
+            );
+            assert_eq!(source_app_label("Presencial"), "In person");
+            assert_eq!(source_app_label("Zoom"), "Zoom");
+        });
+    }
 
     #[test]
     fn stored_times_read_naturally() {
