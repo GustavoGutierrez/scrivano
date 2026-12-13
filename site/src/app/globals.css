@@ -1,0 +1,217 @@
+@import "tailwindcss";
+
+/* Dark mode follows `data-theme` on <html>, set before paint by the inline theme script
+   (stored choice, otherwise prefers-color-scheme). Without JS the media query below
+   still applies the dark palette. */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@theme {
+  --color-forest: #09683d;
+  --color-emerald: #15854a;
+  --color-leaf: #77c849;
+  --color-lime: #9bdf59;
+  --color-mint: #45e3a0;
+  --color-charcoal: #193238;
+  --color-warm: #fafcfa;
+  --color-mist: #edf6f0;
+  --color-greenblack: #0d1514;
+}
+
+/* `inline` so utilities read the variables where they are used: a subtree with its own
+   data-theme (the privacy band) gets its own palette. */
+@theme inline {
+  /* Semantic tokens (switch with the theme). */
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-accent: var(--accent);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-bg: var(--accent-bg);
+  --color-highlight: var(--highlight);
+  --color-ring: var(--ring);
+
+  --font-display: var(--font-manrope), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+:root {
+  color-scheme: light;
+  --bg: #fafcfa;
+  --surface: #ffffff;
+  --surface-2: #edf6f0;
+  --fg: #193238;
+  --muted: #4a5e5a; /* 6.3:1 on mist, 6.8:1 on warm white */
+  --line: #cfe1d6;
+  --accent: #09683d; /* text/links: 6.7:1 on warm white */
+  --accent-bg: #09683d; /* primary button background */
+  --accent-fg: #ffffff; /* 6.9:1 on forest */
+  --highlight: #77c849;
+  --ring: #09683d;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0d1514;
+    --surface: #14201e;
+    --surface-2: #193238;
+    --fg: #edf6f0;
+    --muted: #a9bdb6;
+    --line: #26403a;
+    --accent: #45e3a0;
+    --accent-bg: #9bdf59;
+    --accent-fg: #0d1514;
+    --highlight: #9bdf59;
+    --ring: #9bdf59;
+  }
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0d1514; /* green-black */
+  --surface: #14201e;
+  --surface-2: #193238;
+  --fg: #edf6f0; /* 15:1 on green-black */
+  --muted: #a9bdb6; /* 8.5:1 on surface */
+  --line: #26403a;
+  --accent: #45e3a0; /* 11:1 on green-black */
+  --accent-bg: #9bdf59;
+  --accent-fg: #0d1514; /* 11.5:1 on lime */
+  --highlight: #9bdf59;
+  --ring: #9bdf59;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    scroll-padding-top: 6rem;
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--font-sans);
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+  }
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+  }
+  p {
+    text-wrap: pretty;
+  }
+  :focus-visible {
+    outline: 3px solid var(--ring);
+    outline-offset: 3px;
+    border-radius: 6px;
+  }
+  ::selection {
+    background: #9bdf59;
+    color: #0d1514;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Theme-specific screenshots: only the one matching the active theme is displayed
+   (hidden lazy images are never downloaded). */
+.only-dark {
+  display: none;
+}
+[data-theme="dark"] .only-light {
+  display: none;
+}
+[data-theme="dark"] .only-dark {
+  display: block;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .only-light {
+    display: none;
+  }
+  :root:not([data-theme]) .only-dark {
+    display: block;
+  }
+}
+
+@layer components {
+  .container-page {
+    margin-inline: auto;
+    width: 100%;
+    max-width: 72rem;
+    padding-inline: 1.25rem;
+  }
+  @media (min-width: 640px) {
+    .container-page {
+      padding-inline: 2rem;
+    }
+  }
+  .kicker {
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--accent);
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 2.75rem;
+    padding: 0.625rem 1.25rem;
+    border-radius: 999px;
+    font-weight: 600;
+    transition:
+      transform 150ms ease,
+      background-color 150ms ease,
+      border-color 150ms ease;
+  }
+  .btn:hover {
+    transform: translateY(-1px);
+  }
+  .btn-primary {
+    background: var(--accent-bg);
+    color: var(--accent-fg);
+  }
+  .btn-secondary {
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--fg);
+  }
+  .btn-secondary:hover {
+    border-color: var(--accent);
+  }
+  .card {
+    border: 1px solid var(--line);
+    background: var(--surface);
+    border-radius: 1.5rem;
+  }
+  .shot-frame {
+    overflow: hidden;
+    border-radius: 1rem;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    box-shadow:
+      0 1px 2px rgb(13 21 20 / 0.06),
+      0 24px 48px -24px rgb(13 21 20 / 0.35);
+  }
+}

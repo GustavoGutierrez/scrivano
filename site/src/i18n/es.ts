@@ -1,0 +1,311 @@
+/**
+ * Spanish copy. This file is the source of truth for the dictionary shape: `en.ts` must
+ * provide exactly the same keys (enforced by the `Dictionary` type).
+ *
+ * Every claim here must be backed by README.md / README.es.md / snap/snapcraft.yaml.
+ */
+const es = {
+  meta: {
+    title: "Scrivano — Tú conversa. Scrivano toma nota.",
+    description:
+      "Graba tus reuniones en Linux, transcríbelas con Whisper y obtén resumen, tareas y decisiones con su momento exacto. Todo en tu equipo. Código abierto (MIT).",
+    ogAlt: "Scrivano: tú conversa, Scrivano toma nota. Grabación y notas de reuniones en Linux.",
+  },
+  a11y: {
+    skip: "Saltar al contenido",
+    mainNav: "Principal",
+    footerNav: "Pie de página",
+    themeToLight: "Cambiar a tema claro",
+    themeToDark: "Cambiar a tema oscuro",
+    langSwitch: "English",
+    externalSuffix: "(se abre en una pestaña nueva)",
+    logoAlt: "Logotipo de Scrivano",
+  },
+  nav: {
+    demo: "Demo",
+    features: "Funciones",
+    privacy: "Privacidad",
+    gallery: "Capturas",
+    download: "Descargar",
+    faq: "Preguntas",
+    install: "Instalar",
+  },
+  hero: {
+    eyebrow: "Scrivano 2.0 · Linux · Código abierto",
+    titleA: "Tú conversa.",
+    titleB: "Scrivano toma nota.",
+    lead: "Graba tus reuniones, clases y notas de voz, las pasa a texto y escribe las notas por ti: un resumen, las tareas con responsable y fecha, y las decisiones. Todo ocurre en tu equipo; el audio nunca sale de él.",
+    ctaPrimary: "Instalar desde Snap Store",
+    ctaSecondary: "Ver el código en GitHub",
+    facts: ["Gratis y MIT", "Sin cuentas ni telemetría", "Español e inglés"],
+    shotAlt:
+      "Scrivano mostrando la biblioteca de grabaciones y el resumen ejecutivo de la reunión «Plan de lanzamiento v1.4», con puntos principales, acuerdos y riesgos enlazados a su minuto.",
+  },
+  demo: {
+    kicker: "Demo",
+    title: "Del audio a las notas, en cuatro pasos",
+    lead: "Un recorrido simulado con capturas reales de la app. No es la app en vivo: es para que veas qué hace antes de instalarla.",
+    badge: "Demo simulada · capturas reales",
+    play: "Reproducir recorrido",
+    pause: "Pausar recorrido",
+    stepOf: "Paso {n} de {total}",
+    tabsLabel: "Pasos de la demo",
+    steps: [
+      {
+        label: "Grabar",
+        title: "Graba las dos partes de la llamada",
+        body: "Tu micrófono y el sonido del equipo se guardan en dos pistas, con forma de onda o espectro en vivo y un aviso de «señal detectada» en cada una.",
+      },
+      {
+        label: "Transcribir",
+        title: "Whisper lo pasa a texto en tu equipo",
+        body: "Busca en la transcripción, corrige un segmento o haz clic en cualquier línea para escucharla.",
+      },
+      {
+        label: "Resumir",
+        title: "Las notas se escriben solas",
+        body: "Tareas con responsable y fecha, decisiones y resumen. Cada punto conserva la cita y el segundo del que sale; tú confirmas, editas o descartas.",
+      },
+      {
+        label: "Preguntar",
+        title: "Pregunta a esta reunión",
+        body: "Haz preguntas sobre una grabación o sobre todas las de una categoría. La respuesta trae enlaces a los momentos que la respaldan.",
+      },
+    ],
+  },
+  features: {
+    kicker: "Funciones",
+    title: "Todo lo que necesitas después de colgar",
+    lead: "Lo que incluye Scrivano 2.0, sin letra pequeña.",
+    items: {
+      dual: {
+        title: "Dos pistas, sin mezclar",
+        body: "Micrófono y audio del sistema por separado, con medidores de nivel, pausa, marcadores y la opción de silenciar tu pista.",
+      },
+      whisper: {
+        title: "Whisper local, con GPU o CPU",
+        body: "Large v3 Turbo por defecto. Usa la tarjeta gráfica mediante Vulkan (NVIDIA, AMD, Intel) y, si no hay, la CPU.",
+        stat: "51,6 s de audio en español transcritos en 0,78 s",
+        statNote: "Una única medición, en una RTX 4070 Laptop con Vulkan. Tus tiempos dependerán de tu equipo y del modelo.",
+      },
+      models: {
+        title: "Modelos bajo demanda, verificados",
+        body: "Descargas solo los modelos que eliges, desde un commit fijo de Hugging Face, comprobados con SHA-256.",
+      },
+      ai: {
+        title: "IA local, a tu manera",
+        body: "IA integrada con llama.cpp (Qwen 3.5 4B por defecto), Ollama con tus modelos o cualquier servidor compatible con OpenAI en tu equipo.",
+      },
+      evidence: {
+        title: "Notas con pruebas",
+        body: "Resumen, tareas, decisiones y borradores para Jira. Cada punto enlaza al segundo de la grabación y la app comprueba que la cita está en la transcripción.",
+      },
+      ask: {
+        title: "Pregunta a esta reunión",
+        body: "Respuestas con fuentes citadas, sobre una reunión o un proyecto entero.",
+      },
+      search: {
+        title: "Busca y nombra voces",
+        body: "Busca en la transcripción, «Yo» para tu micrófono y los nombres que elijas para los demás.",
+      },
+      export: {
+        title: "Exporta a lo que uses",
+        body: "Markdown, TXT, SRT, WebVTT y JSON; tareas y borradores de Jira en CSV o JSON.",
+      },
+      comfort: {
+        title: "Hecha para el día a día",
+        body: "Icono en la bandeja mientras grabas, atajos de teclado configurables, tema claro y oscuro, interfaz en español e inglés y ecualizador «Voz más clara» para micrófonos bajos.",
+      },
+    },
+  },
+  flow: {
+    kicker: "Cómo funciona",
+    title: "Una reunión, de principio a fin",
+    steps: [
+      {
+        title: "Antes: elige tu modelo una vez",
+        body: "Un asistente revisa tus dispositivos de sonido y descarga el modelo de transcripción recomendado. Lo eliges tú y queda en tu equipo.",
+        shot: "08-onboarding-model",
+      },
+      {
+        title: "Durante: graba sin pensar en ello",
+        body: "Puedes cerrar la ventana mientras graba. Si el equipo se apaga o la app falla, la grabación se recupera al volver a abrirla.",
+        shot: "02-recording",
+      },
+      {
+        title: "Después: revisa, no transcribas",
+        body: "Lee la transcripción, salta a cualquier línea y deja que la IA local proponga las tareas con su responsable, su fecha y la cita de la que salen.",
+        shot: "04-tasks",
+      },
+      {
+        title: "Más tarde: pregunta y exporta",
+        body: "¿Cuándo sale la beta? Pregúntalo y escucha el momento exacto. Luego exporta las notas o los subtítulos.",
+        shot: "05-ask-this-meeting",
+      },
+    ],
+  },
+  calculator: {
+    kicker: "Productividad",
+    title: "¿Cuánto tiempo pasas tomando notas?",
+    lead: "Haz tu propia cuenta. No es una promesa: es tu estimación con tus números.",
+    meetings: "Reuniones por semana",
+    minutes: "Minutos tomando y pasando a limpio notas por reunión",
+    weeks: "Semanas de trabajo al año",
+    resultWeek: "Por semana",
+    resultYear: "Al año",
+    hours: "horas",
+    estimateLabel: "Tu estimación",
+    disclaimer:
+      "Es el tiempo que hoy dedicas a escribir notas, calculado solo con los datos que has puesto. Scrivano redacta un borrador, pero seguirás revisándolo, así que tu ahorro real será menor y depende de ti.",
+    formula: "Fórmula: reuniones × minutos × semanas ÷ 60.",
+  },
+  privacy: {
+    kicker: "Privacidad",
+    title: "Tus conversaciones te pertenecen.",
+    lead: "Scrivano es privado por defecto. Nada sale de tu equipo salvo que tú lo configures.",
+    points: [
+      {
+        title: "Todo se queda en tu equipo",
+        body: "Audio, transcripciones y notas se guardan en tu disco: las grabaciones en la carpeta que elijas y la biblioteca en una base de datos SQLite local.",
+      },
+      {
+        title: "Solo descarga lo que eliges",
+        body: "Las únicas descargas son los modelos que seleccionas, desde Hugging Face y verificados por suma de comprobación.",
+      },
+      {
+        title: "Tú decides adónde va la IA",
+        body: "Las peticiones de IA van al modelo integrado o a la dirección de Ollama o del servidor compatible con OpenAI que configures. Si apuntas a otra máquina, el texto viaja allí; por defecto, no sale de tu equipo.",
+      },
+      {
+        title: "Sin cuentas, sin telemetría",
+        body: "No hay registro ni seguimiento. Y el código es abierto (MIT): puedes leerlo y comprobarlo.",
+      },
+    ],
+  },
+  gallery: {
+    kicker: "Capturas",
+    title: "Así se ve Scrivano",
+    lead: "Capturas reales de la versión 2.0. Los datos que aparecen son ficticios.",
+    themeLabel: "Tema de las capturas",
+    light: "Claro",
+    dark: "Oscuro",
+    open: "Ampliar: {caption}",
+    close: "Cerrar",
+    prev: "Captura anterior",
+    next: "Captura siguiente",
+    counter: "{n} de {total}",
+  },
+  shots: {
+    "01-library-summary": {
+      caption: "Biblioteca y resumen ejecutivo",
+      alt: "Biblioteca de grabaciones agrupadas por fecha y resumen ejecutivo de una reunión con puntos principales, acuerdos y riesgos, cada uno con su minuto.",
+    },
+    "02-recording": {
+      caption: "Grabación con micrófono y sistema por separado",
+      alt: "Grabación en curso con dos pistas, micrófono y audio del sistema, cada una con su espectro, su medidor de nivel y el aviso «señal detectada».",
+    },
+    "03-transcript-search": {
+      caption: "Búsqueda en la transcripción",
+      alt: "Transcripción de una reunión con una búsqueda activa y las coincidencias resaltadas en sus segmentos con marca de tiempo.",
+    },
+    "04-tasks": {
+      caption: "Tareas con responsable, fecha y cita",
+      alt: "Tareas sugeridas por la IA a partir de una reunión, cada una con responsable, fecha, minuto y la cita de la que sale, y botones para confirmar, descartar o editar.",
+    },
+    "05-ask-this-meeting": {
+      caption: "Pregunta a esta reunión, con fuentes",
+      alt: "Decisiones de la reunión y una pregunta sobre cuándo sale la beta, respondida con enlaces a los minutos que la respaldan.",
+    },
+    "06-settings-transcription": {
+      caption: "Ajustes de transcripción",
+      alt: "Ajustes de transcripción con los modelos Whisper disponibles, su tamaño y un botón para descargar cada uno.",
+    },
+    "07-settings-ai": {
+      caption: "IA integrada: elige un modelo y descárgalo una vez",
+      alt: "Ajustes de IA con la IA integrada seleccionada y la lista de modelos locales para descargar.",
+    },
+    "08-onboarding-model": {
+      caption: "Asistente de primer inicio",
+      alt: "Asistente de primer inicio que recomienda y descarga el modelo de transcripción.",
+    },
+  },
+  download: {
+    kicker: "Descargar",
+    title: "Empieza a recordar más y escribir menos.",
+    lead: "Scrivano es gratis y de código abierto. Instálalo desde la Snap Store o descarga una versión publicada en GitHub.",
+    snap: "Instalar desde Snap Store",
+    releases: "Versiones en GitHub",
+    commandLabel: "Instalar desde la terminal",
+    copy: "Copiar",
+    copied: "Copiado",
+    copyFailed: "No se pudo copiar",
+    copyLabel: "Copiar el comando {command}",
+    connectNote: "Si el snap no oye tu micrófono o el sonido del equipo, conecta sus interfaces de audio:",
+    requirementsTitle: "Requisitos",
+    requirements: [
+      "Linux en x86_64 con PulseAudio o PipeWire (con su capa de PulseAudio).",
+      "Opcional: una tarjeta gráfica con controlador Vulkan para transcribir y generar notas más rápido.",
+      "La IA integrada necesita una CPU con AVX2 (la mayoría desde 2013).",
+      "Disco: unos 0,6 GB para el modelo de transcripción recomendado, más entre 1,3 y 5 GB si quieres un modelo de IA para las notas.",
+    ],
+  },
+  faq: {
+    kicker: "Preguntas",
+    title: "Preguntas frecuentes",
+    items: [
+      {
+        q: "¿Cuánto cuesta?",
+        a: "Nada. Scrivano es gratis y de código abierto con licencia MIT. Si te ahorra tiempo, puedes invitarme a un café en Ko-fi, pero no es obligatorio.",
+      },
+      {
+        q: "¿Mi audio sale de mi equipo?",
+        a: "No. La grabación, la transcripción y las notas se procesan en tu equipo. Solo si configuras Ollama o un servidor compatible con OpenAI en otra máquina, el texto se envía a esa dirección.",
+      },
+      {
+        q: "¿Funciona sin internet?",
+        a: "Sí, una vez descargados los modelos. Internet solo hace falta para descargar los modelos que elijas.",
+      },
+      {
+        q: "¿Necesito una tarjeta gráfica?",
+        a: "No. Con una GPU compatible con Vulkan (NVIDIA, AMD o Intel) transcribe más rápido; sin ella usa la CPU. La IA integrada necesita una CPU con AVX2.",
+      },
+      {
+        q: "¿Hay versión para Windows o macOS?",
+        a: "No. Scrivano es una app para Linux y hoy solo se publica para Linux en x86_64.",
+      },
+      {
+        q: "¿En qué idiomas funciona?",
+        a: "La interfaz está en español e inglés y se cambia en vivo desde Ajustes. Las notas se escriben en el idioma de cada grabación.",
+      },
+      {
+        q: "¿Las notas de la IA son siempre correctas?",
+        a: "No siempre: la IA sugiere y tú confirmas, editas o descartas. Por eso cada punto guarda la cita y el segundo del que sale, y la app comprueba que la cita está en la transcripción.",
+      },
+      {
+        q: "¿Puedo grabar a otras personas?",
+        a: "Depende de las leyes de tu país y de las normas de tu organización. Pide siempre permiso antes de grabar una conversación.",
+      },
+      {
+        q: "¿Puedo compilarlo yo?",
+        a: "Sí. El código y las instrucciones para compilarlo, con o sin GPU, están en el repositorio de GitHub.",
+      },
+    ],
+  },
+  footer: {
+    tagline: "Graba, transcribe y escribe las notas de tus reuniones. En tu equipo.",
+    license: "Licencia MIT",
+    github: "GitHub",
+    snap: "Snap Store",
+    releases: "Versiones",
+    kofi: "Apoyar en Ko-fi",
+    data: "Los datos de las capturas son ficticios.",
+    copyright: "© 2026 Gustavo Gutierrez",
+  },
+  notFound: {
+    title: "Página no encontrada",
+    body: "Esta página no existe.",
+    home: "Ir al inicio",
+  },
+};
+
+export default es;
