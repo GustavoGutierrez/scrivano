@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use hound::{WavReader, WavWriter};
 
-use super::loudness::{LevelMeter, PeakLimiter, TrackConditioner};
+use super::loudness::{self, ClarityEq, LevelMeter, PeakLimiter, TrackConditioner};
 use super::mix::{from_pcm16, sum_with_gains, to_pcm16};
 use super::resample::{Decimator, FACTOR, TAPS};
 use super::wavfile::ExpectedFormat;
@@ -153,13 +153,22 @@ pub fn session_format() -> ExpectedFormat {
 
 /// Active speech level of a track (one streaming pass over its parts).
 pub fn measure_track_level(source: &TrackSource) -> io::Result<Option<f32>> {
+    measure_track_level_with(source, false)
+}
+
+/// Same, as the mix hears it: after the [`ClarityEq`] when `clarity` is on.
+fn measure_track_level_with(source: &TrackSource, clarity: bool) -> io::Result<Option<f32>> {
     let mut reader = TrackReader::new(source);
     let mut meter = LevelMeter::new(SAMPLE_RATE);
+    let mut eq = clarity.then(|| ClarityEq::new(SAMPLE_RATE));
     let mut buf = vec![0.0f32; 48_000];
     loop {
         let n = reader.read(&mut buf)?;
         if n == 0 {
             break;
+        }
+        if let Some(eq) = &mut eq {
+            eq.process(&mut buf[..n]);
         }
         meter.push(&buf[..n]);
     }
@@ -170,7 +179,14 @@ pub fn measure_track_level(source: &TrackSource) -> io::Result<Option<f32>> {
 /// renamed). Each track is brought to the same speech level, the tracks are summed and the
 /// sum is peak-limited at −1 dBFS ([`loudness`]); a single track gets the same treatment.
 /// The parts themselves are only read. Returns the number of samples written.
+/// The microphone track gets the "Voz más clara" equalizer when the user turned it on
+/// ([`loudness::voice_clarity`]).
 pub fn write_mix(tracks: &[TrackSource], out_path: &Path) -> io::Result<u64> {
+    write_mix_with(tracks, out_path, loudness::voice_clarity())
+}
+
+/// [`write_mix`] with an explicit "Voz más clara" choice (applied to the microphone only).
+pub fn write_mix_with(tracks: &[TrackSource], out_path: &Path, clarity: bool) -> io::Result<u64> {
     let total = tracks
         .iter()
         .map(TrackSource::end_sample)
@@ -178,7 +194,11 @@ pub fn write_mix(tracks: &[TrackSource], out_path: &Path) -> io::Result<u64> {
         .unwrap_or(0);
     let mut conditioners = tracks
         .iter()
-        .map(|t| measure_track_level(t).map(|l| TrackConditioner::new(l, SAMPLE_RATE)))
+        .map(|t| {
+            let clear = clarity && t.track == TrackKind::Mic;
+            measure_track_level_with(t, clear)
+                .map(|l| TrackConditioner::with_clarity(l, SAMPLE_RATE, clear))
+        })
         .collect::<io::Result<Vec<TrackConditioner>>>()?;
     let gains = vec![1.0f32; tracks.len()];
     let tmp = out_path.with_extension("wav.tmp");
@@ -301,7 +321,6 @@ pub fn read_track_16k(source: &TrackSource, cancel: &AtomicBool) -> io::Result<W
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capture::loudness;
 
     fn wav(path: &Path, value: f32, len: usize) {
         let mut w = WavWriter::create(path, session_format().spec()).expect("create");
@@ -493,6 +512,58 @@ mod tests {
         write_mix(&[mic], &out).expect("mix");
         let level = rms_dbfs(&read_all(&out)[1_000..47_000]);
         assert!((level - loudness::TARGET_DBFS).abs() < 1.0, "level {level}");
+    }
+
+    /// A 3 kHz tone (where the clarity lift peaks) of `secs` at `dbfs`.
+    fn presence_tone(dbfs: f32, secs: f32) -> Vec<f32> {
+        let amp = 10f32.powf(dbfs / 20.0) * std::f32::consts::SQRT_2;
+        (0..(secs * SAMPLE_RATE as f32) as usize)
+            .map(|i| amp * (2.0 * std::f32::consts::PI * 3_000.0 * i as f32 / 48_000.0).sin())
+            .collect()
+    }
+
+    #[test]
+    fn voice_clarity_changes_only_the_microphone_track() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Speech-band body plus a weak presence component on both tracks.
+        let mut signal = tone(-40.0, 2.0);
+        for (s, p) in signal.iter_mut().zip(presence_tone(-60.0, 2.0)) {
+            *s += p;
+        }
+        let source = |name: &str, track| TrackSource {
+            track,
+            parts: vec![part_of(dir.path(), name, 0, &signal)],
+        };
+        let presence_db = |path: &Path| {
+            let samples = read_all(path);
+            let w = 2.0 * std::f32::consts::PI * 3_000.0 / 48_000.0;
+            let (mut i, mut q) = (0.0f64, 0.0f64);
+            for (k, s) in samples[24_000..72_000].iter().enumerate() {
+                i += f64::from(s * (w * k as f32).cos());
+                q += f64::from(s * (w * k as f32).sin());
+            }
+            20.0 * ((i * i + q * q).sqrt() / 24_000.0).log10()
+        };
+        let mic = |n| source(n, TrackKind::Mic);
+        let plain = dir.path().join("plain.wav");
+        let clear = dir.path().join("clear.wav");
+        write_mix_with(&[mic("a.wav")], &plain, false).expect("mix");
+        write_mix_with(&[mic("b.wav")], &clear, true).expect("mix");
+        let lift = presence_db(&clear) - presence_db(&plain);
+        assert!(lift > 5.0, "mic presence lifted by {lift} dB");
+
+        let system = |n| source(n, TrackKind::System);
+        let plain = dir.path().join("sys_plain.wav");
+        let clear = dir.path().join("sys_clear.wav");
+        write_mix_with(&[system("c.wav")], &plain, false).expect("mix");
+        write_mix_with(&[system("d.wav")], &clear, true).expect("mix");
+        assert_eq!(read_all(&plain), read_all(&clear), "system audio untouched");
+    }
+
+    #[test]
+    fn voice_clarity_is_off_unless_the_user_turns_it_on() {
+        // Never toggled in tests: other mix tests run in parallel and read it.
+        assert!(!loudness::voice_clarity());
     }
 
     #[test]

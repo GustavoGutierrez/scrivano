@@ -306,6 +306,135 @@ const EXPANDER_OPEN_SECS: f32 = 0.002;
 /// How slowly it closes after speech ends (s): no chopped word endings.
 const EXPANDER_CLOSE_SECS: f32 = 0.080;
 
+/// "Voz más clara": corner of the low shelf that trims boom/proximity effect (Hz).
+pub const CLARITY_LOW_SHELF_HZ: f32 = 250.0;
+/// Gain of that shelf (dB).
+pub const CLARITY_LOW_SHELF_DB: f32 = -4.0;
+/// Centre of the presence lift, where consonants live (Hz).
+pub const CLARITY_PRESENCE_HZ: f32 = 3_000.0;
+/// Gain of the presence lift (dB).
+pub const CLARITY_PRESENCE_DB: f32 = 8.0;
+/// Width of the presence lift (Q ≈ two octaves, roughly 1.5–5 kHz).
+const CLARITY_PRESENCE_Q: f64 = 0.7;
+
+/// Whether the user turned "Voz más clara" on (Ajustes → Audio). Process-wide because the
+/// mix is written from several places (saving, recovery, the player's track copies).
+static VOICE_CLARITY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Current "Voz más clara" choice.
+pub fn voice_clarity() -> bool {
+    VOICE_CLARITY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Applies the user's "Voz más clara" choice to every mix written from now on.
+pub fn set_voice_clarity(on: bool) {
+    VOICE_CLARITY.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Biquad in direct form I with `f64` state (RBJ cookbook coefficients).
+#[derive(Debug, Clone)]
+struct Biquad {
+    b: [f64; 3],
+    a: [f64; 2],
+    x: [f64; 2],
+    y: [f64; 2],
+}
+
+impl Biquad {
+    fn from_raw(b: [f64; 3], a: [f64; 3]) -> Self {
+        Self {
+            b: [b[0] / a[0], b[1] / a[0], b[2] / a[0]],
+            a: [a[1] / a[0], a[2] / a[0]],
+            x: [0.0; 2],
+            y: [0.0; 2],
+        }
+    }
+
+    fn peaking(freq: f32, gain_db: f32, q: f64, rate: u32) -> Self {
+        let a = 10f64.powf(f64::from(gain_db) / 40.0);
+        let w0 = 2.0 * std::f64::consts::PI * f64::from(freq) / f64::from(rate);
+        let alpha = w0.sin() / (2.0 * q);
+        let cos = w0.cos();
+        Self::from_raw(
+            [1.0 + alpha * a, -2.0 * cos, 1.0 - alpha * a],
+            [1.0 + alpha / a, -2.0 * cos, 1.0 - alpha / a],
+        )
+    }
+
+    /// Low shelf with slope S = 1.
+    fn low_shelf(freq: f32, gain_db: f32, rate: u32) -> Self {
+        let a = 10f64.powf(f64::from(gain_db) / 40.0);
+        let w0 = 2.0 * std::f64::consts::PI * f64::from(freq) / f64::from(rate);
+        let cos = w0.cos();
+        let alpha = w0.sin() / 2.0 * std::f64::consts::SQRT_2;
+        let sq = 2.0 * a.sqrt() * alpha;
+        Self::from_raw(
+            [
+                a * ((a + 1.0) - (a - 1.0) * cos + sq),
+                2.0 * a * ((a - 1.0) - (a + 1.0) * cos),
+                a * ((a + 1.0) - (a - 1.0) * cos - sq),
+            ],
+            [
+                (a + 1.0) + (a - 1.0) * cos + sq,
+                -2.0 * ((a - 1.0) + (a + 1.0) * cos),
+                (a + 1.0) + (a - 1.0) * cos - sq,
+            ],
+        )
+    }
+
+    fn process(&mut self, samples: &mut [f32]) {
+        for s in samples {
+            let x = if s.is_finite() { f64::from(*s) } else { 0.0 };
+            let y = self.b[0] * x + self.b[1] * self.x[0] + self.b[2] * self.x[1]
+                - self.a[0] * self.y[0]
+                - self.a[1] * self.y[1];
+            self.x = [x, self.x[0]];
+            self.y = [y, self.y[0]];
+            *s = y as f32;
+        }
+    }
+}
+
+/// "Voz más clara": a gentle voice equalizer for dull, boomy microphones (typical of
+/// headsets): a low shelf trims the boom and a broad presence lift around
+/// [`CLARITY_PRESENCE_HZ`] brings the consonants forward. It cannot recover what the
+/// microphone did not capture; it only rebalances what it did. Stateful, any block size.
+#[derive(Debug, Clone)]
+pub struct ClarityEq {
+    low_shelf: Biquad,
+    presence: Biquad,
+}
+
+impl ClarityEq {
+    pub fn new(rate: u32) -> Self {
+        Self {
+            low_shelf: Biquad::low_shelf(CLARITY_LOW_SHELF_HZ, CLARITY_LOW_SHELF_DB, rate),
+            presence: Biquad::peaking(
+                CLARITY_PRESENCE_HZ,
+                CLARITY_PRESENCE_DB,
+                CLARITY_PRESENCE_Q,
+                rate,
+            ),
+        }
+    }
+
+    pub fn process(&mut self, samples: &mut [f32]) {
+        self.low_shelf.process(samples);
+        self.presence.process(samples);
+    }
+}
+
+/// Active speech level of an in-memory track as the mix will hear it: after the
+/// [`ClarityEq`] when `clarity` is on.
+pub fn track_level_with(samples: &[f32], rate: u32, clarity: bool) -> Option<f32> {
+    if !clarity {
+        return track_level(samples, rate);
+    }
+    let mut equalized = samples.to_vec();
+    ClarityEq::new(rate).process(&mut equalized);
+    track_level(&equalized, rate)
+}
+
 /// Per-track processing before the tracks are summed: the normalizing gain and, for a
 /// boosted (quiet) track, a clean-up so the boost raises the voice but not the noise:
 ///
@@ -319,6 +448,7 @@ const EXPANDER_CLOSE_SECS: f32 = 0.080;
 /// Stateful: feed the track in order, in any block size.
 #[derive(Debug, Clone)]
 pub struct TrackConditioner {
+    clarity: Option<ClarityEq>,
     gain: f32,
     high_pass: Option<[HighPass; 2]>,
     expander: Option<Expander>,
@@ -327,11 +457,18 @@ pub struct TrackConditioner {
 impl TrackConditioner {
     /// Conditioner for a track whose active speech level is `level_dbfs`.
     pub fn new(level_dbfs: Option<f32>, rate: u32) -> Self {
+        Self::with_clarity(level_dbfs, rate, false)
+    }
+
+    /// Same, with the [`ClarityEq`] first when `clarity` is on (then `level_dbfs` must be
+    /// measured after it: [`track_level_with`]).
+    pub fn with_clarity(level_dbfs: Option<f32>, rate: u32, clarity: bool) -> Self {
         let gain = gain_for(level_dbfs);
         let boosted = level_dbfs
             .filter(|l| l.is_finite())
             .filter(|_| 20.0 * gain.log10() > CLEANUP_MIN_BOOST_DB);
         Self {
+            clarity: clarity.then(|| ClarityEq::new(rate)),
             gain,
             high_pass: boosted.map(|_| {
                 [
@@ -345,6 +482,9 @@ impl TrackConditioner {
 
     /// Processes `samples` in place.
     pub fn process(&mut self, samples: &mut [f32]) {
+        if let Some(eq) = &mut self.clarity {
+            eq.process(samples);
+        }
         if let Some(filters) = &mut self.high_pass {
             for filter in filters.iter_mut() {
                 filter.process(samples);
@@ -566,6 +706,76 @@ mod tests {
         let a = conditioned(&track, 480);
         let b = conditioned(&track, 48_000);
         assert_eq!(a.len(), b.len());
+        assert!(a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-5));
+    }
+
+    fn steady_gain_db(eq: &mut ClarityEq, freq: f32) -> f32 {
+        let input = tone(-30.0, 1.0, freq, RATE);
+        let mut out = input.clone();
+        eq.process(&mut out);
+        let half = RATE as usize / 2;
+        rms_dbfs(&out[half..]) - rms_dbfs(&input[half..])
+    }
+
+    #[test]
+    fn clarity_eq_lifts_presence_and_trims_boom() {
+        let presence = steady_gain_db(&mut ClarityEq::new(RATE), CLARITY_PRESENCE_HZ);
+        assert!(
+            (presence - CLARITY_PRESENCE_DB).abs() < 1.0,
+            "presence {presence}"
+        );
+        let boom = steady_gain_db(&mut ClarityEq::new(RATE), 120.0);
+        assert!(
+            boom < -2.5 && boom > CLARITY_LOW_SHELF_DB - 1.0,
+            "boom {boom}"
+        );
+        let body = steady_gain_db(&mut ClarityEq::new(RATE), 800.0);
+        assert!(body.abs() < 2.5, "body {body}");
+        let air = steady_gain_db(&mut ClarityEq::new(RATE), 12_000.0);
+        assert!(
+            air < 3.0,
+            "air {air}: hiss above the voice must not be lifted much"
+        );
+    }
+
+    #[test]
+    fn clarity_track_still_reaches_the_target_level() {
+        let (track, speech, _) = quiet_mic_with_hum();
+        let level = track_level_with(&track, RATE, true);
+        let mut conditioner = TrackConditioner::with_clarity(level, RATE, true);
+        let mut out = track.clone();
+        for chunk in out.chunks_mut(3_000) {
+            conditioner.process(chunk);
+        }
+        let speech_db = rms_dbfs(&out[speech]);
+        assert!((speech_db - TARGET_DBFS).abs() < 1.0, "speech {speech_db}");
+    }
+
+    #[test]
+    fn clarity_off_is_exactly_the_plain_conditioner() {
+        let (track, _, _) = quiet_mic_with_hum();
+        let level = track_level(&track, RATE);
+        assert_eq!(track_level_with(&track, RATE, false), level);
+        let mut a = track.clone();
+        let mut b = track.clone();
+        TrackConditioner::new(level, RATE).process(&mut a);
+        TrackConditioner::with_clarity(level, RATE, false).process(&mut b);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn clarity_is_the_same_whatever_the_block_size() {
+        let (track, _, _) = quiet_mic_with_hum();
+        let level = track_level_with(&track, RATE, true);
+        let run = |block: usize| {
+            let mut c = TrackConditioner::with_clarity(level, RATE, true);
+            let mut out = track.clone();
+            for chunk in out.chunks_mut(block) {
+                c.process(chunk);
+            }
+            out
+        };
+        let (a, b) = (run(511), run(48_000));
         assert!(a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-5));
     }
 
