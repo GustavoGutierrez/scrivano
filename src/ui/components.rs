@@ -786,11 +786,13 @@ pub fn search_field(
         .fill(p.surface)
         .stroke(stroke)
         .rounding(RADIUS)
-        // Same vertical padding as ActionButton, so a search field and the buttons
-        // beside it are equally tall.
-        .inner_margin(egui::Margin::symmetric(SPACE_8, SPACE_8))
+        .inner_margin(egui::Margin::symmetric(SPACE_8, 0.0))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
+            // Exactly as tall as an ActionButton (text row + its padding); the content,
+            // including a "clear" button, is centred inside.
+            ui.spacing_mut().interact_size.y = 0.0;
+            ui.set_height(control_height(ui));
+            ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
                 ui.label(icon(egui_phosphor::regular::MAGNIFYING_GLASS).color(p.text_secondary));
                 // Right-to-left: the trailing content is placed first so the text field
                 // takes exactly the remaining width (never widens its parent).
@@ -800,6 +802,7 @@ pub fn search_field(
                         egui::TextEdit::singleline(text)
                             .id(id)
                             .frame(false)
+                            .margin(Vec2::ZERO)
                             .hint_text(hint)
                             .desired_width(ui.available_width()),
                     )
@@ -809,6 +812,16 @@ pub fn search_field(
             .inner
         })
         .inner
+}
+
+/// Height of an [`ActionButton`] with icon and label: the taller of the label and icon
+/// rows plus its vertical padding, never below [`MIN_TARGET`].
+pub fn control_height(ui: &Ui) -> f32 {
+    // Measured with the very layout ActionButton uses, so both always match.
+    let probe = ActionButton::new(ButtonKind::Secondary, "Ag")
+        .icon(egui_phosphor::regular::MAGNIFYING_GLASS)
+        .layout(ui, palette(ui).text);
+    (probe.size().y + 2.0 * SPACE_8).max(MIN_TARGET)
 }
 
 /// Kind of a [`notice_banner`].
@@ -1202,7 +1215,10 @@ mod tests {
         let mut fonts = egui::FontDefinitions::default();
         egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
         ctx.set_fonts(fonts);
+        // The app's own text sizes and spacing (min control height included).
+        apply_theme(&ctx, ResolvedTheme::Light);
         let mut heights = (0.0, 0.0);
+        let mut cleared = 0.0;
         // Fonts are loaded on the first frame: measure on the second.
         for _ in 0..2 {
             let _ = ctx.run(egui::RawInput::default(), |ctx| {
@@ -1212,19 +1228,42 @@ mod tests {
                             ActionButton::new(ButtonKind::Secondary, "Copiar texto")
                                 .icon(egui_phosphor::regular::COPY),
                         );
-                        let mut text = String::new();
+                        let mut empty = String::new();
                         let field = ui
                             .scope(|ui| {
-                                search_field(ui, egui::Id::new("s"), &mut text, "Buscar", |_, _| {})
+                                search_field(
+                                    ui,
+                                    egui::Id::new("s"),
+                                    &mut empty,
+                                    "Buscar",
+                                    |_, _| {},
+                                )
+                            })
+                            .response;
+                        // With text typed, the "clear" button shows inside the field.
+                        let mut typed = String::from("presupuesto");
+                        let with_clear = ui
+                            .scope(|ui| {
+                                search_field(
+                                    ui,
+                                    egui::Id::new("t"),
+                                    &mut typed,
+                                    "Buscar",
+                                    |ui, _| {
+                                        ghost_icon_button(ui, egui_phosphor::regular::X, "Borrar");
+                                    },
+                                )
                             })
                             .response;
                         heights = (button.rect.height(), field.rect.height());
+                        cleared = with_clear.rect.height();
                     });
                 });
             });
         }
         assert!(heights.0 >= MIN_TARGET);
         assert_eq!(heights.1, heights.0, "button vs search field: {heights:?}");
+        assert_eq!(cleared, heights.0, "with the clear button: {cleared}");
     }
 
     #[test]
