@@ -594,6 +594,8 @@ impl App {
         let repaint = ctx.clone();
         self.consent_gate
             .set_notify(Box::new(move || repaint.request_repaint()));
+        self.consent_gate
+            .set_always(self.settings.remote_send_without_asking.clone());
         let repaint = ctx.clone();
         let factory = provider_factory(
             Arc::new(self.consent_gate.clone()),

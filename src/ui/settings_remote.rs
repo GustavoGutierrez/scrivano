@@ -324,7 +324,7 @@ fn host_consent(ui: &mut egui::Ui, s: &mut AppSettings, host: &str, confirm: &mu
 impl App {
     /// Applies `change` to the settings, the draft and its baseline, and saves now
     /// (used for key references, which must not wait for "Guardar cambios").
-    fn persist_now(&mut self, change: impl Fn(&mut AppSettings)) {
+    pub(super) fn persist_now(&mut self, change: impl Fn(&mut AppSettings)) {
         change(&mut self.settings);
         if let Some(draft) = self.sx.draft.as_mut() {
             change(&mut draft.baseline);

@@ -451,6 +451,8 @@ impl App {
         crate::capture::loudness::set_voice_clarity(self.settings.voice_clarity);
         crate::ollama::set_endpoint(&self.settings.ollama_host, self.settings.ollama_port);
         crate::ollama::set_remote_allowed(self.settings.ollama_remote_allowed);
+        self.consent_gate
+            .set_always(self.settings.remote_send_without_asking.clone());
         self.hub.set_tray_mode(self.settings.tray_icon_mode);
         self.keymap = crate::shortcuts::Keymap::from_settings(&self.settings.shortcuts);
         self.ollama_port_text = self.settings.ollama_port.to_string();

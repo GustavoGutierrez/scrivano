@@ -2603,6 +2603,7 @@ impl App {
             return;
         };
         let mut answer = None;
+        let mut always = false;
         egui::Window::new(tr!(
             es: "¿Enviar este texto fuera de tu equipo?",
             en: "Send this text off your computer?"
@@ -2656,6 +2657,22 @@ impl App {
                 {
                     answer = Some(true);
                 }
+                if components::secondary_button(
+                    ui,
+                    Some(icons::CHECK_CIRCLE),
+                    tr!(es: "Enviar siempre a este proveedor", en: "Always send to this provider"),
+                )
+                .on_hover_text(tr!(
+                    es: "No volverá a preguntar para este proveedor. Puedes revocarlo en \
+                         Ajustes → IA.",
+                    en: "It won't ask again for this provider. You can revoke it in \
+                         Settings → AI."
+                ))
+                .clicked()
+                {
+                    always = true;
+                    answer = Some(true);
+                }
                 if components::secondary_button(ui, None, tr!(es: "No enviar", en: "Don't send"))
                     .clicked()
                 {
@@ -2665,6 +2682,16 @@ impl App {
         });
         if let Some(approved) = answer {
             if let Some(pending) = self.nb.consent.take() {
+                if always {
+                    let provider = pending.preview.provider.clone();
+                    self.persist_now(|s| {
+                        if !s.remote_send_without_asking.contains(&provider) {
+                            s.remote_send_without_asking.push(provider.clone());
+                        }
+                    });
+                    self.consent_gate
+                        .set_always(self.settings.remote_send_without_asking.clone());
+                }
                 pending.answer(approved);
             }
         }

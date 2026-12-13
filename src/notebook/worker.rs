@@ -1222,9 +1222,24 @@ type Notify = Box<dyn Fn() + Send + Sync>;
 pub struct PromptGate {
     pending: Arc<Mutex<Vec<PendingConsent>>>,
     notify: Arc<Mutex<Option<Notify>>>,
+    /// Destinations the person chose to send to without asking (Ajustes → IA revokes).
+    always: Arc<Mutex<Vec<String>>>,
 }
 
 impl PromptGate {
+    /// Replaces the destinations allowed without asking (from the saved settings).
+    pub fn set_always(&self, providers: impl IntoIterator<Item = String>) {
+        if let Ok(mut always) = self.always.lock() {
+            *always = providers.into_iter().collect();
+        }
+    }
+
+    fn allowed_always(&self, provider: &str) -> bool {
+        self.always
+            .lock()
+            .is_ok_and(|always| always.iter().any(|p| p == provider))
+    }
+
     pub fn set_notify(&self, notify: Box<dyn Fn() + Send + Sync>) {
         if let Ok(mut n) = self.notify.lock() {
             *n = Some(notify);
@@ -1244,6 +1259,9 @@ impl PromptGate {
 
 impl ConsentGate for PromptGate {
     fn approve(&self, preview: &OutboundPreview) -> bool {
+        if self.allowed_always(&preview.provider) {
+            return true;
+        }
         let (tx, rx) = mpsc::channel();
         match self.pending.lock() {
             Ok(mut pending) => pending.push(PendingConsent {
@@ -1276,6 +1294,48 @@ pub fn job_overview(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn preview(provider: &str) -> OutboundPreview {
+        OutboundPreview {
+            provider: provider.to_string(),
+            model: "m".to_string(),
+            text: "t".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_provider_allowed_always_is_not_asked_again_until_revoked() {
+        let gate = PromptGate::default();
+        gate.set_always(["ChatGPT (api.openai.com)".to_string()]);
+        assert!(gate.approve(&preview("ChatGPT (api.openai.com)")));
+        assert!(!gate.has_pending(), "no dialog for an allowed provider");
+        // Another destination still asks.
+        let asking = gate.clone();
+        let other =
+            std::thread::spawn(move || asking.approve(&preview("https://openrouter.ai/api/v1")));
+        let pending = loop {
+            if let Some(p) = gate.take_pending() {
+                break p;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(pending.preview.provider, "https://openrouter.ai/api/v1");
+        pending.answer(false);
+        assert!(!other.join().expect("join"));
+        // Revoked: it asks again.
+        gate.set_always(Vec::<String>::new());
+        let asking = gate.clone();
+        let again =
+            std::thread::spawn(move || asking.approve(&preview("ChatGPT (api.openai.com)")));
+        let pending = loop {
+            if let Some(p) = gate.take_pending() {
+                break p;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        pending.answer(true);
+        assert!(again.join().expect("join"));
+    }
     use crate::database::NewRecording;
 
     #[test]
@@ -1725,12 +1785,16 @@ mod tests {
     fn waiting_for_shutdown_gives_up_after_the_timeout() {
         let (dir, db, rid) = setup();
         request_artifact(&db, rid, ArtifactKind::Tasks, "qwen3.5:2b").expect("req");
+        // The job shows as running a moment before the model is called: wait until the
+        // (stuck) model call itself has started.
+        static CALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         struct Stuck;
         impl TextGenerator for Stuck {
             fn chat(
                 &self,
                 _request: &crate::notebook::llm::ChatRequest,
             ) -> Result<String, LlmError> {
+                CALLED.store(true, Ordering::SeqCst);
                 std::thread::sleep(Duration::from_millis(3_000));
                 Err(LlmError::Unreachable)
             }
@@ -1738,14 +1802,13 @@ mod tests {
         let backend: Arc<dyn TextGenerator> = Arc::new(Stuck);
         let factory: BackendFactory = Arc::new(move |_| Ok(backend.clone()));
         let worker = Worker::start(config(dir.path().join("r.db")), factory, Box::new(|| {}));
-        // Generous waits: the suite runs in parallel and a loaded machine is slow.
         for _ in 0..1_000 {
-            if worker.activity().is_some() {
+            if CALLED.load(Ordering::SeqCst) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(worker.activity().is_some(), "the job never started");
+        assert!(CALLED.load(Ordering::SeqCst), "the model was never called");
         let started = std::time::Instant::now();
         assert!(!worker.shutdown_and_wait(Duration::from_millis(100)));
         assert!(started.elapsed() < Duration::from_millis(2_000));

@@ -353,6 +353,7 @@ impl App {
             AiProvider::ChatGpt => self.render_chatgpt(ui),
         }
         ui.add_space(SPACE_16);
+        self.render_send_without_asking(ui);
         self.render_ai_performance(ui);
     }
 
@@ -899,6 +900,48 @@ impl App {
     }
 
     /// "Rendimiento": context size and time limit (every provider).
+    /// Destinations that get meeting text without the per-send dialog, each revocable.
+    fn render_send_without_asking(&mut self, ui: &mut egui::Ui) {
+        if self.settings.remote_send_without_asking.is_empty() {
+            return;
+        }
+        let mut revoke = None;
+        components::card_frame(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            components::card_title_help(
+                ui,
+                icons::PAPER_PLANE_RIGHT,
+                tr!(es: "Envíos sin preguntar", en: "Sent without asking"),
+                tr!(
+                    es: "Elegiste «Enviar siempre» para estos proveedores: el texto de las \
+                         reuniones se les envía sin mostrar el aviso. Revócalo para que vuelva \
+                         a preguntar.",
+                    en: "You chose \"Always send\" for these providers: meeting text goes to \
+                         them without the notice. Revoke it to be asked again."
+                ),
+            );
+            ui.add_space(SPACE_8);
+            for provider in &self.settings.remote_send_without_asking {
+                ui.horizontal(|ui| {
+                    ui.label(body(truncate_ui_text(provider, 60)));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if components::secondary_button(ui, None, tr!(es: "Revocar", en: "Revoke"))
+                            .clicked()
+                        {
+                            revoke = Some(provider.clone());
+                        }
+                    });
+                });
+            }
+        });
+        ui.add_space(SPACE_16);
+        if let Some(provider) = revoke {
+            self.persist_now(|s| s.remote_send_without_asking.retain(|p| *p != provider));
+            self.consent_gate
+                .set_always(self.settings.remote_send_without_asking.clone());
+        }
+    }
+
     fn render_ai_performance(&mut self, ui: &mut egui::Ui) {
         let Some(mut draft) = self.sx.draft.take() else {
             return;

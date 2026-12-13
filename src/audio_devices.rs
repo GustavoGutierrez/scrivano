@@ -493,6 +493,9 @@ pub struct AppSettings {
     /// Hosts the person confirmed for sending meeting text ("the transcript text will
     /// be sent to <host>").
     pub remote_approved_hosts: Vec<String>,
+    /// Destinations meeting text goes to without the per-send dialog ("Enviar siempre
+    /// a este proveedor"); revoked in Ajustes → IA.
+    pub remote_send_without_asking: Vec<String>,
     /// OpenRouter: model and keyring account of its key.
     pub openrouter_model: String,
     pub openrouter_key_ref: String,
@@ -579,6 +582,7 @@ impl Default for AppSettings {
             remote_model: String::new(),
             remote_key_ref: String::new(),
             remote_approved_hosts: Vec::new(),
+            remote_send_without_asking: Vec::new(),
             openrouter_model: String::new(),
             openrouter_key_ref: String::new(),
             chatgpt_model: String::new(),
@@ -1021,6 +1025,23 @@ mod tests {
         let back: AppSettings = toml::from_str(&text).expect("deserialize");
         assert_eq!(back.live_view, crate::capture::analysis::LiveView::Spectrum);
         assert!(back.reduce_motion);
+    }
+
+    #[test]
+    fn destinations_sent_to_without_asking_default_empty_and_round_trip() {
+        let old: AppSettings =
+            toml::from_str("recordings_folder = \"/tmp/rec\"\n").expect("old settings");
+        assert!(old.remote_send_without_asking.is_empty());
+        let settings = AppSettings {
+            remote_send_without_asking: vec!["ChatGPT (api.openai.com)".to_string()],
+            ..AppSettings::default()
+        };
+        let text = toml::to_string_pretty(&settings).expect("serialize");
+        let back: AppSettings = toml::from_str(&text).expect("deserialize");
+        assert_eq!(
+            back.remote_send_without_asking,
+            ["ChatGPT (api.openai.com)"]
+        );
     }
 
     #[test]
