@@ -204,6 +204,16 @@ fn warning_line(ui: &mut egui::Ui, text: &str) {
 }
 
 /// Model combo from a list, or a text field when there is no list yet.
+/// A finished model list with the provider that asked for it. The provider is only
+/// taken when the reply is there: frames before it must keep it.
+fn finished_models<T>(
+    done: Option<T>,
+    models_for: &mut Option<AiProvider>,
+) -> Option<(AiProvider, T)> {
+    let result = done?;
+    models_for.take().map(|provider| (provider, result))
+}
+
 fn model_field(ui: &mut egui::Ui, id: &str, current: &mut String, listed: &[String]) {
     let width = components::field_width(ui);
     components::field_label(ui, tr!(es: "Modelo", en: "Model"));
@@ -330,8 +340,8 @@ impl App {
         let mut busy = false;
         let mut done = None;
         busy |= poll(&mut self.sx.remote.models, &mut done);
-        if let (Some(result), Some(provider)) = (done, self.sx.remote.models_for.take()) {
-            self.sx.remote.models_result = Some((provider, result));
+        if let Some(finished) = finished_models(done, &mut self.sx.remote.models_for) {
+            self.sx.remote.models_result = Some(finished);
         }
         let Some((rx, _)) = &self.sx.remote.task else {
             return busy;
@@ -1160,6 +1170,22 @@ fn chatgpt_models(creds: &credentials::Credentials) -> Result<Vec<String>, Strin
 mod tests {
     use super::*;
     use crate::i18n::{with_lang, Lang};
+
+    #[test]
+    fn a_model_list_still_belongs_to_its_provider_after_frames_without_reply() {
+        let mut models_for = Some(AiProvider::ChatGpt);
+        // Frames before the reply arrives must not forget who asked.
+        for _ in 0..3 {
+            let none: Option<Result<Vec<String>, String>> = None;
+            assert_eq!(finished_models(none, &mut models_for), None);
+        }
+        let reply: Option<Result<Vec<String>, String>> = Some(Ok(vec!["gpt-6.2-sol".to_string()]));
+        assert_eq!(
+            finished_models(reply, &mut models_for),
+            Some((AiProvider::ChatGpt, Ok(vec!["gpt-6.2-sol".to_string()])))
+        );
+        assert_eq!(models_for, None);
+    }
 
     #[test]
     fn hosts_are_approved_once_and_can_be_withdrawn() {
