@@ -142,3 +142,12 @@ test.describe("root", () => {
     expect(robots).toContain("Sitemap: https://gustavogutierrez.github.io/scrivano/sitemap.xml");
   });
 });
+
+test.describe("cursor", () => {
+  test("FAQ questions and other buttons show the pointer cursor", async ({ page }) => {
+    await page.goto("/scrivano/es/");
+    const question = page.locator("#faq button").first();
+    await expect(question).toHaveCSS("cursor", "pointer");
+    await expect(page.locator("main button").first()).toHaveCSS("cursor", "pointer");
+  });
+});

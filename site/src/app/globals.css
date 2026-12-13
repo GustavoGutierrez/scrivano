@@ -86,6 +86,15 @@
 }
 
 @layer base {
+  /* Tailwind v4 dropped the pointer cursor on buttons: everything clickable shows it. */
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  [role="tab"],
+  summary,
+  label[for],
+  select {
+    cursor: pointer;
+  }
   html {
     scroll-behavior: smooth;
     scroll-padding-top: 6rem;
