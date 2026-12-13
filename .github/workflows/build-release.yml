@@ -78,6 +78,9 @@ jobs:
       - name: Build release
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
+          # Makes ggml (whisper.cpp) skip GGML_NATIVE, so the binary is not tied to the
+          # runner's CPU. On Apple Silicon, native detection breaks the build (i8mm).
+          SOURCE_DATE_EPOCH: "0"
         run: |
           cargo build --release --features "audio-playback" --target ${{ matrix.target }}
 
