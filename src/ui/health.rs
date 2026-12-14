@@ -410,6 +410,7 @@ impl App {
     pub(super) fn show_health_view(&mut self, ui: &mut egui::Ui) {
         let mut fix = None;
         egui::ScrollArea::vertical()
+            .drag_to_scroll(false)
             .id_source("health_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {

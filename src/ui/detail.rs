@@ -5,6 +5,7 @@
 use eframe::egui::{self, Align, FontFamily, Layout};
 use egui_phosphor::regular as icons;
 
+use super::capture::{source_app_label, SOURCE_APPS};
 use super::components::{self, ActionButton, ButtonKind, IconTextStyle};
 use super::library::{
     favorite_button, RecordingAction, CATEGORY_MAX_CHARS, RECORDING_TITLE_MAX_CHARS,
@@ -68,73 +69,90 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::none())
             .show_inside(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_source(("detail_scroll", entry.id, self.detail_tab as u8))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.set_max_width(CONTENT_MAX_WIDTH.min(ui.available_width()));
-                        self.detail_header(ui, entry, &mut actions);
+                // Header and tabs stay fixed; only the tab content scrolls.
+                ui.scope(|ui| {
+                    ui.set_max_width(CONTENT_MAX_WIDTH.min(ui.available_width()));
+                    self.detail_header(ui, entry, &mut actions);
+                    ui.add_space(SPACE_16);
+                    components::tab_bar(
+                        ui,
+                        &mut self.detail_tab,
+                        &[
+                            (
+                                DetailTab::Transcript,
+                                icons::ARTICLE,
+                                tr!(es: "Transcripción", en: "Transcript"),
+                            ),
+                            (
+                                DetailTab::Summary,
+                                icons::FILE_TEXT,
+                                tr!(es: "Resumen", en: "Summary"),
+                            ),
+                            (
+                                DetailTab::Tasks,
+                                icons::CHECK_CIRCLE,
+                                tr!(es: "Tareas", en: "Tasks"),
+                            ),
+                            (
+                                DetailTab::Decisions,
+                                icons::GAVEL,
+                                tr!(es: "Decisiones", en: "Decisions"),
+                            ),
+                        ],
+                    );
+                });
+                let scroll_id = egui::Id::new(("detail_scroll", entry.id, self.detail_tab as u8));
+                let to_top_id = scroll_id.with("to_top");
+                let mut scroll = egui::ScrollArea::vertical()
+                    .drag_to_scroll(false)
+                    .id_source(scroll_id)
+                    .auto_shrink([false, false]);
+                if ui
+                    .data_mut(|d| d.remove_temp::<bool>(to_top_id))
+                    .unwrap_or(false)
+                {
+                    scroll = scroll.vertical_scroll_offset(0.0);
+                }
+                let output = scroll.show(ui, |ui| {
+                    ui.set_max_width(CONTENT_MAX_WIDTH.min(ui.available_width()));
+                    ui.add_space(SPACE_16);
+                    // Audio still being saved for this recording.
+                    if self.job_recording_id() == Some(entry.id) {
+                        components::card_frame(ui).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            self.processing_card(ui);
+                        });
                         ui.add_space(SPACE_16);
-                        // Audio still being saved for this recording.
-                        if self.job_recording_id() == Some(entry.id) {
-                            components::card_frame(ui).show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                self.processing_card(ui);
-                            });
-                            ui.add_space(SPACE_16);
-                        }
-                        // Text and AI jobs: progress, cancel, retry, "Transcribir ahora".
-                        self.notebook_status(ui, entry, &mut nb_actions);
-                        components::tab_bar(
-                            ui,
-                            &mut self.detail_tab,
-                            &[
-                                (
-                                    DetailTab::Summary,
-                                    icons::FILE_TEXT,
-                                    tr!(es: "Resumen", en: "Summary"),
-                                ),
-                                (
-                                    DetailTab::Transcript,
-                                    icons::ARTICLE,
-                                    tr!(es: "Transcripción", en: "Transcript"),
-                                ),
-                                (
-                                    DetailTab::Tasks,
-                                    icons::CHECK_CIRCLE,
-                                    tr!(es: "Tareas", en: "Tasks"),
-                                ),
-                                (
-                                    DetailTab::Decisions,
-                                    icons::GAVEL,
-                                    tr!(es: "Decisiones", en: "Decisions"),
-                                ),
-                            ],
-                        );
-                        ui.add_space(SPACE_16);
-                        match self.detail_tab {
-                            DetailTab::Summary => {
-                                let has_legacy = !self.load_summaries(entry.id).is_empty();
-                                if !self.notebook_summary_tab(
-                                    ui,
-                                    entry,
-                                    has_legacy,
-                                    &mut nb_actions,
-                                ) {
-                                    if has_legacy {
-                                        self.legacy_notes_banner(ui, entry, &mut nb_actions);
-                                    }
-                                    self.summary_tab(ui, entry, &mut actions);
+                    }
+                    // Text and AI jobs: progress, cancel, retry, "Transcribir ahora".
+                    self.notebook_status(ui, entry, &mut nb_actions);
+                    match self.detail_tab {
+                        DetailTab::Summary => {
+                            let has_legacy = !self.load_summaries(entry.id).is_empty();
+                            if !self.notebook_summary_tab(ui, entry, has_legacy, &mut nb_actions) {
+                                if has_legacy {
+                                    self.legacy_notes_banner(ui, entry, &mut nb_actions);
                                 }
-                            }
-                            DetailTab::Transcript => self.transcript_tab(ui, entry),
-                            DetailTab::Tasks => self.notebook_tasks_tab(ui, entry, &mut nb_actions),
-                            DetailTab::Decisions => {
-                                self.notebook_decisions_tab(ui, entry, &mut nb_actions)
+                                self.summary_tab(ui, entry, &mut actions);
                             }
                         }
-                        ui.add_space(SPACE_24);
-                    });
+                        DetailTab::Transcript => self.transcript_tab(ui, entry),
+                        DetailTab::Tasks => self.notebook_tasks_tab(ui, entry, &mut nb_actions),
+                        DetailTab::Decisions => {
+                            self.notebook_decisions_tab(ui, entry, &mut nb_actions)
+                        }
+                    }
+                    ui.add_space(SPACE_24);
+                });
+                if components::back_to_top_button(
+                    ui,
+                    to_top_id,
+                    output.inner_rect,
+                    output.state.offset.y,
+                ) {
+                    ui.data_mut(|d| d.insert_temp(to_top_id, true));
+                    ui.ctx().request_repaint();
+                }
             });
         for action in nb_actions {
             self.apply_nb_action(entry, action);
@@ -177,19 +195,30 @@ impl App {
 
         let p = palette(ui);
         ui.horizontal_wrapped(|ui| {
+            // The origin menu is a MIN_TARGET-high button: give the whole row that height
+            // so the plain labels are centred on it instead of sitting at the top.
+            ui.set_row_height(MIN_TARGET);
             let style = IconTextStyle::body(p.text_secondary);
             let separator = |ui: &mut egui::Ui| components::icon_text_separator(ui, &style);
             let date = long_date_label(&entry.created_at);
-            components::icon_text(ui, icons::CALENDAR_BLANK, &date, style.clone());
+            components::icon_text_inline(ui, icons::CALENDAR_BLANK, &date, style.clone());
             separator(ui);
-            components::icon_text(ui, icons::CLOCK, &entry.duration_display(), style.clone());
+            components::icon_text_inline(
+                ui,
+                icons::CLOCK,
+                &entry.duration_display(),
+                style.clone(),
+            );
             if !compact {
                 separator(ui);
-                origin_and_privacy(ui, entry, p);
+                origin_and_privacy(ui, entry, p, actions);
             }
         });
         if compact {
-            ui.horizontal_wrapped(|ui| origin_and_privacy(ui, entry, p));
+            ui.horizontal_wrapped(|ui| {
+                ui.set_row_height(MIN_TARGET);
+                origin_and_privacy(ui, entry, p, actions);
+            });
         }
         ui.add_space(SPACE_8);
 
@@ -360,8 +389,8 @@ impl App {
             icons::EXPORT,
             tr!(es: "Exportar", en: "Export"),
             tr!(
-                es: "Guardar la transcripción en otro formato",
-                en: "Save the transcript in another format"
+                es: "Guardar la transcripción o el audio en otro formato",
+                en: "Save the transcript or the audio in another format"
             ),
             |ui| {
                 ui.label(meta(ui, tr!(es: "Transcripción", en: "Transcript")));
@@ -375,7 +404,12 @@ impl App {
                     }
                 }
                 ui.separator();
-                ui.label(meta(ui, "Audio"));
+                let options = self.audio_export_options(entry.id);
+                let state = self.audio_export_state(entry.id);
+                if let Some(pick) = super::audio_export::audio_menu_items(ui, &options, state) {
+                    actions.push(RecordingAction::ExportAudio { id: entry.id, pick });
+                }
+                ui.separator();
                 if components::menu_item(
                     ui,
                     icons::FOLDER_OPEN,
@@ -451,6 +485,10 @@ impl App {
                 .clicked()
                 {
                     open_with_system(&entry.filepath);
+                    ui.close_menu();
+                }
+                if super::library::copy_transcript_item(ui, entry) {
+                    actions.push(RecordingAction::CopyTranscript { id: entry.id });
                     ui.close_menu();
                 }
                 ui.separator();
@@ -641,7 +679,7 @@ impl App {
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             if summary.content.trim().is_empty() || summary.content.starts_with("ERROR:") {
-                ui.horizontal_wrapped(|ui| {
+                components::control_row(ui, |ui| {
                     components::icon_text(
                         ui,
                         icons::WARNING_CIRCLE,
@@ -725,20 +763,71 @@ fn open_with_system(path: &str) {
 }
 
 /// "Origen" and "Procesamiento local" metadata of the header.
-fn origin_and_privacy(ui: &mut egui::Ui, entry: &RecordingEntry, p: &Palette) {
-    let origin = entry
+/// Declared origin (an editable menu) and the local-processing note.
+fn origin_and_privacy(
+    ui: &mut egui::Ui,
+    entry: &RecordingEntry,
+    p: &Palette,
+    actions: &mut Vec<RecordingAction>,
+) {
+    let current = entry
         .source_app
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let style = IconTextStyle::body(p.text_secondary);
-    let origin = origin.unwrap_or(tr!(es: "Origen sin indicar", en: "Unknown source"));
-    components::icon_text(ui, icons::MICROPHONE, origin, style.clone()).on_hover_text(tr!(
-        es: "Aplicación o reunión de la que vino el audio",
-        en: "App or meeting the audio came from"
-    ));
+    let shown = current.map_or(
+        tr!(es: "Origen sin indicar", en: "Unknown source"),
+        source_app_label,
+    );
+    components::ghost_menu_label_button(
+        ui,
+        icons::MICROPHONE,
+        shown,
+        tr!(
+            es: "Cambiar origen: aplicación o reunión de la que vino el audio",
+            en: "Change source: app or meeting the audio came from"
+        ),
+        |ui| {
+            let check = |selected: bool| {
+                if selected {
+                    icons::CHECK
+                } else {
+                    icons::DOT_OUTLINE
+                }
+            };
+            let mut choose = |ui: &mut egui::Ui, source_app: Option<&str>| {
+                actions.push(RecordingAction::SetSourceApp {
+                    id: entry.id,
+                    source_app: source_app.map(str::to_string),
+                });
+                ui.close_menu();
+            };
+            if components::menu_item(
+                ui,
+                check(current.is_none()),
+                tr!(es: "Sin indicar", en: "Not set"),
+            )
+            .clicked()
+            {
+                choose(ui, None);
+            }
+            for app in SOURCE_APPS {
+                let selected = current == Some(app);
+                if components::menu_item(ui, check(selected), source_app_label(app)).clicked() {
+                    choose(ui, Some(app));
+                }
+            }
+            // A value saved by an older version that isn't in the list stays visible.
+            if let Some(other) = current.filter(|c| !SOURCE_APPS.contains(c)) {
+                if components::menu_item(ui, check(true), other).clicked() {
+                    ui.close_menu();
+                }
+            }
+        },
+    );
     components::icon_text_separator(ui, &style);
-    components::icon_text(
+    components::icon_text_inline(
         ui,
         icons::SHIELD_CHECK,
         tr!(es: "Procesamiento local", en: "Local processing"),

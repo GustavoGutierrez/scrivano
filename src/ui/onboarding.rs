@@ -126,6 +126,7 @@ impl App {
             )
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
+                    .drag_to_scroll(false)
                     .id_source("onboarding_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {

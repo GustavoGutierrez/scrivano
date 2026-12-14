@@ -23,6 +23,7 @@ impl App {
     pub(super) fn show_trash_view(&mut self, ui: &mut egui::Ui) {
         let mut actions = Vec::new();
         egui::ScrollArea::vertical()
+            .drag_to_scroll(false)
             .id_source("trash_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {

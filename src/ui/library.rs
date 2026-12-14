@@ -62,6 +62,20 @@ pub(super) enum RecordingAction {
         ids: Vec<i64>,
         category: Option<String>,
     },
+    /// Declared origin (`source_app`); `None` clears it.
+    SetSourceApp {
+        id: i64,
+        source_app: Option<String>,
+    },
+    /// "Exportar → Audio (WAV)" pick (start or cancel an export).
+    ExportAudio {
+        id: i64,
+        pick: super::audio_export::AudioMenuPick,
+    },
+    /// "Copiar transcripción": the same text as the transcript tab's "Copiar texto".
+    CopyTranscript {
+        id: i64,
+    },
     Export {
         id: i64,
         format: &'static str,
@@ -398,6 +412,7 @@ impl App {
             true,
             |ui| {
                 egui::ScrollArea::vertical()
+                    .drag_to_scroll(false)
                     .id_source("library_text_hits_scroll")
                     .max_height(ROW_HEIGHT * 3.0)
                     .show(ui, |ui| {
@@ -482,6 +497,13 @@ impl App {
                 .contains(&FontFamily::Name(PHOSPHOR_FILL_FAMILY.into()))
         });
         let choices = category_options(&self.recording_categories);
+        let audio = AudioMenuContext {
+            tracks: &self.recording_tracks,
+            running: self.audio_export.as_ref().map(|run| {
+                let permille = run.permille.load(std::sync::atomic::Ordering::Relaxed);
+                (run.recording_id, super::audio_export::percent(permille))
+            }),
+        };
         let detail_id = (!self.show_recorder && !self.show_trash)
             .then_some(self.selected_recording_id)
             .flatten();
@@ -490,6 +512,7 @@ impl App {
         let total_height = cache.offsets.last().copied().unwrap_or(0.0);
 
         egui::ScrollArea::vertical()
+            .drag_to_scroll(false)
             .id_source("library_scroll")
             .auto_shrink([false, false])
             .show_viewport(ui, |ui, viewport| {
@@ -543,6 +566,7 @@ impl App {
                                     today,
                                     fill_star,
                                     choices: &choices,
+                                    audio: &audio,
                                 },
                                 &mut actions,
                             );
@@ -661,11 +685,19 @@ impl App {
                     },
                 );
             }
+            RecordingAction::SetSourceApp { id, source_app } => {
+                self.persist_recording_change(
+                    tr!(es: "cambiar el origen", en: "change the source"),
+                    |db| db.set_recording_source_app(id, source_app.as_deref()),
+                );
+            }
             RecordingAction::Export { id, format } => {
                 if let Some(entry) = self.recordings.iter().find(|r| r.id == id).cloned() {
                     self.export_recording_transcript(&entry, format);
                 }
             }
+            RecordingAction::ExportAudio { id, pick } => self.apply_audio_pick(id, pick),
+            RecordingAction::CopyTranscript { id } => self.copy_transcript(id),
             RecordingAction::GenerateSummary { id, template } => {
                 self.generate_summary_for_recording(id, template)
             }
@@ -897,6 +929,25 @@ struct RowContext<'a> {
     today: chrono::NaiveDate,
     fill_star: bool,
     choices: &'a [String],
+    /// Tracks of every recording and the running audio export (export submenu).
+    audio: &'a AudioMenuContext<'a>,
+}
+
+/// What the "Exportar ▸ Audio" items of the row menus need from the app.
+struct AudioMenuContext<'a> {
+    tracks: &'a std::collections::HashMap<i64, Vec<crate::capture::TrackKind>>,
+    running: Option<(i64, u64)>,
+}
+
+impl AudioMenuContext<'_> {
+    fn state(&self, id: i64) -> super::audio_export::ExportState {
+        use super::audio_export::ExportState;
+        match self.running {
+            Some((running, p)) if running == id => ExportState::Running(p),
+            Some(_) => ExportState::Busy,
+            None => ExportState::Idle,
+        }
+    }
 }
 
 /// One 64 pt library row: icon, title, "duration · category · time", favourite star and
@@ -998,7 +1049,7 @@ fn library_row(
                 icons::DOTS_THREE,
                 tr!(es: "Más acciones", en: "More actions"),
                 |ui| {
-                    row_menu_contents(ui, entry, ctx.choices, actions);
+                    row_menu_contents(ui, entry, ctx.choices, ctx.audio, actions);
                 },
             );
             ui.data_mut(|d| d.insert_temp(menu_open_id, open));
@@ -1036,8 +1087,9 @@ fn library_row(
     }
     response.context_menu(|ui| {
         components::close_menu_on_escape(ui);
-        ui.set_min_width(MENU_WIDTH);
-        row_menu_contents(ui, entry, ctx.choices, actions);
+        components::fit_menu_width(ui, |ui| {
+            row_menu_contents(ui, entry, ctx.choices, ctx.audio, actions)
+        });
     });
 }
 
@@ -1047,6 +1099,7 @@ fn row_menu_contents(
     ui: &mut egui::Ui,
     entry: &RecordingEntry,
     choices: &[String],
+    audio: &AudioMenuContext<'_>,
     actions: &mut Vec<RecordingAction>,
 ) {
     if components::menu_item(ui, icons::PENCIL_SIMPLE, tr!(es: "Renombrar", en: "Rename")).clicked()
@@ -1069,7 +1122,7 @@ fn row_menu_contents(
         });
         ui.close_menu();
     }
-    components::menu_button(
+    components::submenu_item(
         ui,
         icons::TAG,
         tr!(es: "Categoría", en: "Category"),
@@ -1083,15 +1136,16 @@ fn row_menu_contents(
             }
         },
     );
-    components::menu_button(
+    components::submenu_item(
         ui,
         icons::EXPORT,
         tr!(es: "Exportar", en: "Export"),
         tr!(
-            es: "Guardar la transcripción en otro formato",
-            en: "Save the transcript in another format"
+            es: "Guardar la transcripción o el audio en otro formato",
+            en: "Save the transcript or the audio in another format"
         ),
         |ui| {
+            ui.label(meta(ui, tr!(es: "Transcripción", en: "Transcript")));
             for (format, label) in export_formats() {
                 if components::menu_item(ui, icons::FILE_TEXT, label).clicked() {
                     actions.push(RecordingAction::Export {
@@ -1101,8 +1155,19 @@ fn row_menu_contents(
                     ui.close_menu();
                 }
             }
+            ui.separator();
+            let options = super::audio_export::choices_for(audio.tracks.get(&entry.id));
+            if let Some(pick) =
+                super::audio_export::audio_menu_items(ui, &options, audio.state(entry.id))
+            {
+                actions.push(RecordingAction::ExportAudio { id: entry.id, pick });
+            }
         },
     );
+    if copy_transcript_item(ui, entry) {
+        actions.push(RecordingAction::CopyTranscript { id: entry.id });
+        ui.close_menu();
+    }
     ui.separator();
     if components::danger_menu_item(
         ui,
@@ -1114,6 +1179,33 @@ fn row_menu_contents(
         actions.push(RecordingAction::MoveToTrash(vec![entry.id]));
         ui.close_menu();
     }
+}
+
+/// "Copiar transcripción" menu item, disabled (with the reason) until the recording has
+/// a transcript. Returns `true` when clicked.
+pub(super) fn copy_transcript_item(ui: &mut egui::Ui, entry: &RecordingEntry) -> bool {
+    let tooltip = if entry.has_transcript {
+        tr!(
+            es: "Copiar toda la transcripción, con tus correcciones",
+            en: "Copy the whole transcript, with your corrections"
+        )
+    } else {
+        tr!(
+            es: "Todavía no hay transcripción",
+            en: "There is no transcript yet"
+        )
+    };
+    ui.add(
+        ActionButton::new(
+            ButtonKind::Ghost,
+            tr!(es: "Copiar transcripción", en: "Copy transcript"),
+        )
+        .icon(icons::COPY)
+        .full_width()
+        .enabled(entry.has_transcript)
+        .tooltip(tooltip),
+    )
+    .clicked()
 }
 
 /// Category options with a check on `current`. Returns the picked value (`Some(None)`

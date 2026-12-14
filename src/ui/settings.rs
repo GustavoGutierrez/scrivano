@@ -528,6 +528,7 @@ impl App {
                 );
             });
         egui::ScrollArea::vertical()
+            .drag_to_scroll(false)
             .id_source("settings_content_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -988,7 +989,7 @@ impl App {
                     let files = files.clone();
                     ui.label(body(tr!(es: "Escucha cómo ha quedado:", en: "Listen to how it sounds:")));
                     ui.add_space(SPACE_8);
-                    ui.horizontal_wrapped(|ui| {
+                    components::control_row(ui, |ui| {
                         for file in &files {
                             #[cfg(feature = "audio-playback")]
                             if components::secondary_button(ui, Some(icons::PLAY), &file.label)

@@ -39,6 +39,7 @@ use crate::window_bridge::WindowBridge;
 mod about;
 #[path = "ui/actions.rs"]
 mod actions;
+mod audio_export;
 #[path = "ui/capture.rs"]
 mod capture;
 #[path = "ui/components.rs"]
@@ -115,8 +116,8 @@ enum SettingsSection {
 /// Tab of the recording detail view. All tabs show the same recording.
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 enum DetailTab {
-    Summary,
     Transcript,
+    Summary,
     Tasks,
     Decisions,
 }
@@ -313,6 +314,10 @@ pub struct App {
     player_track: (i64, crate::playback::PlayerTrack),
     /// Capture tracks of recordings (from the database; empty for single-file ones).
     player_sources: HashMap<i64, Vec<crate::capture::assemble::TrackSource>>,
+    /// Tracks each recording has (export menus; refreshed with the library).
+    recording_tracks: HashMap<i64, Vec<crate::capture::TrackKind>>,
+    /// "Exportar → Audio (WAV)" running on its thread.
+    audio_export: Option<audio_export::AudioExportRun>,
     /// Single-track copies being written or ready, by path.
     isolated_tracks: Arc<Mutex<HashMap<std::path::PathBuf, IsolatedState>>>,
     /// Track switched while playing: play from this position once the file is ready.
@@ -451,6 +456,7 @@ impl App {
             .as_ref()
             .and_then(|d| d.list_trash().ok())
             .unwrap_or_default();
+        let recording_tracks = audio_export::load_recording_tracks(db.as_ref());
         // Nothing recorded yet: start on the recorder so the first action is obvious.
         let show_recorder = recordings.is_empty();
         // First launch: the assistant (people who already recorded are not first-timers).
@@ -497,7 +503,7 @@ impl App {
             pending_purge: None,
             notice: None,
             notice_shown_at: None,
-            detail_tab: DetailTab::Summary,
+            detail_tab: DetailTab::Transcript,
             summary_variant: SummaryVariant::Executive,
             transcript_query: String::new(),
             segments_cache: None,
@@ -554,6 +560,8 @@ impl App {
             waveform_peaks: Arc::new(Mutex::new(HashMap::new())),
             player_track: (0, crate::playback::PlayerTrack::Mix),
             player_sources: HashMap::new(),
+            recording_tracks,
+            audio_export: None,
             isolated_tracks: Arc::new(Mutex::new(HashMap::new())),
             pending_track_switch: None,
             config_save_notification: None,
@@ -631,6 +639,7 @@ impl App {
                 Err(e) => eprintln!("[db] Error cargando categorías: {}", e),
             }
         }
+        self.reload_recording_tracks();
         if failed {
             self.show_error(tr!(
                 es: "No se pudo leer la biblioteca. Cierra y vuelve a abrir Scrivano.",

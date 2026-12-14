@@ -34,6 +34,7 @@ use crate::gpu_lease::{GpuCoordinator, GpuUser};
 use crate::processing::{merge_segments, tracks_of_recording, TrackSegment, SILENT_TRACK_PEAK};
 use crate::settings_store::AiProvider;
 use crate::speech::{SpeechJob, SpeechRecognizer, IDLE_UNLOAD};
+use crate::speech_regions::{self, Window};
 use crate::transcript_view::format_offset;
 use crate::transcription::{glossary_prompt, snap_starts_to_speech, TranscriptionLanguage};
 
@@ -626,7 +627,7 @@ fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), 
             .into_iter()
             .find(|p| p.extension().is_some_and(|e| e == "wav"))
             .unwrap_or_else(|| PathBuf::from(&entry.filepath));
-        let mut samples = read_wav_mono_16k(&wav).map_err(|e| {
+        let samples = read_wav_mono_16k(&wav).map_err(|e| {
             eprintln!("[worker] no se pudo leer el audio: {e:#}");
             StageError::Failed {
                 message: tr!(
@@ -637,10 +638,9 @@ fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), 
                 recoverable: false,
             }
         })?;
-        if !samples.is_empty() {
-            prepare_for_whisper(&mut samples, 16_000);
-            legacy = whisper(&ctx, &samples, language, env, &|pct| progress(0, 1, pct))?;
-            snap_starts_to_speech(&mut legacy, &samples, 16_000);
+        let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        if let Some(audio) = whisper_samples(WhisperInput { samples, peak }) {
+            legacy = whisper(&ctx, &audio, language, env, &|pct| progress(0, 1, pct))?;
         }
     } else {
         let steps = tracks.len();
@@ -659,13 +659,10 @@ fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), 
             if cancelled(env) {
                 return Err(StageError::Cancelled);
             }
-            let Some(samples) = whisper_samples(input) else {
+            let Some(audio) = whisper_samples(input) else {
                 continue;
             };
-            let mut segments = whisper(&ctx, &samples, language, env, &|pct| {
-                progress(i, steps, pct)
-            })?;
-            snap_starts_to_speech(&mut segments, &samples, 16_000);
+            let segments = whisper(&ctx, &audio, language, env, &|pct| progress(i, steps, pct))?;
             found.extend(segments.into_iter().map(|s| TrackSegment {
                 track: track.track,
                 start_sec: s.start_sec,
@@ -703,9 +700,12 @@ fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), 
     Ok(())
 }
 
+/// Transcribes one track's speech, window by window (see [`crate::speech_regions`]): no
+/// Whisper call is longer than 30 s, so a phrase invented over silence cannot be carried
+/// into the next window and repeated for minutes. Times come back in track time.
 fn whisper(
     speech: &Arc<dyn SpeechRecognizer>,
-    samples: &[f32],
+    audio: &WhisperAudio,
     language: TranscriptionLanguage,
     env: &JobEnv<'_>,
     progress: &dyn Fn(i32),
@@ -723,17 +723,41 @@ fn whisper(
         },
     );
     let _lease = gpu.acquire(GpuUser::Speech);
+    let prompt = glossary_prompt(&env.config.glossary);
+    let count = audio.windows.len().max(1) as i32;
+    let mut segments =
+        speech_regions::transcribe_windows(&audio.samples, 16_000, &audio.windows, |i, window| {
+            if cancelled(env) {
+                return Err(StageError::Cancelled);
+            }
+            let base = i as i32 * 100;
+            whisper_window(speech, window, language, prompt.as_deref(), env, &|pct| {
+                progress((base + pct) / count)
+            })
+        })?;
+    snap_starts_to_speech(&mut segments, &audio.samples, 16_000);
+    Ok(segments)
+}
+
+/// One Whisper call on at most 30 s of packed speech.
+fn whisper_window(
+    speech: &Arc<dyn SpeechRecognizer>,
+    samples: &[f32],
+    language: TranscriptionLanguage,
+    prompt: Option<&str>,
+    env: &JobEnv<'_>,
+    progress: &dyn Fn(i32),
+) -> Result<Vec<crate::transcription::TranscriptSegment>, StageError> {
     // Whisper reports progress from its own thread: relay it through a channel.
     let (tx, rx) = mpsc::channel::<i32>();
     let cancel = Arc::new(AtomicBool::new(cancelled(env)));
     let result = std::thread::scope(|scope| {
         let flag = cancel.clone();
-        let prompt = glossary_prompt(&env.config.glossary);
         let handle = scope.spawn(move || {
             speech.transcribe(SpeechJob {
                 audio: samples,
                 language,
-                prompt: prompt.as_deref(),
+                prompt,
                 progress: Box::new(move |pct| {
                     let _ = tx.send(pct);
                 }),
@@ -767,18 +791,31 @@ fn speech_failed() -> &'static str {
     tr!(es: "No se pudo convertir la voz en texto.", en: "Could not turn speech into text.")
 }
 
-/// Reads any PCM WAV as 16 kHz mono (linear resampling; legacy single-file recordings).
+/// A track ready for Whisper: its prepared samples and the windows of speech to send.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WhisperAudio {
+    pub samples: Vec<f32>,
+    pub windows: Vec<Window>,
+}
+
 /// What Whisper gets from a track: nothing for a silent track (judged on the raw peak),
-/// otherwise the samples with rumble removed and the speech brought to the target level.
-pub fn whisper_samples(input: WhisperInput) -> Option<Vec<f32>> {
+/// otherwise the samples with rumble removed and the speech brought to the target level,
+/// and the windows holding its speech. The speech is found on the raw samples: after the
+/// gain, a near-silent stretch looks like speech and Whisper invents text for it.
+pub fn whisper_samples(input: WhisperInput) -> Option<WhisperAudio> {
     if input.peak < SILENT_TRACK_PEAK || input.samples.is_empty() {
+        return None;
+    }
+    let windows = speech_regions::plan_windows(&input.samples, 16_000);
+    if windows.is_empty() {
         return None;
     }
     let mut samples = input.samples;
     prepare_for_whisper(&mut samples, 16_000);
-    Some(samples)
+    Some(WhisperAudio { samples, windows })
 }
 
+/// Reads any PCM WAV as 16 kHz mono (linear resampling; legacy single-file recordings).
 pub fn read_wav_mono_16k(path: &Path) -> anyhow::Result<Vec<f32>> {
     // i18n-ignore (only logged)
     let mut reader = hound::WavReader::open(path).context("abrir WAV")?;
@@ -1348,12 +1385,12 @@ mod tests {
             .map(|i| amp * (2.0 * std::f32::consts::PI * 300.0 * i as f32 / 16_000.0).sin())
             .collect();
         let peak = quiet.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-        let samples = whisper_samples(WhisperInput {
+        let audio = whisper_samples(WhisperInput {
             samples: quiet,
             peak,
         })
         .expect("speech is transcribed");
-        let (_, rms) = peak_and_rms(&samples[16_000..]);
+        let (_, rms) = peak_and_rms(&audio.samples[16_000..]);
         assert!((amplitude_to_dbfs(rms) - TARGET_DBFS).abs() < 1.0);
         assert_eq!(
             whisper_samples(WhisperInput {
@@ -1362,6 +1399,28 @@ mod tests {
             }),
             None
         );
+    }
+    #[test]
+    fn whisper_only_gets_the_speech_of_a_track_in_short_windows() {
+        // 10 s of speech, 3 minutes of near silence (another person talking on the other
+        // track), 10 s of speech: the silence used to be sent too, and Whisper invented a
+        // phrase there and repeated it for minutes.
+        let speech = |secs: usize| -> Vec<f32> {
+            let amp = 10f32.powf(-30.0 / 20.0) * std::f32::consts::SQRT_2;
+            (0..secs * 16_000)
+                .map(|i| amp * (2.0 * std::f32::consts::PI * 300.0 * i as f32 / 16_000.0).sin())
+                .collect()
+        };
+        let mut samples = speech(10);
+        samples.extend(vec![0.000_05; 180 * 16_000]);
+        samples.extend(speech(10));
+        let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        let audio = whisper_samples(WhisperInput { samples, peak }).expect("speech");
+        assert_eq!(audio.windows.len(), 1, "both bursts fit in one window");
+        let window = &audio.windows[0];
+        assert!(window.len <= 30 * 16_000);
+        assert_eq!(window.pieces.len(), 2);
+        assert!(window.pieces[1].source.start >= 189 * 16_000);
     }
     use crate::notebook::llm::ScriptedBackend;
     use crate::notebook::model::Tasks;

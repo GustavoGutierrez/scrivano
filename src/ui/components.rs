@@ -25,6 +25,10 @@ pub enum ButtonKind {
     Danger,
     /// Borderless; used for icon buttons, menu items and toolbars.
     Ghost,
+    /// Ghost button that sits on a hovered or raised surface (`surface_hover`, e.g. the
+    /// tools of a hovered transcript row), where the plain ghost hover fill would be
+    /// invisible: hover adds a stronger fill and an outline, pressed a darker outline.
+    GhostRaised,
     /// Borderless text in the destructive colour (e.g. "Eliminar" inside a menu).
     GhostDanger,
     /// Navigation / segmented item; `selected` shows the selection fill and accent bar.
@@ -95,6 +99,17 @@ pub fn button_colors(p: &Palette, kind: ButtonKind, state: InteractState) -> But
         ButtonKind::Ghost => ButtonColors {
             fill: pick(Color32::TRANSPARENT, p.surface_hover, p.surface_pressed),
             stroke: none,
+            text: p.text,
+        },
+        ButtonKind::GhostRaised => ButtonColors {
+            fill: pick(Color32::TRANSPARENT, p.surface_pressed, p.surface_pressed),
+            // border_strong is under 3:1 on surface_pressed (light), so the outline
+            // uses the text colours, which pass on both surface_hover and surface_pressed.
+            stroke: match state {
+                InteractState::Hovered => Stroke::new(BORDER_WIDTH, p.text_secondary),
+                InteractState::Pressed => Stroke::new(BORDER_WIDTH, p.text),
+                _ => none,
+            },
             text: p.text,
         },
         ButtonKind::GhostDanger => ButtonColors {
@@ -354,6 +369,16 @@ pub fn ghost_icon_button(ui: &mut Ui, icon: &str, tooltip: &str) -> Response {
     )
 }
 
+/// [`ghost_icon_button`] for controls on a hovered or raised surface (row tools that
+/// appear on hover): see [`ButtonKind::GhostRaised`].
+pub fn ghost_icon_button_raised(ui: &mut Ui, icon: &str, tooltip: &str) -> Response {
+    ui.add(
+        ActionButton::new(ButtonKind::GhostRaised, "")
+            .icon(icon)
+            .tooltip(tooltip),
+    )
+}
+
 /// Full-width navigation item (sidebar, settings sections).
 pub fn nav_item(ui: &mut Ui, icon: &str, label: &str, selected: bool) -> Response {
     ui.add(
@@ -460,6 +485,31 @@ pub fn icon_text(ui: &mut Ui, icon: &str, text: &str, style: IconTextStyle) -> R
     ui.add(egui::Label::new(icon_text_job(icon, text, &style)))
 }
 
+/// Wrapping row of items beside [`MIN_TARGET`]-high controls (buttons, menus, links):
+/// a metadata line with "Ver versiones", a job status with "Cancelar"… The row is
+/// `MIN_TARGET` high and plain labels inside don't wrap, so each one is laid out as a
+/// block and centred on the controls. Without it egui lays wrapping labels out as
+/// flowing text from the TOP of the row, about 8 pt above the buttons' text. Items still
+/// move to the next line as a whole when the row runs out of space; keep long prose out
+/// of it (use [`label_beside_target`]).
+pub fn control_row<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.horizontal_wrapped(|ui| {
+        ui.set_row_height(MIN_TARGET);
+        ui.style_mut().wrap = Some(false);
+        add_contents(ui)
+    })
+    .inner
+}
+
+/// [`icon_text`] for one item of a wrapping row that also holds [`MIN_TARGET`]-high
+/// controls (a metadata line with a menu button). egui lays wrapping labels out as
+/// flowing text from the TOP of the row, ignoring the row's vertical centring, so they
+/// sat above the button. As one non-breaking block the item is centred like a widget and
+/// still moves to the next line as a whole when the row runs out of space.
+pub fn icon_text_inline(ui: &mut Ui, icon: &str, text: &str, style: IconTextStyle) -> Response {
+    ui.add(egui::Label::new(icon_text_job(icon, text, &style)).wrap(false))
+}
+
 /// Space above a text whose first line has height `first_line` so that line is centred
 /// on a [`MIN_TARGET`]-high control beside it (pure; see [`label_beside_target`]).
 pub fn first_line_padding(first_line: f32) -> f32 {
@@ -498,7 +548,8 @@ pub fn icon_text_separator(ui: &mut Ui, style: &IconTextStyle) -> Response {
     if let Some(text) = job.sections.last_mut() {
         text.leading_space = 0.0;
     }
-    ui.add(egui::Label::new(job))
+    // A separator never breaks, and stays centred on rows that hold taller controls.
+    ui.add(egui::Label::new(job).wrap(false))
 }
 
 fn with_icon<'a>(button: ActionButton<'a>, icon: Option<&'a str>) -> ActionButton<'a> {
@@ -579,8 +630,7 @@ pub fn menu_button<R>(
     let inner = ui.menu_button(text, |ui| {
         open_now = true;
         close_menu_on_escape(ui);
-        ui.set_min_width(MENU_WIDTH);
-        add_contents(ui)
+        fit_menu_width(ui, add_contents)
     });
     let accessible = if label.is_empty() { tooltip } else { label }.to_string();
     inner
@@ -597,6 +647,52 @@ pub fn menu_button<R>(
     } else {
         response.on_hover_text(tooltip)
     }
+}
+
+/// Entry of a menu that opens a submenu ("Categoría ▸", "Exportar ▸"). egui draws
+/// nested menu buttons with the theme's `button_padding`, which put their icon left of
+/// the [`menu_item`] icons; this gives them the same left inset (`SPACE_16`), icon,
+/// gap and [`MIN_TARGET`] height, with egui's arrow right-aligned.
+pub fn submenu_item<R>(
+    ui: &mut Ui,
+    icon: &str,
+    label: &str,
+    tooltip: &str,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> Response {
+    let padding = ui.spacing().button_padding;
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding.x = SPACE_16;
+        menu_button(ui, icon, label, tooltip, |ui| {
+            ui.spacing_mut().button_padding = padding;
+            add_contents(ui)
+        })
+    })
+    .inner
+}
+
+/// Lays out a menu body at least [`MENU_WIDTH`] wide and as wide as its widest item was
+/// on the previous frame. egui sizes a separator to the width the menu has when the
+/// separator is drawn, so items wider than `MENU_WIDTH` that came AFTER it (for example
+/// "Mostrar el audio (.wav) en su carpeta") left the separator short of the edge. Use it
+/// for every menu and context-menu body ([`menu_button`] already does).
+pub fn fit_menu_width<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+    let width_id = ui.id().with("scrivano_menu_width");
+    let previous = ui.data(|d| d.get_temp::<f32>(width_id)).unwrap_or(0.0);
+    ui.set_min_width(menu_body_width(previous));
+    let inner = add_contents(ui);
+    let width = ui.min_rect().width();
+    if width > previous + 0.5 {
+        ui.data_mut(|d| d.insert_temp(width_id, width));
+        // One more frame so the separators drawn before the widest item reach the edge.
+        ui.ctx().request_repaint();
+    }
+    inner
+}
+
+/// Width a menu body starts with: [`MENU_WIDTH`], or the widest it has been (pure).
+pub fn menu_body_width(previous: f32) -> f32 {
+    MENU_WIDTH.max(previous)
 }
 
 /// Closes the menu `ui` belongs to when Escape is pressed (egui 0.27 menus ignore it).
@@ -616,13 +712,63 @@ pub fn ghost_menu_button(
     tooltip: &str,
     add_contents: impl FnOnce(&mut Ui),
 ) -> (Response, bool) {
+    ghost_menu_label_button(ui, icon, "", tooltip, add_contents)
+}
+
+/// Icon-only menu button for a hovered or raised surface, styled like
+/// [`ghost_icon_button_raised`] (colours from [`button_colors`] with
+/// [`ButtonKind::GhostRaised`]).
+pub fn ghost_menu_button_raised(
+    ui: &mut Ui,
+    icon: &str,
+    tooltip: &str,
+    add_contents: impl FnOnce(&mut Ui),
+) -> (Response, bool) {
+    let p = palette(ui);
+    let mut open = false;
+    let response = ui
+        .scope(|ui| {
+            let widgets = &mut ui.visuals_mut().widgets;
+            for (visuals, state) in [
+                (&mut widgets.inactive, InteractState::Idle),
+                (&mut widgets.hovered, InteractState::Hovered),
+                (&mut widgets.active, InteractState::Pressed),
+                (&mut widgets.open, InteractState::Pressed),
+            ] {
+                let colors = button_colors(p, ButtonKind::GhostRaised, state);
+                visuals.weak_bg_fill = colors.fill;
+                visuals.bg_fill = colors.fill;
+                visuals.bg_stroke = colors.stroke;
+                visuals.fg_stroke = Stroke::new(visuals.fg_stroke.width, colors.text);
+            }
+            menu_button(ui, icon, "", tooltip, |ui| {
+                open = true;
+                // Menu contents use the normal styles again.
+                ui.style_mut().visuals = ui.ctx().style().visuals.clone();
+                add_contents(ui);
+            })
+        })
+        .inner;
+    (response, open)
+}
+
+/// Borderless menu button with an icon and a label (e.g. an editable value inside a
+/// metadata line). Hover and pressed still show the button fill. Same return value as
+/// [`ghost_menu_button`].
+pub fn ghost_menu_label_button(
+    ui: &mut Ui,
+    icon: &str,
+    label: &str,
+    tooltip: &str,
+    add_contents: impl FnOnce(&mut Ui),
+) -> (Response, bool) {
     let mut open = false;
     let response = ui
         .scope(|ui| {
             let widgets = &mut ui.visuals_mut().widgets;
             widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
             widgets.inactive.bg_stroke = Stroke::NONE;
-            menu_button(ui, icon, "", tooltip, |ui| {
+            menu_button(ui, icon, label, tooltip, |ui| {
                 open = true;
                 // Menu contents use the normal (bordered) styles again.
                 ui.style_mut().visuals = ui.ctx().style().visuals.clone();
@@ -671,6 +817,71 @@ pub fn collapsible<R>(
         .default_open(default_open)
         .show(ui, add_contents);
     let _ = clickable(response.header_response);
+}
+
+/// [`collapsible`] whose header row also holds actions (e.g. "Copiar"), right-aligned
+/// and usable while the section is collapsed. The toggle and title fill the rest of
+/// the row as one [`MIN_TARGET`]-high control (pointer, hover, pressed, focus ring;
+/// Enter or Space toggles), vertically centred with the actions.
+pub fn collapsible_with_actions<R>(
+    ui: &mut Ui,
+    id_source: impl std::hash::Hash,
+    heading: impl Into<WidgetText>,
+    default_open: bool,
+    header_actions: impl FnOnce(&mut Ui),
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) {
+    let id = ui.make_persistent_id(id_source);
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+        ui.ctx(),
+        id,
+        default_open,
+    );
+    let heading = heading.into();
+    let header = ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), MIN_TARGET),
+        egui::Layout::right_to_left(Align::Center),
+        |ui| {
+            header_actions(ui);
+            let p = palette(ui);
+            let indent = ui.spacing().indent;
+            let galley = heading.into_galley(ui, Some(false), f32::INFINITY, egui::TextStyle::Body);
+            let width = ui.available_width().max(indent + galley.size().x);
+            let (rect, response) =
+                ui.allocate_exact_size(Vec2::new(width, MIN_TARGET), Sense::click());
+            let response = clickable(response);
+            if response.clicked() {
+                state.toggle(ui);
+            }
+            let fill = match interact_state(ui, &response) {
+                InteractState::Pressed => p.surface_pressed,
+                InteractState::Hovered => p.surface_hover,
+                _ => Color32::TRANSPARENT,
+            };
+            ui.painter().rect_filled(rect, RADIUS, fill);
+            paint_focus_ring(ui, &response, rect);
+            let icon_size = ui.spacing().icon_width;
+            let icon_rect = Rect::from_center_size(
+                egui::pos2(rect.left() + indent / 2.0, rect.center().y),
+                Vec2::splat(icon_size),
+            );
+            let openness = state.openness(ui.ctx());
+            egui::collapsing_header::paint_default_icon(
+                ui,
+                openness,
+                &response.clone().with_new_rect(icon_rect),
+            );
+            let text_pos = egui::pos2(
+                rect.left() + indent,
+                rect.center().y - galley.size().y / 2.0,
+            );
+            let text = galley.text().to_string();
+            ui.painter().galley(text_pos, galley, p.text);
+            response
+                .widget_info(|| WidgetInfo::labeled(WidgetType::CollapsingHeader, text.clone()));
+        },
+    );
+    state.show_body_indented(&header.response, ui, add_contents);
 }
 
 /// Pill-shaped filter chip.
@@ -726,6 +937,31 @@ pub fn tab_bar<T: PartialEq + Copy>(
         Stroke::new(BORDER_WIDTH, p.border),
     );
     changed
+}
+
+/// Floating "back to top" button over the bottom-right corner of a scroll viewport.
+///
+/// Shown only once `offset_y` (the scroll offset of that viewport) passes
+/// [`BACK_TO_TOP_OFFSET`]. Anchor it to the scroll output's `inner_rect` so it never
+/// covers panels outside the scroll area. Returns `true` when clicked.
+pub fn back_to_top_button(ui: &Ui, id: egui::Id, viewport: Rect, offset_y: f32) -> bool {
+    if offset_y < BACK_TO_TOP_OFFSET {
+        return false;
+    }
+    let anchor = viewport.right_bottom() - egui::vec2(SPACE_16, SPACE_16);
+    egui::Area::new(id)
+        .order(egui::Order::Middle)
+        .pivot(Align2::RIGHT_BOTTOM)
+        .fixed_pos(anchor)
+        .show(ui.ctx(), |ui| {
+            ui.add(
+                ActionButton::new(ButtonKind::Secondary, "")
+                    .icon(egui_phosphor::regular::ARROW_UP)
+                    .tooltip(tr!(es: "Ir arriba", en: "Back to top")),
+            )
+        })
+        .inner
+        .clicked()
 }
 
 /// One tab of [`tab_bar`].
@@ -886,6 +1122,35 @@ pub fn notice_banner(
             });
         });
     result
+}
+
+/// [`notice_banner`] floating over the top-right corner of `within` (the central panel), so
+/// showing or hiding it never moves the content under the pointer. Its buttons stay
+/// clickable; the shadow separates it from the content it covers.
+pub fn toast(
+    ctx: &egui::Context,
+    id: egui::Id,
+    within: egui::Rect,
+    kind: NoticeKind,
+    text: &str,
+    action: Option<(&str, &str)>,
+) -> NoticeResponse {
+    let width = TOAST_WIDTH.min(within.width()).max(0.0);
+    // Top-right: on wide windows that is free space beside the content column, away
+    // from the header's buttons, the back-to-top button and the player at the bottom.
+    let pos = egui::pos2(within.right() - width, within.top());
+    egui::Area::new(id)
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos)
+        .show(ctx, |ui| {
+            ui.set_max_width(width);
+            egui::Frame::none()
+                .rounding(RADIUS)
+                .shadow(ui.visuals().popup_shadow)
+                .show(ui, |ui| notice_banner(ui, kind, text, action))
+                .inner
+        })
+        .inner
 }
 
 /// Glyph and colour of a notice kind.
@@ -1207,6 +1472,14 @@ pub fn apply_theme(ctx: &egui::Context, theme: ResolvedTheme) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn menu_body_starts_at_menu_width_and_keeps_its_widest_size() {
+        assert_eq!(menu_body_width(0.0), MENU_WIDTH);
+        assert_eq!(menu_body_width(MENU_WIDTH - 40.0), MENU_WIDTH);
+        assert_eq!(menu_body_width(MENU_WIDTH + 90.0), MENU_WIDTH + 90.0);
+    }
+
     use super::*;
 
     #[test]
@@ -1293,11 +1566,12 @@ mod tests {
         assert_eq!(job.sections[0].format.font_id.size, ICON_SIZE);
     }
 
-    const KINDS: [ButtonKind; 7] = [
+    const KINDS: [ButtonKind; 8] = [
         ButtonKind::Primary,
         ButtonKind::Secondary,
         ButtonKind::Danger,
         ButtonKind::Ghost,
+        ButtonKind::GhostRaised,
         ButtonKind::GhostDanger,
         ButtonKind::Nav { selected: true },
         ButtonKind::Nav { selected: false },
@@ -1317,6 +1591,25 @@ mod tests {
                 assert_ne!(idle, hover, "{kind:?}: hover equals idle");
                 assert_ne!(hover, pressed, "{kind:?}: pressed equals hover");
             }
+        }
+    }
+
+    #[test]
+    fn raised_ghost_hover_shows_on_a_hovered_row() {
+        for p in palettes() {
+            let idle = button_colors(p, ButtonKind::GhostRaised, InteractState::Idle);
+            let hover = button_colors(p, ButtonKind::GhostRaised, InteractState::Hovered);
+            let pressed = button_colors(p, ButtonKind::GhostRaised, InteractState::Pressed);
+            // At rest it is as borderless as a ghost button.
+            assert_eq!(idle.fill, Color32::TRANSPARENT);
+            assert_eq!(idle.stroke, Stroke::NONE);
+            // The row under it is already `surface_hover`: hover must differ from it and
+            // carry a visible outline.
+            assert_ne!(hover.fill, p.surface_hover);
+            assert_eq!(hover.stroke, Stroke::new(BORDER_WIDTH, p.text_secondary));
+            // Pressed differs from hover by its stroke, not only by fill.
+            assert_ne!(pressed.stroke, hover.stroke);
+            assert!(pressed.stroke.width > 0.0);
         }
     }
 

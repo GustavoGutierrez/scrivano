@@ -693,6 +693,19 @@ impl Database {
         Ok(())
     }
 
+    /// Sets the declared origin of a recording (`None` or blank clears it).
+    pub fn set_recording_source_app(
+        &self,
+        recording_id: i64,
+        source_app: Option<&str>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE recordings SET source_app = ?1 WHERE id = ?2",
+            params![normalize_optional_text(source_app), recording_id],
+        )?;
+        Ok(())
+    }
+
     /// Returns the distinct non-null categories in use, sorted case-insensitively.
     pub fn list_categories(&self) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare(
@@ -1292,6 +1305,24 @@ impl Database {
         self.track_parts_where("session_id = ?1", &session_id)
     }
 
+    /// Tracks (`mic`, `system`) each recording has parts of, in one query (recordings
+    /// made before tracks existed are absent).
+    pub fn track_kinds_by_recording(&self) -> Result<std::collections::HashMap<i64, Vec<String>>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT recording_id, track FROM track_parts
+             WHERE recording_id IS NOT NULL ORDER BY recording_id, track",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut kinds: std::collections::HashMap<i64, Vec<String>> = Default::default();
+        for row in rows {
+            let (id, track) = row?;
+            kinds.entry(id).or_default().push(track);
+        }
+        Ok(kinds)
+    }
+
     pub fn list_track_parts_for_recording(&self, recording_id: i64) -> Result<Vec<TrackPartRow>> {
         self.track_parts_where("recording_id = ?1", &recording_id)
     }
@@ -1604,6 +1635,31 @@ mod tests {
     }
 
     #[test]
+    fn track_kinds_by_recording_lists_each_track_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Database::open(&dir.path().join("r.db")).expect("open");
+        db.insert_recording_session("s1", "/rec/sessions/s1")
+            .expect("session");
+        db.upsert_track_part(&part("s1", "mic", 0)).expect("insert");
+        db.upsert_track_part(&part("s1", "mic", 1)).expect("insert");
+        db.upsert_track_part(&part("s1", "system", 0))
+            .expect("insert");
+        db.insert_recording_session("s2", "/rec/sessions/s2")
+            .expect("session");
+        db.upsert_track_part(&part("s2", "mic", 0)).expect("insert");
+        let both = new_recording(&db, "grabacion_1.txt");
+        let mic_only = new_recording(&db, "grabacion_2.txt");
+        let legacy = new_recording(&db, "grabacion_3.txt");
+        db.link_session_to_recording("s1", both).expect("link");
+        db.link_session_to_recording("s2", mic_only).expect("link");
+
+        let kinds = db.track_kinds_by_recording().expect("kinds");
+        assert_eq!(kinds[&both], vec!["mic".to_string(), "system".to_string()]);
+        assert_eq!(kinds[&mic_only], vec!["mic".to_string()]);
+        assert!(!kinds.contains_key(&legacy));
+    }
+
+    #[test]
     fn track_parts_upsert_is_idempotent_and_link_to_their_recording() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = Database::open(&dir.path().join("r.db")).expect("open");
@@ -1910,6 +1966,33 @@ mod tests {
         db.set_recording_category(id, None)
             .expect("clear category must work");
         assert_eq!(find_entry(&db, id).category, None);
+    }
+
+    #[test]
+    fn set_recording_source_app_sets_changes_and_clears() {
+        let (_dir, db) = open_temp_db();
+        let id = insert_sample(&db, "origin.wav");
+        assert_eq!(find_entry(&db, id).source_app, None);
+
+        db.set_recording_source_app(id, Some(" Zoom "))
+            .expect("set source app must work");
+        assert_eq!(find_entry(&db, id).source_app.as_deref(), Some("Zoom"));
+
+        db.set_recording_source_app(id, Some("Presencial"))
+            .expect("change source app must work");
+        assert_eq!(
+            find_entry(&db, id).source_app.as_deref(),
+            Some("Presencial")
+        );
+
+        db.set_recording_source_app(id, Some("   "))
+            .expect("blank source app must work");
+        assert_eq!(find_entry(&db, id).source_app, None);
+
+        db.set_recording_source_app(id, Some("Teams")).unwrap();
+        db.set_recording_source_app(id, None)
+            .expect("clear source app must work");
+        assert_eq!(find_entry(&db, id).source_app, None);
     }
 
     #[test]

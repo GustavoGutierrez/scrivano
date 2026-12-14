@@ -13,6 +13,9 @@ use crate::database::{RecordingEntry, TranscriptSegment};
 use crate::notebook::voices::{self, VoiceNames};
 use crate::transcript_view::{active_segment, format_offset, match_ranges, segment_matches};
 
+/// Buttons the tool column of a segment has room for (voice, edit, copy).
+const SEGMENT_TOOL_SLOTS: f32 = 3.0;
+
 /// Id of the transcript search field.
 const TRANSCRIPT_SEARCH_ID: &str = "transcript_search";
 
@@ -26,6 +29,8 @@ enum TranscriptAction {
     SaveEdit,
     CancelEdit,
     Restore(i64),
+    /// A segment's text was put on the clipboard: show the confirmation.
+    Copied,
     /// Manual reassignment of a segment to another voice.
     SetSpeaker {
         segment_id: i64,
@@ -143,14 +148,7 @@ impl App {
                     )
                     .clicked()
                 {
-                    let text = segments
-                        .iter()
-                        .map(|s| match names.label_of_segment(s) {
-                            Some(voice) => format!("{voice}: {}", s.display_text().trim()),
-                            None => s.display_text().trim().to_string(),
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n");
+                    let text = transcript_copy_text(segments, names);
                     ui.output_mut(|o| o.copied_text = text);
                     self.show_info(tr!(es: "Se copió la transcripción.", en: "Transcript copied."));
                 }
@@ -261,49 +259,55 @@ impl App {
             } else {
                 egui::Color32::TRANSPARENT
             };
-            let row = egui::Frame::none()
-                .fill(fill)
-                .rounding(RADIUS)
-                .inner_margin(egui::Margin::symmetric(SPACE_8, SPACE_4))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal_top(|ui| {
-                        let tooltip = if can_listen {
-                            tr!(es: "Escuchar desde aquí", en: "Listen from here")
-                        } else {
-                            tr!(es: "Elegir este momento", en: "Go to this moment")
-                        };
-                        let stamp = format_offset(segment.start_sec);
-                        let stamp_response = ui.add(
-                            ActionButton::new(ButtonKind::Ghost, &stamp)
-                                .icon(if is_active {
-                                    icons::SPEAKER_HIGH
+            // A per-segment id scope: the hover-only tools of another row must not shift
+            // the ids of this row's buttons between press and release.
+            let row = ui
+                .push_id(("transcript_segment", segment.id), |ui| {
+                    egui::Frame::none()
+                        .fill(fill)
+                        .rounding(RADIUS)
+                        .inner_margin(egui::Margin::symmetric(SPACE_8, SPACE_4))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_top(|ui| {
+                                let tooltip = if can_listen {
+                                    tr!(es: "Escuchar desde aquí", en: "Listen from here")
                                 } else {
-                                    icons::PLAY
-                                })
-                                .tooltip(tooltip)
-                                .min_width(TIMESTAMP_WIDTH),
-                        );
-                        if stamp_response.clicked() {
-                            actions.push(TranscriptAction::PlayFrom(segment.start_sec));
-                        }
-                        let editing = self
-                            .segment_edit
-                            .as_ref()
-                            .is_some_and(|e| e.segment_id == segment.id);
-                        if editing {
-                            self.segment_editor(ui, actions);
-                        } else {
-                            let show_tools = hovered || stamp_response.has_focus();
-                            let tools = SegmentTools {
-                                show: show_tools,
-                                names,
-                                voice_keys: &voice_keys,
-                            };
-                            segment_text(ui, segment, &query, &tools, actions, p);
-                        }
-                    });
-                });
+                                    tr!(es: "Elegir este momento", en: "Go to this moment")
+                                };
+                                let stamp = format_offset(segment.start_sec);
+                                let stamp_response = ui.add(
+                                    ActionButton::new(ButtonKind::Ghost, &stamp)
+                                        .icon(if is_active {
+                                            icons::SPEAKER_HIGH
+                                        } else {
+                                            icons::PLAY
+                                        })
+                                        .tooltip(tooltip)
+                                        .min_width(TIMESTAMP_WIDTH),
+                                );
+                                if stamp_response.clicked() {
+                                    actions.push(TranscriptAction::PlayFrom(segment.start_sec));
+                                }
+                                let editing = self
+                                    .segment_edit
+                                    .as_ref()
+                                    .is_some_and(|e| e.segment_id == segment.id);
+                                if editing {
+                                    self.segment_editor(ui, actions);
+                                } else {
+                                    let show_tools = hovered || stamp_response.has_focus();
+                                    let tools = SegmentTools {
+                                        show: show_tools,
+                                        names,
+                                        voice_keys: &voice_keys,
+                                    };
+                                    segment_text(ui, segment, &query, &tools, actions, p);
+                                }
+                            });
+                        })
+                })
+                .inner;
             ui.data_mut(|d| d.insert_temp(row_id, row.response.rect));
             if is_active && scroll_to_active {
                 row.response.scroll_to_me(Some(Align::Center));
@@ -313,6 +317,38 @@ impl App {
                 row.response.scroll_to_me(Some(Align::Center));
             }
         }
+    }
+
+    /// Puts the whole transcript of `recording_id` on the clipboard, exactly as the
+    /// transcript tab's "Copiar texto" does (row and header menus).
+    pub(super) fn copy_transcript(&mut self, recording_id: i64) {
+        let segments = self.load_segments(recording_id);
+        let text = if segments.is_empty() {
+            // Older recordings without timestamps: the saved text, as in the tab.
+            match self
+                .recordings
+                .iter()
+                .find(|r| r.id == recording_id)
+                .cloned()
+            {
+                Some(entry) => self.transcript_text(&entry),
+                None => String::new(),
+            }
+        } else {
+            let names = self.voice_names(recording_id);
+            transcript_copy_text(&segments, &names)
+        };
+        if text.trim().is_empty() {
+            self.show_error(tr!(
+                es: "Esta grabación todavía no tiene transcripción.",
+                en: "This recording doesn't have a transcript yet."
+            ));
+            return;
+        }
+        if let Some(ctx) = &self.egui_ctx {
+            ctx.output_mut(|o| o.copied_text = text);
+        }
+        self.show_info(tr!(es: "Se copió la transcripción.", en: "Transcript copied."));
     }
 
     /// Multi-line editor for the segment being corrected. Escape cancels.
@@ -375,6 +411,9 @@ impl App {
                         db.update_segment_text(edit.segment_id, Some(&edit.buffer))
                     });
                 }
+            }
+            TranscriptAction::Copied => {
+                self.show_info(tr!(es: "Se copió el fragmento.", en: "Segment copied."));
             }
             TranscriptAction::Restore(segment_id) => {
                 self.persist_segment_change(entry.id, |db| db.restore_segment_text(segment_id));
@@ -450,63 +489,74 @@ fn segment_text(
 ) {
     let show_tools = tools.show;
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-        if show_tools && segment.speaker_label.is_some() {
-            components::menu_button(
-                ui,
-                icons::USER_SWITCH,
-                "",
-                tr!(es: "Cambiar la voz de este texto", en: "Change the voice of this text"),
-                |ui| {
-                    for key in tools.voice_keys {
-                        let current = segment.speaker_label.as_deref() == Some(key.as_str());
-                        let glyph = if current {
-                            icons::CHECK
-                        } else {
-                            icons::DOT_OUTLINE
-                        };
-                        if components::menu_item(ui, glyph, tools.names.display_label(key))
-                            .clicked()
-                        {
-                            if !current {
-                                actions.push(TranscriptAction::SetSpeaker {
-                                    segment_id: segment.id,
-                                    key: key.clone(),
-                                });
-                            }
-                            ui.close_menu();
-                        }
-                    }
-                },
-            );
-        }
-        // Tools take space only when visible, so the text keeps its width otherwise.
-        if (show_tools || segment.is_edited())
-            && ui
-                .add(
-                    ActionButton::new(ButtonKind::Ghost, "")
-                        .icon(icons::PENCIL_SIMPLE)
-                        .tooltip(tr!(es: "Corregir este texto", en: "Correct this text")),
-                )
-                .clicked()
-        {
-            actions.push(TranscriptAction::StartEdit {
-                segment_id: segment.id,
-                text: segment.display_text().trim().to_string(),
-            });
-        }
-        if segment.is_edited()
-            && ui
-                .add(
-                    ActionButton::new(ButtonKind::Ghost, "")
-                        .icon(icons::ARROW_U_UP_LEFT)
-                        .tooltip(
-                            tr!(es: "Restaurar el texto original", en: "Restore the original text"),
+        // The tool column always keeps its width, visible or not, so hovering a row never
+        // re-wraps its text (that changed the row's width and height under the pointer).
+        let tools_width = SEGMENT_TOOL_SLOTS * MIN_TARGET
+            + (SEGMENT_TOOL_SLOTS - 1.0) * ui.spacing().item_spacing.x;
+        ui.allocate_ui_with_layout(
+            egui::vec2(tools_width, MIN_TARGET),
+            Layout::right_to_left(Align::Min),
+            |ui| {
+                ui.set_min_width(tools_width);
+                if show_tools && segment.speaker_label.is_some() {
+                    components::ghost_menu_button_raised(
+                        ui,
+                        icons::USER_SWITCH,
+                        tr!(
+                            es: "Cambiar la voz de este texto",
+                            en: "Change the voice of this text"
                         ),
-                )
-                .clicked()
-        {
-            actions.push(TranscriptAction::Restore(segment.id));
-        }
+                        |ui| {
+                            for key in tools.voice_keys {
+                                let current =
+                                    segment.speaker_label.as_deref() == Some(key.as_str());
+                                let glyph = if current {
+                                    icons::CHECK
+                                } else {
+                                    icons::DOT_OUTLINE
+                                };
+                                if components::menu_item(ui, glyph, tools.names.display_label(key))
+                                    .clicked()
+                                {
+                                    if !current {
+                                        actions.push(TranscriptAction::SetSpeaker {
+                                            segment_id: segment.id,
+                                            key: key.clone(),
+                                        });
+                                    }
+                                    ui.close_menu();
+                                }
+                            }
+                        },
+                    );
+                }
+                if (show_tools || segment.is_edited())
+                    && components::ghost_icon_button_raised(
+                        ui,
+                        icons::PENCIL_SIMPLE,
+                        tr!(es: "Corregir este texto", en: "Correct this text"),
+                    )
+                    .clicked()
+                {
+                    actions.push(TranscriptAction::StartEdit {
+                        segment_id: segment.id,
+                        text: segment.display_text().trim().to_string(),
+                    });
+                }
+                if show_tools
+                    && components::ghost_icon_button_raised(
+                        ui,
+                        icons::COPY,
+                        tr!(es: "Copiar este fragmento", en: "Copy this segment"),
+                    )
+                    .clicked()
+                {
+                    let text = segment.display_text().trim().to_string();
+                    ui.output_mut(|o| o.copied_text = text);
+                    actions.push(TranscriptAction::Copied);
+                }
+            },
+        );
         ui.with_layout(Layout::top_down(Align::Min), |ui| {
             ui.add_space(SPACE_8);
             // Dual-track recordings: whose voice it is (icon + text, colour of the track).
@@ -525,10 +575,22 @@ fn segment_text(
             let job = highlighted_job(segment.display_text().trim(), query, p);
             ui.add(egui::Label::new(job).wrap(true));
             if segment.is_edited() {
-                ui.label(meta(
-                    ui,
-                    tr!(es: "Corregido por ti", en: "Corrected by you"),
-                ));
+                // Restoring sits with its notice, outside the fixed tool column.
+                ui.horizontal(|ui| {
+                    ui.label(meta(
+                        ui,
+                        tr!(es: "Corregido por ti", en: "Corrected by you"),
+                    ));
+                    if components::ghost_icon_button_raised(
+                        ui,
+                        icons::ARROW_U_UP_LEFT,
+                        tr!(es: "Restaurar el texto original", en: "Restore the original text"),
+                    )
+                    .clicked()
+                    {
+                        actions.push(TranscriptAction::Restore(segment.id));
+                    }
+                });
             } else if segment.is_ai_corrected() {
                 ui.label(meta(
                     ui,
@@ -537,6 +599,19 @@ fn segment_text(
             }
         });
     });
+}
+
+/// Text of "Copiar texto": one line per segment, prefixed by its voice when it has one,
+/// with the user's corrections. Shared by the transcript tab and the row menus.
+pub(super) fn transcript_copy_text(segments: &[TranscriptSegment], names: &VoiceNames) -> String {
+    segments
+        .iter()
+        .map(|s| match names.label_of_segment(s) {
+            Some(voice) => format!("{voice}: {}", s.display_text().trim()),
+            None => s.display_text().trim().to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Text with every match of `query` on the highlight colour.
@@ -563,4 +638,33 @@ fn highlighted_job(text: &str, query: &str, p: &Palette) -> LayoutJob {
         job.append(&text[cursor..], 0.0, plain);
     }
     job
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seg(text: &str, voice: Option<&str>, edited: Option<&str>) -> TranscriptSegment {
+        TranscriptSegment {
+            id: 1,
+            recording_id: 1,
+            start_sec: 0.0,
+            end_sec: 1.0,
+            text: text.to_string(),
+            speaker_label: voice.map(str::to_string),
+            edited_text: edited.map(str::to_string),
+            track: None,
+            corrected_text: None,
+        }
+    }
+
+    #[test]
+    fn copied_transcript_has_one_line_per_segment_with_its_voice_and_edits() {
+        let segments = [
+            seg(" Hola. ", Some("Ana"), None),
+            seg("Está bien.", None, Some("Todo bien.")),
+        ];
+        let text = transcript_copy_text(&segments, &VoiceNames::default());
+        assert_eq!(text, "Ana: Hola.\nTodo bien.");
+    }
 }

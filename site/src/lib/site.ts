@@ -27,7 +27,7 @@ export const MACOS_COMMANDS = [
   "./scrivano-macos-arm64",
 ] as const;
 
-export const VERSION = "2.0.1";
+export const VERSION = "2.1.0";
 
 /** Prefixes a site path with the GitHub Pages base path. */
 export function withBase(path: string): string {
