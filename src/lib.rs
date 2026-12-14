@@ -37,6 +37,7 @@ pub mod shortcuts;
 pub mod single_instance;
 pub mod snap_paths;
 pub mod speech;
+pub mod speech_regions;
 pub mod summarization;
 pub mod system_open;
 pub mod transcript_view;
