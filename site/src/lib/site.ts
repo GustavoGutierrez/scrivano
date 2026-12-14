@@ -19,7 +19,7 @@ export const CONNECT_COMMANDS = [
   "sudo snap connect scrivano:pulseaudio",
 ] as const;
 
-export const VERSION = "2.0.0";
+export const VERSION = "2.0.1";
 
 /** Prefixes a site path with the GitHub Pages base path. */
 export function withBase(path: string): string {

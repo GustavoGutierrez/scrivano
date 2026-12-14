@@ -103,6 +103,8 @@ jobs:
 
   create-release:
     needs: build
+    # A manual run without a tag only builds (to check a branch); it never makes a release.
+    if: github.event_name == 'release' || inputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write

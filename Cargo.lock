@@ -4127,7 +4127,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "scrivano"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -4163,7 +4163,7 @@ dependencies = [
 
 [[package]]
 name = "scrivano-llm"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "llama-cpp-2",
  "llama-cpp-sys-2",
@@ -4175,7 +4175,7 @@ dependencies = [
 
 [[package]]
 name = "scrivano-llm-protocol"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "serde",
  "serde_json",

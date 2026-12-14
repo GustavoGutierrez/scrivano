@@ -1,6 +1,6 @@
 [package]
 name = "scrivano-llm"
-version = "2.0.0"
+version = "2.0.1"
 license = "MIT"
 edition = "2021"
 description = "Scrivano's embedded language model: llama.cpp in a sidecar process, driven over stdin/stdout."
