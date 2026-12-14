@@ -4,7 +4,7 @@
 use eframe::egui;
 use egui_phosphor::regular as icons;
 
-use super::capture::{TrackMeterView, SOURCE_APPS};
+use super::capture::{source_app_label, TrackMeterView, SOURCE_APPS};
 use super::components::{self, ActionButton, ButtonKind, IconTextStyle, NoticeKind};
 use super::settings::device_combo;
 use super::theme::*;
@@ -28,15 +28,6 @@ fn friendly_time(stored: &str) -> String {
             trf!(es: "{date} a las {time}", en: "{date} at {time}")
         })
         .unwrap_or_else(|_| stored.to_string())
-}
-
-/// Display name of an entry of [`SOURCE_APPS`] (the stored value stays in Spanish).
-fn source_app_label(app: &'static str) -> &'static str {
-    match app {
-        "Presencial" => tr!(es: "Presencial", en: "In person"), // i18n-ignore: stored value
-        "Otro" => tr!(es: "Otro", en: "Other"),                 // i18n-ignore: stored value
-        other => other,
-    }
 }
 
 /// Label of the "no place declared" choice.
@@ -169,6 +160,7 @@ pub(super) fn track_row(ui: &mut egui::Ui, view: &TrackMeterView, style: RowStyl
 impl App {
     pub(super) fn show_recorder_view(&mut self, ui: &mut egui::Ui) {
         egui::ScrollArea::vertical()
+            .drag_to_scroll(false)
             .id_source("recorder_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {

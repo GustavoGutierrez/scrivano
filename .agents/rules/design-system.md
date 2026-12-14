@@ -65,7 +65,7 @@ Tests in `src/ui/theme.rs` must keep passing:
 | Spacing | `SPACE_4`, `SPACE_8`, `SPACE_12`, `SPACE_16`, `SPACE_24`, `SPACE_32` |
 | Shape | `RADIUS` 8, `RADIUS_PILL` 12, `BORDER_WIDTH` 1, `FOCUS_WIDTH` 2 |
 | Targets | `MIN_TARGET` 36 (minimum height of every interactive control), `ROW_HEIGHT` 64 |
-| Layout | `SIDEBAR_DEFAULT/MIN/MAX_WIDTH` 300/240/380, `NARROW_WINDOW_WIDTH` 960, `CONTENT_MAX_WIDTH` 880, `FIELD_MAX_WIDTH` 420, `MENU_WIDTH`, `HELP_TIP_WIDTH` 320, `ONBOARDING_WIDTH` 640, `DIALOG_WIDTH` 600, `SPECTRUM_HEIGHT`, `LOGO_SIZE` |
+| Layout | `SIDEBAR_DEFAULT/MIN/MAX_WIDTH` 300/240/380, `NARROW_WINDOW_WIDTH` 960, `CONTENT_MAX_WIDTH` 880, `FIELD_MAX_WIDTH` 420, `MENU_WIDTH`, `HELP_TIP_WIDTH` 320, `ONBOARDING_WIDTH` 640, `DIALOG_WIDTH` 600, `TOAST_WIDTH` 400, `SPECTRUM_HEIGHT`, `LOGO_SIZE`, `BACK_TO_TOP_OFFSET` 480 |
 | Live tracks | `WAVEFORM_HEIGHT` 44, `LEVEL_METER_WIDTH` 112, `LEVEL_METER_HEIGHT` 16, `LEVEL_METER_SEGMENTS` 14, `LEVEL_READOUT_WIDTH` 72, `VIZ_BAR_FILL` 0.68 |
 
 - Text helpers: `title`, `section`, `body`, `body_secondary(ui, …)`, `meta(ui, …)`, `icon(glyph)`.
@@ -93,22 +93,36 @@ Every interactive element MUST have:
 The pure function `button_colors(palette, kind, state)` defines these colours and is
 unit-tested. Change it there, never per call site.
 
+Controls that sit on a hovered or raised surface (`surface_hover`, e.g. the tools of a
+hovered transcript row) use `ButtonKind::GhostRaised`: a plain ghost hover fill equals the
+row and would be invisible. Rest: transparent; hover: `surface_pressed` fill +
+`text_secondary` outline; pressed: `surface_pressed` + `text` outline (`border_strong` is
+under 3:1 on `surface_pressed` in light, so it is not used there).
+
 ## Rule 5: Use the component helpers (`src/ui/components.rs`)
 
 | Need | Helper |
 |---|---|
 | Main action of a screen (one per view) | `primary_button(ui, Some(icon), label)` |
 | Other actions | `secondary_button`, `ghost_button`, `ghost_icon_button(ui, icon, tooltip)` |
+| Icon button / icon menu on a hovered row (row tools) | `ghost_icon_button_raised`, `ghost_menu_button_raised` (`ButtonKind::GhostRaised`) |
 | Destructive action | `danger_button`; in menus `danger_menu_item` |
 | Custom button (width, stretch, disabled, fill icon) | `ActionButton::new(kind, label).icon().tooltip().min_width().stretch().full_width().enabled().icon_family().icon_color()` |
 | Side navigation | `nav_item(ui, icon, label, selected)` |
 | Popup menu | `menu_button(ui, icon, label, tooltip, \|ui\| …)` + `menu_item` |
+| Entry that opens a submenu inside a menu (same inset, icon column and height as `menu_item`) | `submenu_item(ui, icon, label, tooltip, \|ui\| …)` |
+| Wrapping row of text beside 36 pt controls (status + "Cancelar", version line + "Ver versiones") | `control_row(ui, \|ui\| …)`: row height `MIN_TARGET`, labels inside don't wrap and are centred |
 | Borderless "⋯" row menu | `ghost_menu_button(ui, icon, tooltip, \|ui\| …)` → `(Response, open)` |
+| Borderless menu with icon + label (editable value inside a metadata line, e.g. the recording origin) | `ghost_menu_label_button(ui, icon, label, tooltip, \|ui\| …)` → `(Response, open)` |
 | Escape closes a menu / context menu | `close_menu_on_escape(ui)` at the top of the menu body (built into `menu_button`) |
+| Menu body width (separators reach the edge even when a wide item comes after them) | `fit_menu_width(ui, \|ui\| …)` (built into `menu_button`; use it in `context_menu` bodies) |
 | Icon + text (labels, metadata, status lines) | `icon_text(ui, icon, text, IconTextStyle::body/meta/section(..))`; separators `icon_text_separator` |
+| Icon + text item in a wrapping row beside 36 pt controls (centred on the row, wraps as a whole; plain wrapping labels are top-aligned there) | `icon_text_inline`; give the row `ui.set_row_height(MIN_TARGET)` |
 | Tabs | `tab_bar(ui, &mut value, &[(v, icon, "Label")])` |
+| Floating "back to top" over a long scroll view (shown past `BACK_TO_TOP_OFFSET`, anchored to the scroll output's `inner_rect`) | `back_to_top_button(ui, id, viewport, offset_y)` → clicked |
 | Search box with clear button | `search_field(ui, id, &mut query, hint, trailing)` |
 | Inline notice (info / warning / error, optional action) | `notice_banner(ui, NoticeKind, text, action)` → `NoticeResponse` |
+| App-wide notice floating over the content (never shifts layout) | `toast(ctx, id, within, NoticeKind, text, action)` → `NoticeResponse` (used by `App::notice_area`) |
 | Non-dismissable message inside a card | `callout(ui, NoticeKind, text)` |
 | Contextual help ("?" with tooltip + click popover) | `help_tip(ui, text)`; with a label `field_label_help(ui, label, help)`, with a card title `card_title_help(ui, icon, title, help)` |
 | Live level bar (no percentage) | `level_meter(ui, percent, color, accessible_label)` |
@@ -121,6 +135,7 @@ unit-tested. Change it there, never per call site.
 | Text field | `text_input(ui, &mut text, width)` |
 | Dropdown | `combo_box(ui, id, text, width, \|ui\| …)` + `combo_option` |
 | Checkbox / collapsible / chip | `checkbox`, `collapsible`, `chip` |
+| Collapsible card section with header actions (e.g. "Copiar"), usable while collapsed | `collapsible_with_actions(ui, id, heading, default_open, \|ui\| actions, \|ui\| body)` |
 | Card / screen header / card title | `card_frame(ui).show(…)`, `screen_header`, `card_title` |
 | Field label and width | `field_label`, `field_width` |
 | Status, progress, empty state | `status_badge`, `progress_bar`, `empty_state` |
@@ -156,7 +171,7 @@ helper to `components.rs`, using theme constants only, and list it here.
 - Modules: `health.rs` ("Estado y ayuda": checks, permission guide, FAQ, sidebar health
   indicator), `onboarding.rs` (first-run assistant), `shell.rs` (frame, theme sync, dialogs, shortcuts, notices), `library.rs`
   (sidebar, virtualized list, row menus, selection, settings nav), `detail.rs` (header and
-  tabs), `transcript.rs` (transcript tab), `player.rs` (bottom audio player), `trash.rs`
+  tabs), `audio_export.rs` ("Exportar → Audio (WAV)" items and the background export), `transcript.rs` (transcript tab), `player.rs` (bottom audio player), `trash.rs`
   (Papelera and purge dialog), `window.rs` (window policy while recording: hide or
   minimize, show requests from the tray or a second launch, close dialog), `recording.rs`, `settings.rs`, `about.rs`, `viz.rs` (live waveform, spectrum and meters),
   `actions.rs` / `lifecycle.rs` (side effects), `components.rs`, `theme.rs`.

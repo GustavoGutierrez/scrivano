@@ -32,6 +32,7 @@
 pub mod align;
 pub mod analysis;
 pub mod assemble;
+pub mod audio_export;
 pub mod backoff;
 pub mod clock;
 pub mod engine;

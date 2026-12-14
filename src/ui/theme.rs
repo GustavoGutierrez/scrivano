@@ -194,6 +194,8 @@ pub const HELP_TIP_WIDTH: f32 = 320.0;
 pub const ONBOARDING_WIDTH: f32 = 640.0;
 /// Content width of dialogs with three actions (e.g. closing while recording).
 pub const DIALOG_WIDTH: f32 = 600.0;
+/// Width of the app-wide notice toast (top-right of the central panel).
+pub const TOAST_WIDTH: f32 = 400.0;
 /// Height of multi-line prompt editors.
 pub const PROMPT_EDITOR_HEIGHT: f32 = 96.0;
 /// Width of the playback volume slider.
@@ -203,6 +205,8 @@ pub const LOGO_SIZE: f32 = 40.0;
 /// Below this width of the central column the detail header and the player stack
 /// their parts on two lines.
 pub const COMPACT_WIDTH: f32 = 720.0;
+/// Scroll offset after which a long view shows its floating "back to top" button.
+pub const BACK_TO_TOP_OFFSET: f32 = 480.0;
 /// Height of the player waveform.
 pub const WAVEFORM_HEIGHT: f32 = 44.0;
 /// Width of one waveform bar and of the gap after it.
@@ -436,6 +440,16 @@ mod tests {
                 p.surface,
                 NON_TEXT_MIN,
             );
+            // Raised ghost buttons sit on hovered rows: hover outlines them with
+            // text_secondary over surface_pressed, pressed with text.
+            for (label, bg) in [
+                ("surface_hover", p.surface_hover),
+                ("surface_pressed", p.surface_pressed),
+            ] {
+                for (fg_label, fg) in [("text_secondary", p.text_secondary), ("text", p.text)] {
+                    assert_min(name, &format!("{fg_label}/{label}"), fg, bg, NON_TEXT_MIN);
+                }
+            }
         }
     }
 

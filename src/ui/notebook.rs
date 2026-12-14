@@ -23,7 +23,8 @@ use crate::notebook::embedded::EmbeddedConfig;
 use crate::notebook::followup::{self, Agenda};
 use crate::notebook::jobs::{self, JobEvent, JobRow, JobStatus, Stage};
 use crate::notebook::model::{
-    ArtifactKind, Complete, DecisionState, Decisions, EvidencePoint, Executive, Jira, TaskStatus,
+    ArtifactKind, Complete, DecisionItem, DecisionState, Decisions, EvidencePoint, Executive, Jira,
+    TaskStatus,
 };
 use crate::notebook::openai_compat::ServerConfig;
 use crate::notebook::search::{self, Scope};
@@ -121,6 +122,8 @@ pub(super) enum NbAction {
     PrepareFollowup(String),
     CloseFollowup,
     SaveFollowup,
+    /// Text was put on the clipboard; shows this confirmation.
+    Copied(&'static str),
 }
 
 fn load_data(db: &Database, recording_id: i64) -> rusqlite::Result<NotebookData> {
@@ -190,16 +193,59 @@ fn evidence_tooltip(quote: &str) -> String {
     }
 }
 
-/// One line of a result with its evidence link on the right.
+/// Puts `text` on the clipboard and queues the "copied" confirmation.
+fn copy_to_clipboard(
+    ui: &mut egui::Ui,
+    text: String,
+    message: &'static str,
+    acts: &mut Vec<NbAction>,
+) {
+    ui.output_mut(|o| o.copied_text = text);
+    acts.push(NbAction::Copied(message));
+}
+
+/// "Copiar" ghost button that copies `text()` when clicked.
+fn copy_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    message: &'static str,
+    text: impl FnOnce() -> String,
+    acts: &mut Vec<NbAction>,
+) {
+    if components::ghost_button(ui, Some(icons::COPY), label).clicked() {
+        copy_to_clipboard(ui, text(), message, acts);
+    }
+}
+
+/// Copy button of a card header: copies `text()` and returns `true` when clicked (the
+/// caller queues the confirmation, since the card body holds the action list).
+fn header_copy_button(ui: &mut egui::Ui, label: &str, text: impl FnOnce() -> String) -> bool {
+    let clicked = components::ghost_button(ui, Some(icons::COPY), label).clicked();
+    if clicked {
+        let text = text();
+        ui.output_mut(|o| o.copied_text = text);
+    }
+    clicked
+}
+
+/// One line of a result with its evidence link on the right and, when `copy` is
+/// given, an icon button that copies that text (with its confirmation message).
 fn evidence_row(
     ui: &mut egui::Ui,
     text: &str,
     ids: &[i64],
     quote: &str,
+    copy: Option<(String, &str, &'static str)>,
     data: &NotebookData,
     acts: &mut Vec<NbAction>,
 ) {
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+        let has_copy = copy.is_some();
+        if let Some((copy_text, tooltip, message)) = copy {
+            if components::ghost_icon_button(ui, icons::COPY, tooltip).clicked() {
+                copy_to_clipboard(ui, copy_text, message, acts);
+            }
+        }
         let anchor = data.time_of(ids, quote);
         if let Some((segment, secs)) = anchor {
             if time_link(ui, secs, &evidence_tooltip(quote)).clicked() {
@@ -210,8 +256,8 @@ fn evidence_row(
             let style = IconTextStyle::body(ui.visuals().text_color())
                 .icon_color(palette(ui).text_secondary);
             let job = components::icon_text_job(icons::DOT_OUTLINE, text, &style);
-            if anchor.is_some() {
-                // First line centred on the "▷ mm:ss" link beside it.
+            if anchor.is_some() || has_copy {
+                // First line centred on the "▷ mm:ss" link or copy button beside it.
                 components::label_beside_target(ui, job);
             } else {
                 let mut job = job;
@@ -235,7 +281,7 @@ fn points_block(
     ui.add_space(SPACE_8);
     ui.label(meta(ui, heading));
     for p in points {
-        evidence_row(ui, &p.text, &p.segment_ids, &p.quote, data, acts);
+        evidence_row(ui, &p.text, &p.segment_ids, &p.quote, None, data, acts);
     }
 }
 
@@ -550,6 +596,7 @@ impl App {
                 self.request_artifact(entry.id, kind);
             }
             NbAction::Transcribe => self.request_transcription(entry.id),
+            NbAction::Copied(message) => self.show_info(message),
             NbAction::RetryJob(id) => {
                 if let Some(db) = &self.db {
                     if let Err(e) = worker::retry_job(db, id) {
@@ -832,7 +879,7 @@ impl App {
                     ui.spinner();
                 }
                 ui.add_space(SPACE_8);
-                ui.horizontal_wrapped(|ui| {
+                components::control_row(ui, |ui| {
                     if components::ghost_button(
                         ui,
                         Some(icons::X),
@@ -998,7 +1045,7 @@ impl App {
                     .filter(|a| a.job_id == job.id)
                     .map(|a| a.progress)
                     .unwrap_or(-1);
-                ui.horizontal_wrapped(|ui| {
+                components::control_row(ui, |ui| {
                     ui.spinner();
                     let label = kind.label();
                     let text = if pct >= 0 {
@@ -1026,7 +1073,7 @@ impl App {
                 true
             }
             JobStatus::Queued => {
-                ui.horizontal_wrapped(|ui| {
+                components::control_row(ui, |ui| {
                     components::icon_text(
                         ui,
                         icons::HOURGLASS,
@@ -1084,7 +1131,7 @@ impl App {
         let p = palette(ui);
         let kind = row.kind;
         let count = data.versions.get(&kind).map_or(0, Vec::len);
-        ui.horizontal_wrapped(|ui| {
+        components::control_row(ui, |ui| {
             if row.stale {
                 components::status_badge(ui, tr!(es: "Desactualizado", en: "Outdated"), p.warning);
                 if ui
@@ -1141,7 +1188,7 @@ impl App {
             if let Some(versions) = data.versions.get(&kind) {
                 ui.add_space(SPACE_4);
                 for v in versions {
-                    ui.horizontal_wrapped(|ui| {
+                    components::control_row(ui, |ui| {
                         let mut notes = Vec::new();
                         if v.stale {
                             notes.push(tr!(es: "desactualizada", en: "outdated"));
@@ -1433,7 +1480,12 @@ impl App {
                 );
                 return;
             };
-            components::collapsible(
+            let parsed = row
+                .valid
+                .then(|| serde_json::from_value::<Executive>(row.json.clone()).ok())
+                .flatten();
+            let mut copied = false;
+            components::collapsible_with_actions(
                 ui,
                 ("nb_executive", data.recording_id),
                 section(trf!(
@@ -1443,12 +1495,16 @@ impl App {
                 )),
                 true,
                 |ui| {
+                    if let Some(exec) = &parsed {
+                        copied = header_copy_button(ui, tr!(es: "Copiar", en: "Copy"), || {
+                            executive_text(exec)
+                        });
+                    }
+                },
+                |ui| {
                     self.kind_job_state(ui, data, kind, acts);
                     self.artifact_meta(ui, data, &row, acts);
-                    if !row.valid {
-                        return;
-                    }
-                    let Ok(exec) = serde_json::from_value::<Executive>(row.json.clone()) else {
+                    let Some(exec) = &parsed else {
                         return;
                     };
                     if let Some(objective) = &exec.objective {
@@ -1464,13 +1520,14 @@ impl App {
                         let heading = tr!(es: "Próximo paso", en: "Next step");
                         points_block(ui, heading, std::slice::from_ref(next), data, acts);
                     }
-                    ui.add_space(SPACE_8);
-                    let copy = tr!(es: "Copiar", en: "Copy");
-                    if components::ghost_button(ui, Some(icons::COPY), copy).clicked() {
-                        ui.output_mut(|o| o.copied_text = executive_text(&exec));
-                    }
                 },
             );
+            if copied {
+                acts.push(NbAction::Copied(tr!(
+                    es: "Se copió el resumen ejecutivo.",
+                    en: "Executive summary copied."
+                )));
+            }
         });
     }
 
@@ -1479,12 +1536,12 @@ impl App {
         let row = self.shown_row(data, kind).cloned();
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            components::card_title(
-                ui,
-                icons::ARTICLE,
-                tr!(es: "Resumen completo", en: "Full summary"),
-            );
             let Some(row) = row else {
+                components::card_title(
+                    ui,
+                    icons::ARTICLE,
+                    tr!(es: "Resumen completo", en: "Full summary"),
+                );
                 self.create_prompt(
                     ui,
                     data,
@@ -1500,53 +1557,89 @@ impl App {
                 );
                 return;
             };
-            self.kind_job_state(ui, data, kind, acts);
-            self.artifact_meta(ui, data, &row, acts);
-            if !row.valid {
-                return;
-            }
-            let Ok(complete) = serde_json::from_value::<Complete>(row.json.clone()) else {
-                return;
-            };
-            for chapter in &complete.chapters {
-                ui.add_space(SPACE_12);
-                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                    if let Some((segment, secs)) = data.time_of(&[chapter.start_segment_id], "") {
-                        let tooltip = tr!(es: "Escuchar desde aquí", en: "Listen from here");
-                        if time_link(ui, secs, tooltip).clicked() {
-                            acts.push(NbAction::Jump(data.recording_id, segment, Some(secs)));
-                        }
+            let parsed = row
+                .valid
+                .then(|| serde_json::from_value::<Complete>(row.json.clone()).ok())
+                .flatten();
+            let mut copied = false;
+            components::collapsible_with_actions(
+                ui,
+                ("nb_complete", data.recording_id),
+                section(trf!(
+                    es: "{}  Resumen completo",
+                    en: "{}  Full summary",
+                    icons::ARTICLE
+                )),
+                true,
+                |ui| {
+                    if let Some(complete) = &parsed {
+                        copied = header_copy_button(ui, tr!(es: "Copiar", en: "Copy"), || {
+                            complete_text(complete)
+                        });
                     }
-                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                        let style = IconTextStyle::body(ui.visuals().text_color());
-                        let job = components::icon_text_job("", &chapter.title, &style);
-                        components::label_beside_target(ui, job);
-                    });
+                },
+                |ui| self.complete_body(ui, data, &row, parsed.as_ref(), acts),
+            );
+            if copied {
+                acts.push(NbAction::Copied(tr!(
+                    es: "Se copió el resumen completo.",
+                    en: "Full summary copied."
+                )));
+            }
+        });
+    }
+
+    fn complete_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        data: &NotebookData,
+        row: &ArtifactRow,
+        complete: Option<&Complete>,
+        acts: &mut Vec<NbAction>,
+    ) {
+        let kind = ArtifactKind::Complete;
+        self.kind_job_state(ui, data, kind, acts);
+        self.artifact_meta(ui, data, row, acts);
+        let Some(complete) = complete else {
+            return;
+        };
+        for chapter in &complete.chapters {
+            ui.add_space(SPACE_12);
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                if let Some((segment, secs)) = data.time_of(&[chapter.start_segment_id], "") {
+                    let tooltip = tr!(es: "Escuchar desde aquí", en: "Listen from here");
+                    if time_link(ui, secs, tooltip).clicked() {
+                        acts.push(NbAction::Jump(data.recording_id, segment, Some(secs)));
+                    }
+                }
+                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    let style = IconTextStyle::body(ui.visuals().text_color());
+                    let job = components::icon_text_job("", &chapter.title, &style);
+                    components::label_beside_target(ui, job);
                 });
-                ui.add(egui::Label::new(body(&chapter.discussion)).wrap(true));
-                for (heading, list) in [
-                    (
-                        tr!(es: "Alternativas", en: "Alternatives"),
-                        &chapter.alternatives,
-                    ),
-                    (tr!(es: "Acuerdos", en: "Agreements"), &chapter.agreements),
-                    (
-                        tr!(es: "Preguntas abiertas", en: "Open questions"),
-                        &chapter.open_questions,
-                    ),
-                ] {
-                    if !list.is_empty() {
-                        ui.label(meta(ui, heading));
-                        for item in list {
-                            ui.add(
-                                egui::Label::new(body_secondary(ui, format!("- {item}")))
-                                    .wrap(true),
-                            );
-                        }
+            });
+            ui.add(egui::Label::new(body(&chapter.discussion)).wrap(true));
+            for (heading, list) in [
+                (
+                    tr!(es: "Alternativas", en: "Alternatives"),
+                    &chapter.alternatives,
+                ),
+                (tr!(es: "Acuerdos", en: "Agreements"), &chapter.agreements),
+                (
+                    tr!(es: "Preguntas abiertas", en: "Open questions"),
+                    &chapter.open_questions,
+                ),
+            ] {
+                if !list.is_empty() {
+                    ui.label(meta(ui, heading));
+                    for item in list {
+                        ui.add(
+                            egui::Label::new(body_secondary(ui, format!("- {item}"))).wrap(true),
+                        );
                     }
                 }
             }
-        });
+        }
     }
 
     fn task_meta_line(
@@ -1626,17 +1719,17 @@ impl App {
         let p = palette(ui);
         components::card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            components::card_title(
-                ui,
-                icons::CHECK_CIRCLE,
-                tr!(es: "Próximos pasos", en: "Next steps"),
-            );
             let open: Vec<&ActionRow> = data
                 .actions
                 .iter()
                 .filter(|t| t.status != TaskStatus::Descartada)
                 .collect();
             if open.is_empty() {
+                components::card_title(
+                    ui,
+                    icons::CHECK_CIRCLE,
+                    tr!(es: "Próximos pasos", en: "Next steps"),
+                );
                 if data.latest.contains_key(&ArtifactKind::Tasks) {
                     self.kind_job_state(ui, data, ArtifactKind::Tasks, acts);
                     ui.label(body_secondary(
@@ -1662,48 +1755,99 @@ impl App {
                 }
                 return;
             }
-            for task in open {
-                ui.add_space(SPACE_4);
-                ui.horizontal_top(|ui| {
-                    let mut done = task.status == TaskStatus::Hecha;
-                    let tooltip = if done {
-                        tr!(es: "Marcar como pendiente", en: "Mark as pending")
-                    } else {
-                        tr!(es: "Marcar como hecha", en: "Mark as done")
-                    };
-                    if components::checkbox(ui, &mut done, "")
-                        .on_hover_text(tooltip)
-                        .changed()
-                    {
-                        let status = if done {
-                            TaskStatus::Hecha
-                        } else {
-                            TaskStatus::Aceptada
-                        };
-                        acts.push(NbAction::TaskStatus(task.id, status));
+            let count = open.len();
+            let mut copied = false;
+            components::collapsible_with_actions(
+                ui,
+                ("nb_next_steps", data.recording_id),
+                section(trf!(
+                    es: "{}  Próximos pasos ({count})",
+                    en: "{}  Next steps ({count})",
+                    icons::CHECK_CIRCLE
+                )),
+                true,
+                |ui| {
+                    let label = tr!(es: "Copiar tareas", en: "Copy tasks");
+                    copied = header_copy_button(ui, label, || tasks_text(&open));
+                },
+                |ui| {
+                    for task in &open {
+                        ui.add_space(SPACE_4);
+                        Self::next_step_row(ui, task, data, p.info, acts);
                     }
-                    ui.vertical(|ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            let text = if task.status == TaskStatus::Hecha {
-                                body(&task.title).strikethrough()
-                            } else {
-                                body(&task.title)
-                            };
-                            ui.add(egui::Label::new(text).wrap(true));
-                            if task.status == TaskStatus::Sugerida {
+                    ui.add_space(SPACE_4);
+                    let all = tr!(es: "Ver todas las tareas", en: "All tasks");
+                    if components::ghost_button(ui, Some(icons::ARROW_RIGHT), all).clicked() {
+                        self.detail_tab = DetailTab::Tasks;
+                    }
+                },
+            );
+            if copied {
+                acts.push(NbAction::Copied(tr!(
+                    es: "Se copiaron las tareas.",
+                    en: "Tasks copied."
+                )));
+            }
+        });
+    }
+
+    /// One task of "Próximos pasos": checkbox, title (first line centred on the
+    /// checkbox), "Sugerida" badge and the owner / due date line.
+    fn next_step_row(
+        ui: &mut egui::Ui,
+        task: &ActionRow,
+        data: &NotebookData,
+        badge_color: egui::Color32,
+        acts: &mut Vec<NbAction>,
+    ) {
+        ui.horizontal_top(|ui| {
+            let mut done = task.status == TaskStatus::Hecha;
+            let tooltip = if done {
+                tr!(es: "Marcar como pendiente", en: "Mark as pending")
+            } else {
+                tr!(es: "Marcar como hecha", en: "Mark as done")
+            };
+            // The checkbox is MIN_TARGET high with its box centred; the title is padded
+            // so its first line sits on that centre.
+            if components::checkbox(ui, &mut done, "")
+                .on_hover_text(tooltip)
+                .changed()
+            {
+                let status = if done {
+                    TaskStatus::Hecha
+                } else {
+                    TaskStatus::Aceptada
+                };
+                acts.push(NbAction::TaskStatus(task.id, status));
+            }
+            ui.vertical(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    if task.status == TaskStatus::Sugerida {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(0.0, MIN_TARGET),
+                            Layout::right_to_left(Align::Center),
+                            |ui| {
                                 let badge = tr!(es: "Sugerida", en: "Suggested");
-                                components::status_badge(ui, badge, p.info);
-                            }
-                        });
-                        Self::task_meta_line(ui, task, data, acts);
+                                components::status_badge(ui, badge, badge_color);
+                            },
+                        );
+                    }
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        let color = ui.visuals().text_color();
+                        let mut format = egui::TextFormat {
+                            font_id: egui::FontId::proportional(FONT_BODY),
+                            color,
+                            ..Default::default()
+                        };
+                        if task.status == TaskStatus::Hecha {
+                            format.strikethrough = egui::Stroke::new(BORDER_WIDTH, color);
+                        }
+                        let job = egui::text::LayoutJob::single_section(task.title.clone(), format);
+                        components::label_beside_target(ui, job);
                     });
                 });
-            }
-            ui.add_space(SPACE_4);
-            let all = tr!(es: "Ver todas las tareas", en: "All tasks");
-            if components::ghost_button(ui, Some(icons::ARROW_RIGHT), all).clicked() {
-                self.detail_tab = DetailTab::Tasks;
-            }
+                Self::task_meta_line(ui, task, data, acts);
+            });
         });
     }
 
@@ -1737,7 +1881,8 @@ impl App {
                 return;
             };
             let count = decisions.decisions.len();
-            components::collapsible(
+            let mut copied = false;
+            components::collapsible_with_actions(
                 ui,
                 ("nb_decisions", data.recording_id),
                 section(trf!(
@@ -1746,6 +1891,12 @@ impl App {
                     icons::GAVEL
                 )),
                 true,
+                |ui| {
+                    if count > 0 {
+                        let label = tr!(es: "Copiar todas", en: "Copy all");
+                        copied = header_copy_button(ui, label, || decisions_text(&decisions));
+                    }
+                },
                 |ui| {
                     if count == 0 {
                         ui.label(body_secondary(
@@ -1768,9 +1919,15 @@ impl App {
                         ui.add_space(SPACE_4);
                         ui.label(meta(ui, state.label()));
                         for d in items {
-                            evidence_row(ui, &d.text, &d.segment_ids, &d.quote, data, acts);
+                            let copy = Some((
+                                decision_text(d),
+                                tr!(es: "Copiar decisión", en: "Copy decision"),
+                                tr!(es: "Se copió la decisión.", en: "Decision copied."),
+                            ));
+                            evidence_row(ui, &d.text, &d.segment_ids, &d.quote, copy, data, acts);
                         }
                     }
+                    ui.add_space(SPACE_4);
                     if components::ghost_button(
                         ui,
                         Some(icons::ARROW_RIGHT),
@@ -1782,6 +1939,12 @@ impl App {
                     }
                 },
             );
+            if copied {
+                acts.push(NbAction::Copied(tr!(
+                    es: "Se copiaron las decisiones.",
+                    en: "Decisions copied."
+                )));
+            }
         });
     }
 
@@ -2113,6 +2276,20 @@ impl App {
                         }
                     },
                 );
+                let open: Vec<&ActionRow> = data
+                    .actions
+                    .iter()
+                    .filter(|t| t.status != TaskStatus::Descartada)
+                    .collect();
+                if !open.is_empty() {
+                    copy_button(
+                        ui,
+                        tr!(es: "Copiar tareas", en: "Copy tasks"),
+                        tr!(es: "Se copiaron las tareas.", en: "Tasks copied."),
+                        || tasks_text(&open),
+                        acts,
+                    );
+                }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.label(section(trf!(
                         es: "{}  Tareas",
@@ -2352,6 +2529,7 @@ impl App {
                             &format!("{} · {}", d.issue_type_label(), d.summary),
                             &d.segment_ids,
                             &d.quote,
+                            None,
                             data,
                             acts,
                         );
@@ -2399,11 +2577,31 @@ impl App {
             return;
         };
         let row = self.shown_row(&data, ArtifactKind::Decisions).cloned();
-        ui.label(section(trf!(
-            es: "{}  Decisiones",
-            en: "{}  Decisions",
-            icons::GAVEL
-        )));
+        let decisions: Decisions = row
+            .as_ref()
+            .filter(|r| r.valid)
+            .and_then(|r| serde_json::from_value(r.json.clone()).ok())
+            .unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if !decisions.decisions.is_empty() {
+                    copy_button(
+                        ui,
+                        tr!(es: "Copiar todas", en: "Copy all"),
+                        tr!(es: "Se copiaron las decisiones.", en: "Decisions copied."),
+                        || decisions_text(&decisions),
+                        acts,
+                    );
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.label(section(trf!(
+                        es: "{}  Decisiones",
+                        en: "{}  Decisions",
+                        icons::GAVEL
+                    )));
+                });
+            });
+        });
         ui.add_space(SPACE_8);
         let Some(row) = row else {
             components::card_frame(ui).show(ui, |ui| {
@@ -2427,11 +2625,6 @@ impl App {
         };
         self.kind_job_state(ui, &data, ArtifactKind::Decisions, acts);
         self.artifact_meta(ui, &data, &row, acts);
-        let decisions: Decisions = if row.valid {
-            serde_json::from_value(row.json.clone()).unwrap_or_default()
-        } else {
-            Decisions::default()
-        };
         if row.valid && decisions.decisions.is_empty() {
             ui.add_space(SPACE_8);
             ui.label(body_secondary(
@@ -2457,7 +2650,12 @@ impl App {
                 ui.add_space(SPACE_4);
                 components::card_frame(ui).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    evidence_row(ui, &d.text, &d.segment_ids, &d.quote, &data, acts);
+                    let copy = Some((
+                        decision_text(d),
+                        tr!(es: "Copiar decisión", en: "Copy decision"),
+                        tr!(es: "Se copió la decisión.", en: "Decision copied."),
+                    ));
+                    evidence_row(ui, &d.text, &d.segment_ids, &d.quote, copy, &data, acts);
                     for reason in &d.reasons {
                         ui.label(meta(
                             ui,
@@ -2637,6 +2835,7 @@ impl App {
                 tr!(es: "Texto exacto que se enviará", en: "Exact text that will be sent"),
             ));
             egui::ScrollArea::vertical()
+                .drag_to_scroll(false)
                 .max_height(PROMPT_EDITOR_HEIGHT * 3.0)
                 .show(ui, |ui| {
                     let mut text = pending.preview.text.as_str();
@@ -2722,6 +2921,100 @@ fn executive_text(exec: &Executive) -> String {
     if let Some(next) = &exec.next_step {
         let next = &next.text;
         out.push_str(&trf!(es: "\nPróximo paso: {next}\n", en: "\nNext step: {next}\n"));
+    }
+    out
+}
+
+/// Markdown checklist of the tasks (for "Copiar tareas"); discarded tasks are left out.
+fn tasks_text(tasks: &[&ActionRow]) -> String {
+    let mut out = String::new();
+    for task in tasks.iter().filter(|t| t.status != TaskStatus::Descartada) {
+        let mark = if task.status == TaskStatus::Hecha {
+            "x"
+        } else {
+            " "
+        };
+        out.push_str(&format!("- [{mark}] {}", task.title.trim()));
+        if let Some(owner) = task.owner.as_deref().filter(|o| !o.trim().is_empty()) {
+            out.push_str(&trf!(es: " · Responsable: {owner}", en: " · Owner: {owner}"));
+        }
+        if let Some(due) = task_due_label(task) {
+            out.push_str(&trf!(es: " · Fecha: {due}", en: " · Due: {due}"));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Plain text of a full summary (for "Copiar"), chapter by chapter.
+fn complete_text(complete: &Complete) -> String {
+    let mut out = String::new();
+    for (i, chapter) in complete.chapters.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        out.push_str(&format!("{}\n", chapter.title.trim()));
+        if !chapter.discussion.trim().is_empty() {
+            out.push_str(&format!("{}\n", chapter.discussion.trim()));
+        }
+        for (heading, list) in [
+            (
+                tr!(es: "Alternativas", en: "Alternatives"),
+                &chapter.alternatives,
+            ),
+            (tr!(es: "Acuerdos", en: "Agreements"), &chapter.agreements),
+            (
+                tr!(es: "Preguntas abiertas", en: "Open questions"),
+                &chapter.open_questions,
+            ),
+        ] {
+            if !list.is_empty() {
+                out.push_str(&format!("\n{heading}\n"));
+                for item in list {
+                    out.push_str(&format!("- {item}\n"));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn reason_line(reason: &str) -> String {
+    trf!(es: "Motivo: {reason}", en: "Reason: {reason}")
+}
+
+/// Plain text of one decision with its reasons (for its own "Copiar").
+fn decision_text(d: &DecisionItem) -> String {
+    let mut out = d.text.trim().to_string();
+    for reason in &d.reasons {
+        out.push('\n');
+        out.push_str(&reason_line(reason));
+    }
+    out
+}
+
+/// Plain text of every decision, grouped by state (for "Copiar todas").
+fn decisions_text(decisions: &Decisions) -> String {
+    let mut out = String::new();
+    for state in DecisionState::ALL {
+        let items: Vec<_> = decisions
+            .decisions
+            .iter()
+            .filter(|d| d.state == state)
+            .collect();
+        if items.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&format!("{}\n", state.label()));
+        for d in items {
+            out.push_str(&format!("- {}\n", d.text.trim()));
+            for reason in &d.reasons {
+                out.push_str(&format!("  {}\n", reason_line(reason)));
+            }
+        }
     }
     out
 }
@@ -2826,6 +3119,146 @@ mod tests {
         );
         let en = with_lang(Lang::En, || executive_text(&sample()));
         assert_eq!(en, "Goal: Plan\n\nKey points\n- Uno\n\nNext step: Dos\n");
+    }
+
+    fn task(title: &str, status: TaskStatus, owner: Option<&str>, due: Option<&str>) -> ActionRow {
+        ActionRow {
+            id: 1,
+            recording_id: 1,
+            artifact_id: 1,
+            title: title.to_string(),
+            owner: owner.map(str::to_string),
+            due_text: due.map(str::to_string),
+            due_date: None,
+            status,
+            segment_ids: vec![1],
+            quote: String::new(),
+        }
+    }
+
+    #[test]
+    fn tasks_text_is_a_checklist_without_discarded_tasks() {
+        let tasks = [
+            task(
+                "Enviar acta",
+                TaskStatus::Aceptada,
+                Some("Ana"),
+                Some("el viernes"),
+            ),
+            task("Revisar presupuesto", TaskStatus::Hecha, None, None),
+            task("Idea descartada", TaskStatus::Descartada, None, None),
+            task(
+                "Llamar al cliente",
+                TaskStatus::Sugerida,
+                Some("Luis"),
+                None,
+            ),
+        ];
+        let refs: Vec<&ActionRow> = tasks.iter().collect();
+        let es = with_lang(Lang::Es, || tasks_text(&refs));
+        assert_eq!(
+            es,
+            "- [ ] Enviar acta · Responsable: Ana · Fecha: el viernes\n\
+             - [x] Revisar presupuesto\n\
+             - [ ] Llamar al cliente · Responsable: Luis\n"
+        );
+        let en = with_lang(Lang::En, || tasks_text(&refs[..1]));
+        assert_eq!(en, "- [ ] Enviar acta · Owner: Ana · Due: el viernes\n");
+        assert_eq!(tasks_text(&[]), "");
+    }
+
+    fn chapter() -> crate::notebook::model::Chapter {
+        crate::notebook::model::Chapter {
+            title: "Presupuesto".to_string(),
+            start_segment_id: 1,
+            end_segment_id: 2,
+            discussion: "Se revisaron los costes.".to_string(),
+            alternatives: vec!["Recortar".to_string()],
+            agreements: Vec::new(),
+            open_questions: vec!["¿Quién aprueba?".to_string()],
+        }
+    }
+
+    #[test]
+    fn complete_text_follows_the_interface_language() {
+        let mut second = chapter();
+        second.title = "Fechas".to_string();
+        second.alternatives.clear();
+        second.open_questions.clear();
+        second.agreements = vec!["Lanzar en marzo".to_string()];
+        let complete = Complete {
+            chapters: vec![chapter(), second],
+        };
+        let es = with_lang(Lang::Es, || complete_text(&complete));
+        assert_eq!(
+            es,
+            "Presupuesto\nSe revisaron los costes.\n\nAlternativas\n- Recortar\n\n\
+             Preguntas abiertas\n- ¿Quién aprueba?\n\n\
+             Fechas\nSe revisaron los costes.\n\nAcuerdos\n- Lanzar en marzo\n"
+        );
+        let en = with_lang(Lang::En, || {
+            complete_text(&Complete {
+                chapters: vec![chapter()],
+            })
+        });
+        assert_eq!(
+            en,
+            "Presupuesto\nSe revisaron los costes.\n\nAlternatives\n- Recortar\n\n\
+             Open questions\n- ¿Quién aprueba?\n"
+        );
+    }
+
+    fn decision(text: &str, state: DecisionState, reasons: &[&str]) -> DecisionItem {
+        DecisionItem {
+            text: text.to_string(),
+            state,
+            reasons: reasons.iter().map(|r| r.to_string()).collect(),
+            replaces: None,
+            segment_ids: vec![1],
+            quote: String::new(),
+        }
+    }
+
+    #[test]
+    fn decisions_text_groups_by_state_in_each_language() {
+        let decisions = Decisions {
+            decisions: vec![
+                decision("Usar Rust", DecisionState::Propuesta, &[]),
+                decision(
+                    "Lanzar en marzo",
+                    DecisionState::Confirmada,
+                    &["Hay presupuesto"],
+                ),
+            ],
+        };
+        let es = with_lang(Lang::Es, || decisions_text(&decisions));
+        assert_eq!(
+            es,
+            "Decisiones confirmadas\n- Lanzar en marzo\n  Motivo: Hay presupuesto\n\n\
+             Propuestas sin acuerdo\n- Usar Rust\n"
+        );
+        let en = with_lang(Lang::En, || decisions_text(&decisions));
+        assert_eq!(
+            en,
+            "Confirmed decisions\n- Lanzar en marzo\n  Reason: Hay presupuesto\n\n\
+             Proposals without agreement\n- Usar Rust\n"
+        );
+        assert_eq!(decisions_text(&Decisions::default()), "");
+    }
+
+    #[test]
+    fn decision_text_includes_its_reasons() {
+        let d = decision(
+            "Lanzar en marzo",
+            DecisionState::Confirmada,
+            &["Hay presupuesto"],
+        );
+        assert_eq!(
+            with_lang(Lang::En, || decision_text(&d)),
+            "Lanzar en marzo\nReason: Hay presupuesto"
+        );
+        let plain = decision("Usar Rust", DecisionState::Propuesta, &[]);
+        assert_eq!(decision_text(&plain), "Usar Rust");
     }
 
     #[test]

@@ -35,6 +35,7 @@ impl eframe::App for App {
         self.refresh_background_state(ctx);
         self.poll_capture(ctx);
         self.poll_audio_test(ctx);
+        self.poll_audio_export(ctx);
         self.auto_purge_trash();
         // Show requests (tray, second launch) and closing while recording.
         self.apply_window_policy(ctx);
@@ -428,8 +429,9 @@ impl App {
         }
     }
 
-    /// Current notice (errors, confirmations with "Deshacer"). Information hides itself
-    /// after a few seconds; errors stay until closed.
+    /// Current notice (errors, confirmations with "Deshacer"), shown as a toast over the top
+    /// of the central panel. Information hides itself after a few seconds; errors stay
+    /// until closed.
     fn notice_area(&mut self, ui: &mut egui::Ui) {
         let Some(notice) = self.notice.clone() else {
             return;
@@ -455,13 +457,18 @@ impl App {
         } else {
             None
         };
-        let response = ui
-            .scope(|ui| {
-                ui.set_max_width(CONTENT_MAX_WIDTH.min(ui.available_width()));
-                components::notice_banner(ui, notice.kind, &notice.text, action)
-            })
-            .inner;
-        ui.add_space(SPACE_12);
+        // Floating over the content instead of in flow: a notice that appears or hides
+        // after a click (e.g. "Se copió el fragmento.") used to push the whole view down and
+        // back up, so the pointer landed on another row.
+        let within = ui.max_rect();
+        let response = components::toast(
+            ui.ctx(),
+            egui::Id::new("app_notice"),
+            within,
+            notice.kind,
+            &notice.text,
+            action,
+        );
         match response {
             NoticeResponse::None => {}
             NoticeResponse::Dismissed => {
