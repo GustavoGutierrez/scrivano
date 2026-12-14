@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { ALLOWED_EXTERNAL_URLS } from "../src/lib/site";
+import { ALLOWED_EXTERNAL_URLS, LINKS, VERSION } from "../src/lib/site";
 
 const LOCALES = [
   { locale: "es", h1: /Tú conversa\.\s*Scrivano toma nota\./, other: "en", switchLabel: "English" },
@@ -20,6 +20,17 @@ for (const { locale, h1, other, switchLabel } of LOCALES) {
       await expect(page.getByRole("main")).toHaveCount(1);
       await expect(page.getByRole("contentinfo")).toHaveCount(1);
       expect(errors).toEqual([]);
+    });
+
+    test("shows the current version next to both download buttons", async ({ page }) => {
+      await page.goto(`/scrivano/${locale}/`);
+      const label = locale === "es" ? `Versión ${VERSION}` : `Version ${VERSION}`;
+      for (const id of ["top", "download"]) {
+        const line = page.locator(`#${id}`).getByText(label, { exact: true });
+        await expect(line).toBeVisible();
+        const notes = page.locator(`#${id} a[href="${LINKS.releaseNotes}"]`);
+        await expect(notes).toBeVisible();
+      }
     });
 
     test("declares hreflang alternates, canonical and social metadata", async ({ page }) => {
