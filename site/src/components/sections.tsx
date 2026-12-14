@@ -1,7 +1,7 @@
 import type { Locale } from "@/i18n/config";
 import type { Dictionary } from "@/i18n";
 import { fmt } from "@/i18n";
-import { CONNECT_COMMANDS, INSTALL_COMMAND, LINKS, MACOS_COMMANDS, withBase } from "@/lib/site";
+import { CONNECT_COMMANDS, INSTALL_COMMAND, LINKS, MACOS_COMMANDS, VERSION, withBase } from "@/lib/site";
 import { CopyCommand } from "./CopyCommand";
 import { ExternalLink } from "./ExternalLink";
 import { GitHubMark, Icon, type IconName } from "./icons";
@@ -106,6 +106,7 @@ export function Hero({ locale, t }: Props) {
               {h.ctaSecondary}
             </ExternalLink>
           </div>
+          <VersionLine t={t} className="mt-3 justify-center" />
           <ul className="mt-6 flex flex-wrap justify-center gap-x-5 gap-y-2 text-sm text-muted">
             {h.facts.map((fact) => (
               <li key={fact} className="flex items-center gap-2">
@@ -201,6 +202,20 @@ export function Privacy({ t }: { t: Dictionary["privacy"] }) {
   );
 }
 
+/** "Versión 2.1.0 · Novedades" under a download button; the link opens the release notes. */
+function VersionLine({ t, className }: { t: Props["t"]; className?: string }) {
+  const d = t.download;
+  return (
+    <p className={`flex flex-wrap items-center gap-x-2 text-sm text-muted ${className ?? ""}`}>
+      <span>{fmt(d.version, { version: VERSION })}</span>
+      <span aria-hidden="true">·</span>
+      <ExternalLink href={LINKS.releaseNotes} className="underline underline-offset-4 hover:text-accent" newTabLabel={t.a11y.externalSuffix}>
+        {d.releaseNotes}
+      </ExternalLink>
+    </p>
+  );
+}
+
 export function Download({ t }: Props) {
   const d = t.download;
   return (
@@ -216,6 +231,7 @@ export function Download({ t }: Props) {
             {d.releases}
           </ExternalLink>
         </div>
+        <VersionLine t={t} className="mt-3" />
         <h3 className="mt-8 flex items-center gap-2 font-semibold">
           <Icon name="terminal" size={18} className="text-accent" />
           {d.commandLabel}

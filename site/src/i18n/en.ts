@@ -244,6 +244,8 @@ const en: Dictionary = {
     macNote:
       "There is a binary for Macs with an M1 chip or later. It is experimental: it records the microphone through Homebrew's PulseAudio, does not include the integrated AI (you can use Ollama or another server), and is not signed by Apple. Download it and run it from Terminal:",
     macButton: "Download for macOS",
+    version: "Version {version}",
+    releaseNotes: "What's new",
     requirementsTitle: "Requirements",
     requirements: [
       "Linux on x86_64 with PulseAudio or PipeWire (with its PulseAudio layer).",

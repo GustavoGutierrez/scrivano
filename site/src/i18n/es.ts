@@ -247,6 +247,8 @@ const es = {
     macNote:
       "Hay un binario para Mac con chip M1 o posterior. Es experimental: graba el micrófono mediante PulseAudio de Homebrew, no incluye la IA integrada (puedes usar Ollama u otro servidor) y no está firmado por Apple. Descárgalo y ejecútalo desde la Terminal:",
     macButton: "Descargar para macOS",
+    version: "Versión {version}",
+    releaseNotes: "Novedades",
     requirementsTitle: "Requisitos",
     requirements: [
       "Linux en x86_64 con PulseAudio o PipeWire (con su capa de PulseAudio).",

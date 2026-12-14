@@ -3,11 +3,15 @@ export const BASE_PATH = "/scrivano";
 export const ORIGIN = "https://gustavogutierrez.github.io";
 export const SITE_URL = `${ORIGIN}${BASE_PATH}`;
 
+/** Current release. The release bump updates it; the page shows it by the download buttons. */
+export const VERSION = "2.1.0";
+
 export const LINKS = {
   repo: "https://github.com/GustavoGutierrez/scrivano",
   releases: "https://github.com/GustavoGutierrez/scrivano/releases",
   macos: "https://github.com/GustavoGutierrez/scrivano/releases/latest/download/scrivano-macos-arm64",
   snap: "https://snapcraft.io/scrivano",
+  releaseNotes: `https://github.com/GustavoGutierrez/scrivano/releases/tag/v${VERSION}`,
   kofi: "https://ko-fi.com/gustavogutierrezmercado",
 } as const;
 
@@ -26,8 +30,6 @@ export const MACOS_COMMANDS = [
   "xattr -d com.apple.quarantine scrivano-macos-arm64 && chmod +x scrivano-macos-arm64",
   "./scrivano-macos-arm64",
 ] as const;
-
-export const VERSION = "2.1.0";
 
 /** Prefixes a site path with the GitHub Pages base path. */
 export function withBase(path: string): string {
