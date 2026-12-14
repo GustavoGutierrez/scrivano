@@ -84,7 +84,8 @@ tú puedes leer, sin cifrar).
 ## Más información
 
 Funciones, rendimiento medido, arquitectura y cómo contribuir: ver el
-[README en inglés](README.md). Si Scrivano te ahorra tiempo, puedes
+[README en inglés](README.md) y la guía de contribución
+[`CONTRIBUTING.md`](CONTRIBUTING.md). Si Scrivano te ahorra tiempo, puedes
 [invitarme a un café en Ko-fi](https://ko-fi.com/gustavogutierrezmercado).
 
 Licencia [MIT](LICENSE).

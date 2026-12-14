@@ -1,59 +1,57 @@
 name: scrivano
 version: '2.0.1'
 title: Scrivano
-summary: Privacy-first audio recorder and transcriber for Linux
+summary: Record meetings, transcribe them offline and get the notes written for you
 description: |
-  Scrivano is a native Linux desktop application that records system audio and transcribes it locally using Whisper AI - with complete privacy. No cloud services, no external APIs, your data stays on your device.
-  
-  **Key Features:**
-  
-  🎙️ **Audio Recording**
-  - Native PulseAudio/PipeWire system audio capture
-  - Record meetings, podcasts, or any system audio
-  - Real-time audio visualization
-  
-  📝 **Local Transcription**
-  - Powered by Whisper AI (runs completely offline)
-  - Large v3 Turbo by default, with lighter and higher-quality options
-  - Models are downloaded once on first run (verified, resumable) and shared by
-    every snap revision; nothing is sent anywhere
-  
-  🤖 **AI Enhancement**
-  - Optional Ollama integration for transcript improvements
-  - Automatic summary generation
-  - Sentiment analysis and keyword extraction
-  
-  📊 **Organization & Export**
-  - Recording history with SQLite database
-  - Export to TXT, Markdown, JSON, SRT (subtitles), WebVTT
-  - Search and filter recordings
-  
-  🎨 **User Experience**
-  - Light, dark and system themes
-  - System tray integration
-  - Audio playback with waveform visualization
-  - Minimal resource usage
-  
-  **Privacy First:**
-  - All processing happens locally
-  - No internet connection required after the one-time model download
-  - No telemetry or tracking
-  - Your recordings stay private
+  **You talk. Scrivano takes notes.**
 
-  **After Installation:**
-  Open Scrivano: a short assistant checks the microphone and sound permissions and opens
-  the system permission page for you (Settings > Applications > Scrivano). Advanced users
-  can also run:
-  ```
-  sudo snap connect scrivano:audio-record
-  sudo snap connect scrivano:pulseaudio
-  ```
+  Scrivano records your meetings, classes and voice notes, turns them into text and writes the notes for you: a summary, the tasks with their owners and dates, and the decisions. Everything runs on your own computer. Your audio never leaves it, and there are no accounts and no telemetry.
+
+  **Recording**
+
+  * Your microphone and the computer's sound are saved as two separate tracks, so you can tell who said what. This works with Google Meet, Zoom, Teams or any other app.
+  * Live level meters and a "signal detected" check for each track.
+  * Pause, add markers, or mute your own track. You can close the window while it records.
+  * If the app crashes or the power goes out, the recording is recovered on the next start.
+
+  **Transcription**
+
+  * Whisper runs locally. Large v3 Turbo is the recommended model.
+  * Models are downloaded once and checked with SHA-256.
+  * Uses your graphics card through Vulkan (NVIDIA, AMD or Intel), and falls back to the CPU.
+  * Search the transcript, edit any line, and click it to hear that moment.
+
+  **AI notes**
+
+  * Executive summary, full summary, tasks, decisions and Jira drafts. The AI suggests; you confirm, edit or discard.
+  * Every point keeps the quote and the second it came from. The app checks that the quote really is in the transcript.
+  * *Ask this meeting*: ask questions about one recording or a whole project, and get answers that link to their sources.
+  * Integrated AI (llama.cpp) with nothing else to install. You can also use Ollama or any OpenAI-compatible server.
+
+  **Library**
+
+  * Categories, tags, favorites, search (Ctrl+K) and filters.
+  * Export to Markdown, TXT, SRT, WebVTT, JSON and CSV.
+  * English and Spanish interface, with light and dark themes.
+
+  **After installing**
+
+  If Scrivano cannot hear your microphone or the computer's sound, connect its audio interfaces:
+
+      sudo snap connect scrivano:audio-record
+      sudo snap connect scrivano:pulseaudio
+
+  To keep API keys in your system keyring, connect the password manager interface:
+
+      sudo snap connect scrivano:password-manager-service
+
+  Scrivano is free and open source (MIT).
 
 icon: gui/icon.svg
 
 license: MIT
 contact: https://www.linkedin.com/in/gustavo-gutierrez-mercado
-website: https://github.com/GustavoGutierrez/scrivano
+website: https://gustavogutierrez.github.io/scrivano/
 source-code: https://github.com/GustavoGutierrez/scrivano
 issues: https://github.com/GustavoGutierrez/scrivano/issues
 

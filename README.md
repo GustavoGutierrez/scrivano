@@ -176,7 +176,7 @@ default, needs `libasound2-dev`).
 
 ## Contributing
 
-Issues and pull requests are welcome. Before opening one:
+Issues and pull requests are welcome. Read [`CONTRIBUTING.md`](CONTRIBUTING.md) first. Before opening one:
 
 ```bash
 cargo fmt --check && cargo clippy --workspace --all-targets && cargo test --workspace
