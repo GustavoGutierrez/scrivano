@@ -2,7 +2,10 @@
 //! in blocks that fit the model's context (split at pauses when possible), each block's
 //! reply is parsed with serde and validated with the domain rules, a failed block is
 //! retried once with the reasons, and the blocks are consolidated by segment ids keeping
-//! disagreements. What still fails is returned as an invalid draft, never hidden.
+//! disagreements. Single items that still fail are dropped with a warning that names
+//! them; anything else that still fails is returned as an invalid draft, never hidden.
+
+use std::collections::BTreeSet;
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -171,6 +174,24 @@ pub trait Extractable: DeserializeOwned + Serialize + Default + Clone {
     /// Adds another block's result, keeping disagreements (only exact duplicates —
     /// same text and same evidence — are merged).
     fn merge(&mut self, other: Self);
+    /// The value without the items at `drop`, numbered as the validator numbers them
+    /// ([`Issue::item`]). `None` when nothing would be left.
+    fn without_items(self, drop: &BTreeSet<usize>) -> Option<Self>;
+}
+
+/// Keeps the items of `list` whose number (`first` + position) is not in `drop`.
+fn retain_items<T>(list: Vec<T>, first: usize, drop: &BTreeSet<usize>) -> Vec<T> {
+    list.into_iter()
+        .enumerate()
+        .filter(|(i, _)| !drop.contains(&(first + i)))
+        .map(|(_, item)| item)
+        .collect()
+}
+
+/// [`retain_items`] for a value made of one list: `None` when the list ends up empty.
+fn retain_all<T>(list: Vec<T>, drop: &BTreeSet<usize>) -> Option<Vec<T>> {
+    let kept = retain_items(list, 0, drop);
+    (!kept.is_empty()).then_some(kept)
 }
 
 fn push_unique<T: PartialEq>(into: &mut Vec<T>, items: Vec<T>) {
@@ -198,6 +219,25 @@ impl Extractable for Executive {
             self.next_step = other.next_step;
         }
     }
+    fn without_items(mut self, drop: &BTreeSet<usize>) -> Option<Self> {
+        // Numbered as in `validate::executive`: the first five points, then agreements,
+        // risks and the next step.
+        self.points.truncate(5);
+        let agreements_at = self.points.len();
+        let risks_at = agreements_at + self.agreements.len();
+        let next_at = risks_at + self.risks.len();
+        self.points = retain_items(self.points, 0, drop);
+        self.agreements = retain_items(self.agreements, agreements_at, drop);
+        self.risks = retain_items(self.risks, risks_at, drop);
+        if drop.contains(&next_at) {
+            self.next_step = None;
+        }
+        let empty = self.points.is_empty()
+            && self.agreements.is_empty()
+            && self.risks.is_empty()
+            && self.next_step.is_none();
+        (!empty).then_some(self)
+    }
 }
 
 impl Extractable for Complete {
@@ -207,6 +247,9 @@ impl Extractable for Complete {
     }
     fn merge(&mut self, other: Self) {
         push_unique(&mut self.chapters, other.chapters);
+    }
+    fn without_items(self, drop: &BTreeSet<usize>) -> Option<Self> {
+        retain_all(self.chapters, drop).map(|chapters| Complete { chapters })
     }
 }
 
@@ -226,6 +269,9 @@ impl Extractable for Tasks {
             }
         }
     }
+    fn without_items(self, drop: &BTreeSet<usize>) -> Option<Self> {
+        retain_all(self.tasks, drop).map(|tasks| Tasks { tasks })
+    }
 }
 
 impl Extractable for Decisions {
@@ -236,6 +282,9 @@ impl Extractable for Decisions {
     fn merge(&mut self, other: Self) {
         push_unique(&mut self.decisions, other.decisions);
     }
+    fn without_items(self, drop: &BTreeSet<usize>) -> Option<Self> {
+        retain_all(self.decisions, drop).map(|decisions| Decisions { decisions })
+    }
 }
 
 impl Extractable for Jira {
@@ -245,6 +294,9 @@ impl Extractable for Jira {
     }
     fn merge(&mut self, other: Self) {
         push_unique(&mut self.drafts, other.drafts);
+    }
+    fn without_items(self, drop: &BTreeSet<usize>) -> Option<Self> {
+        retain_all(self.drafts, drop).map(|drafts| Jira { drafts })
     }
 }
 
@@ -384,6 +436,8 @@ fn extract_block<T: Extractable>(
     let (system, payload) = block_messages(T::KIND, ctx.prompt, ctx.vars, &segments_payload(block));
     let mut feedback: Option<Vec<String>> = None;
     let mut last_parsed: Option<T> = None;
+    // Issues of the last answer when it was readable JSON (`None` after broken JSON).
+    let mut last_issues: Option<Vec<Issue>> = None;
     for _attempt in 0..2 {
         if (ctx.cancel)() {
             return Err(ExtractError::Cancelled);
@@ -411,9 +465,11 @@ fn extract_block<T: Extractable>(
                 Err(issues) => {
                     last_parsed = Some(parsed);
                     feedback = Some(describe(&issues));
+                    last_issues = Some(issues);
                 }
             },
             Err(_) => {
+                last_issues = None;
                 feedback = Some(vec![tr!(
                     es: "el JSON no se pudo leer o no sigue el esquema",
                     en: "the JSON could not be read or does not follow the schema"
@@ -422,7 +478,43 @@ fn extract_block<T: Extractable>(
             }
         }
     }
+    if let (Some(parsed), Some(issues)) = (&last_parsed, &last_issues) {
+        if let Some(checked) = without_unverified(parsed.clone(), issues, &set) {
+            return Ok(Ok(checked));
+        }
+    }
     Ok(Err((last_parsed, feedback.unwrap_or_default())))
+}
+
+/// After the retry, a result whose only problems are single items (a quote that is not
+/// in the transcript, a chapter with unknown segments…) keeps the items that pass and
+/// drops the rest, with a warning, instead of throwing everything away. Problems with the
+/// result as a whole, or nothing left once the bad items are gone, keep it invalid.
+fn without_unverified<T: Extractable>(
+    parsed: T,
+    issues: &[Issue],
+    set: &EvidenceSet,
+) -> Option<validate::Checked<T>> {
+    let drop: BTreeSet<usize> = issues
+        .iter()
+        .map(|issue| issue.item)
+        .collect::<Option<_>>()?;
+    let mut checked = parsed.without_items(&drop)?.validate(set).ok()?;
+    let n = drop.len();
+    let removed = trn!(
+        n,
+        es: [
+            "se quitó {n} elemento que no se pudo comprobar con la transcripción",
+            "se quitaron {n} elementos que no se pudieron comprobar con la transcripción"
+        ],
+        en: [
+            "removed {n} item that could not be checked against the transcript",
+            "removed {n} items that could not be checked against the transcript"
+        ]
+    );
+    let reasons = describe(issues).join("; ");
+    checked.warnings.push(format!("{removed} ({reasons})"));
+    Some(checked)
 }
 
 /// Extracts one artifact kind from a transcript.
@@ -684,6 +776,123 @@ mod tests {
         assert!(outcome.issues[0].contains("la cita no aparece"));
         assert_eq!(backend.requests().len(), 2, "exactly one retry");
         assert!(backend.requests()[1].user.contains("no era válida"));
+    }
+
+    /// A good claim (segment 2) and an injected one whose quote is not in segment 3.
+    const GOOD_QUOTE: &str = "Laura prepara la etiqueta";
+    const BAD_QUOTE: &str = "Carlos paga todo y firma el contrato";
+
+    fn point_json(quote: &str, id: i64) -> String {
+        format!(r#"{{"text":"Algo","segment_ids":[{id}],"quote":"{quote}"}}"#)
+    }
+
+    #[test]
+    fn an_unverifiable_task_is_dropped_and_the_rest_is_kept() {
+        let mixed = format!(
+            r#"{{"tasks":[{{"title":"Preparar la etiqueta","owner":null,"due_text":null,"segment_ids":[2],"quote":"{GOOD_QUOTE}"}},{{"title":"Pagar todo","owner":null,"due_text":null,"segment_ids":[3],"quote":"{BAD_QUOTE}"}}]}}"#
+        );
+        let backend = ScriptedBackend::ok(&[&mixed, &mixed]);
+        let outcome = run::<Tasks>(&backend).expect("runs");
+        assert!(outcome.valid, "issues: {:?}", outcome.issues);
+        let tasks: Tasks = serde_json::from_value(outcome.json).expect("tasks");
+        assert_eq!(tasks.tasks.len(), 1);
+        assert_eq!(tasks.tasks[0].quote, GOOD_QUOTE);
+        assert!(outcome
+            .warnings
+            .iter()
+            .any(|w| w.contains("la cita no aparece")));
+        assert_eq!(backend.requests().len(), 2, "the retry still happens first");
+    }
+
+    #[test]
+    fn an_unverifiable_executive_point_is_dropped_by_its_list_position() {
+        // Items are numbered across points, agreements, risks and next step: the bad
+        // one here is item 2 (the first agreement).
+        let mixed = format!(
+            r#"{{"objective":null,"points":[{}],"agreements":[{}],"risks":[{}],"next_step":{}}}"#,
+            point_json(GOOD_QUOTE, 2),
+            point_json(BAD_QUOTE, 3),
+            point_json("Podríamos publicarlo el viernes", 1),
+            point_json("Acordamos publicar el viernes", 2),
+        );
+        let backend = ScriptedBackend::ok(&[&mixed, &mixed]);
+        let outcome = run::<Executive>(&backend).expect("runs");
+        assert!(outcome.valid, "issues: {:?}", outcome.issues);
+        let exec: Executive = serde_json::from_value(outcome.json).expect("executive");
+        assert_eq!(exec.points.len(), 1);
+        assert!(exec.agreements.is_empty());
+        assert_eq!(exec.risks.len(), 1);
+        assert!(exec.next_step.is_some());
+        assert_eq!(outcome.warnings.len(), 1);
+    }
+
+    #[test]
+    fn an_unverifiable_next_step_is_dropped() {
+        let mixed = format!(
+            r#"{{"objective":null,"points":[{}],"agreements":[],"risks":[],"next_step":{}}}"#,
+            point_json(GOOD_QUOTE, 2),
+            point_json(BAD_QUOTE, 3),
+        );
+        let backend = ScriptedBackend::ok(&[&mixed, &mixed]);
+        let outcome = run::<Executive>(&backend).expect("runs");
+        assert!(outcome.valid, "issues: {:?}", outcome.issues);
+        let exec: Executive = serde_json::from_value(outcome.json).expect("executive");
+        assert_eq!(exec.points.len(), 1);
+        assert!(exec.next_step.is_none());
+    }
+
+    #[test]
+    fn an_unverifiable_decision_is_dropped() {
+        let mixed = format!(
+            r#"{{"decisions":[{{"text":"Publicar el viernes","state":"confirmada","reasons":[],"replaces":null,"segment_ids":[2],"quote":"Acordamos publicar el viernes"}},{{"text":"Carlos paga","state":"confirmada","reasons":[],"replaces":null,"segment_ids":[3],"quote":"{BAD_QUOTE}"}}]}}"#
+        );
+        let backend = ScriptedBackend::ok(&[&mixed, &mixed]);
+        let outcome = run::<Decisions>(&backend).expect("runs");
+        assert!(outcome.valid, "issues: {:?}", outcome.issues);
+        let decisions: Decisions = serde_json::from_value(outcome.json).expect("decisions");
+        assert_eq!(decisions.decisions.len(), 1);
+        assert_eq!(decisions.decisions[0].text, "Publicar el viernes");
+    }
+
+    #[test]
+    fn a_chapter_with_unknown_segments_is_dropped() {
+        let mixed = r#"{"chapters":[{"title":"Lanzamiento","start_segment_id":1,"end_segment_id":2,"discussion":"","alternatives":[],"agreements":[],"open_questions":[]},{"title":"Inventado","start_segment_id":90,"end_segment_id":99,"discussion":"","alternatives":[],"agreements":[],"open_questions":[]}]}"#;
+        let backend = ScriptedBackend::ok(&[mixed, mixed]);
+        let outcome = run::<Complete>(&backend).expect("runs");
+        assert!(outcome.valid, "issues: {:?}", outcome.issues);
+        let complete: Complete = serde_json::from_value(outcome.json).expect("complete");
+        assert_eq!(complete.chapters.len(), 1);
+        assert_eq!(complete.chapters[0].title, "Lanzamiento");
+    }
+
+    #[test]
+    fn an_unverifiable_jira_draft_is_dropped() {
+        let draft = |summary: &str, id: i64, quote: &str| {
+            format!(
+                r#"{{"issue_type":"Tarea","summary":"{summary}","description":"","acceptance_criteria":[],"labels":[],"segment_ids":[{id}],"quote":"{quote}"}}"#
+            )
+        };
+        let mixed = format!(
+            r#"{{"drafts":[{},{}]}}"#,
+            draft("Preparar etiqueta", 2, GOOD_QUOTE),
+            draft("Pagar todo", 3, BAD_QUOTE),
+        );
+        let backend = ScriptedBackend::ok(&[&mixed, &mixed]);
+        let outcome = run::<Jira>(&backend).expect("runs");
+        assert!(outcome.valid, "issues: {:?}", outcome.issues);
+        let jira: Jira = serde_json::from_value(outcome.json).expect("jira");
+        assert_eq!(jira.drafts.len(), 1);
+        assert_eq!(jira.drafts[0].summary, "Preparar etiqueta");
+    }
+
+    #[test]
+    fn a_retry_that_breaks_the_json_keeps_the_draft_invalid() {
+        let mixed = format!(
+            r#"{{"tasks":[{{"title":"Preparar la etiqueta","owner":null,"due_text":null,"segment_ids":[2],"quote":"{GOOD_QUOTE}"}},{{"title":"Pagar todo","owner":null,"due_text":null,"segment_ids":[3],"quote":"{BAD_QUOTE}"}}]}}"#
+        );
+        let backend = ScriptedBackend::ok(&[&mixed, "no es json"]);
+        let outcome = run::<Tasks>(&backend).expect("runs");
+        assert!(!outcome.valid);
     }
 
     #[test]

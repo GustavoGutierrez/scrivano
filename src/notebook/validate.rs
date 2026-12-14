@@ -1,8 +1,9 @@
 //! Domain validation of what the model returned (spec §7): every segment id must belong
-//! to the set we sent, every quote must appear (normalized) in the text of the segments
-//! it cites, and anything the evidence does not support becomes `null` instead of being
-//! invented. Hard problems make the result invalid (retry once, then "borrador
-//! inválido"); soft ones are fixed and reported as warnings.
+//! to the set we sent, every quote must be backed by the text of the segments it cites
+//! (normalized; spoken fillers may be left out, see `quote_supported_by`), and anything
+//! the evidence does not support becomes `null` instead of being invented. Hard problems
+//! make the result invalid (retry once, then "borrador inválido"); soft ones are fixed
+//! and reported as warnings.
 
 use std::collections::HashMap;
 
@@ -10,7 +11,7 @@ use super::model::{
     Answer, Complete, Corrections, DecisionItem, DecisionState, Decisions, EvidencePoint,
     Executive, Jira, Tasks,
 };
-use super::text::{normalize_for_match, quote_appears_in};
+use super::text::{normalize_for_match, quote_appears_in, quote_supported_by};
 
 /// The segments sent to the model, with their position in the transcript.
 #[derive(Debug, Clone, Default)]
@@ -93,7 +94,7 @@ pub fn evidence_anchor(ids: &[i64], quote: &str, segments: &[AnchorSegment]) -> 
     let mut cited: Vec<&AnchorSegment> = segments.iter().filter(|s| ids.contains(&s.id)).collect();
     cited.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec).then(a.id.cmp(&b.id)));
     let pick = |s: &&AnchorSegment| (s.id, s.start_sec);
-    if let Some(found) = cited.iter().find(|s| quote_appears_in(quote, &s.text)) {
+    if let Some(found) = cited.iter().find(|s| quote_supported_by(quote, &s.text)) {
         return Some(pick(found));
     }
     // A quote across segments: the segment holding its first words.
@@ -167,7 +168,7 @@ fn check_evidence(
         ));
         return;
     }
-    if !quote_appears_in(quote, &set.cited_text(ids)) {
+    if !quote_supported_by(quote, &set.cited_text(ids)) {
         issues.push(Issue::at(
             item,
             tr!(
@@ -626,6 +627,30 @@ mod tests {
     }
 
     #[test]
+    fn a_quote_without_a_spoken_repetition_is_accepted() {
+        // Recording 31: the model dropped "dale, quedó con la tarea" from the quote.
+        let set = EvidenceSet::new([(
+            2337,
+            "Ellos quedaron con la tarea, dale, quedó con la tarea de que van a mirar los \
+             videos para ver cómo ajustaban las cosas."
+                .to_string(),
+            None,
+        )]);
+        let point = EvidencePoint {
+            text: "La otra parte revisará los videos.".into(),
+            segment_ids: vec![2337],
+            quote: "Ellos quedaron con la tarea de que van a mirar los videos para ver cómo \
+                    ajustaban las cosas."
+                .into(),
+        };
+        let raw = Executive {
+            agreements: vec![point],
+            ..Executive::default()
+        };
+        assert!(executive(raw, &set).is_ok());
+    }
+
+    #[test]
     fn task_dates_said_for_something_else_are_not_attached() {
         // Spec §7: Laura's task gets no date: "el viernes" is the publication date.
         let raw = Tasks {
@@ -935,6 +960,20 @@ mod tests {
                 &segments
             ),
             Some((8, 33.0))
+        );
+    }
+
+    #[test]
+    fn links_find_a_quote_with_a_word_left_out() {
+        let segments = meeting_segments();
+        // "publicar" is left out, so even the first two words are not contiguous.
+        assert_eq!(
+            evidence_anchor(
+                &[1, 4],
+                "Acordamos el viernes y la hora preparada etiqueta",
+                &segments
+            ),
+            Some((4, 10.0))
         );
     }
 
