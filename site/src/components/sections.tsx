@@ -1,7 +1,7 @@
 import type { Locale } from "@/i18n/config";
 import type { Dictionary } from "@/i18n";
 import { fmt } from "@/i18n";
-import { CONNECT_COMMANDS, INSTALL_COMMAND, LINKS, withBase } from "@/lib/site";
+import { CONNECT_COMMANDS, INSTALL_COMMAND, LINKS, MACOS_COMMANDS, withBase } from "@/lib/site";
 import { CopyCommand } from "./CopyCommand";
 import { ExternalLink } from "./ExternalLink";
 import { GitHubMark, Icon, type IconName } from "./icons";
@@ -232,6 +232,26 @@ export function Download({ t }: Props) {
         <p className="mt-6 text-sm text-muted">{d.connectNote}</p>
         <div className="mt-3 grid grid-cols-1 gap-2">
           {CONNECT_COMMANDS.map((command) => (
+            <CopyCommand
+              key={command}
+              command={command}
+              copy={d.copy}
+              copied={d.copied}
+              failed={d.copyFailed}
+              label={fmt(d.copyLabel, { command })}
+            />
+          ))}
+        </div>
+        <h3 className="mt-8 font-semibold">{d.macTitle}</h3>
+        <p className="mt-2 text-sm text-muted">{d.macNote}</p>
+        <div className="mt-3">
+          <ExternalLink href={LINKS.macos} className="btn btn-secondary" newTabLabel={t.a11y.externalSuffix}>
+            <Icon name="download" size={18} />
+            {d.macButton}
+          </ExternalLink>
+        </div>
+        <div className="mt-3 grid grid-cols-1 gap-2">
+          {MACOS_COMMANDS.map((command) => (
             <CopyCommand
               key={command}
               command={command}

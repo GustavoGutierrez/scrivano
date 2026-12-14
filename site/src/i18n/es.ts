@@ -243,6 +243,10 @@ const es = {
     copyFailed: "No se pudo copiar",
     copyLabel: "Copiar el comando {command}",
     connectNote: "Si el snap no oye tu micrófono o el sonido del equipo, conecta sus interfaces de audio:",
+    macTitle: "macOS con Apple Silicon (experimental)",
+    macNote:
+      "Hay un binario para Mac con chip M1 o posterior. Es experimental: graba el micrófono mediante PulseAudio de Homebrew, no incluye la IA integrada (puedes usar Ollama u otro servidor) y no está firmado por Apple. Descárgalo y ejecútalo desde la Terminal:",
+    macButton: "Descargar para macOS",
     requirementsTitle: "Requisitos",
     requirements: [
       "Linux en x86_64 con PulseAudio o PipeWire (con su capa de PulseAudio).",
@@ -273,7 +277,7 @@ const es = {
       },
       {
         q: "¿Hay versión para Windows o macOS?",
-        a: "No. Scrivano es una app para Linux y hoy solo se publica para Linux en x86_64.",
+        a: "Para Windows, no. Para macOS con Apple Silicon hay un binario experimental en la sección Descargar: graba el micrófono, no incluye la IA integrada y no está firmado. La versión completa es la de Linux en x86_64.",
       },
       {
         q: "¿En qué idiomas funciona?",

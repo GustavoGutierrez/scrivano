@@ -6,6 +6,7 @@ export const SITE_URL = `${ORIGIN}${BASE_PATH}`;
 export const LINKS = {
   repo: "https://github.com/GustavoGutierrez/scrivano",
   releases: "https://github.com/GustavoGutierrez/scrivano/releases",
+  macos: "https://github.com/GustavoGutierrez/scrivano/releases/latest/download/scrivano-macos-arm64",
   snap: "https://snapcraft.io/scrivano",
   kofi: "https://ko-fi.com/gustavogutierrezmercado",
 } as const;
@@ -19,7 +20,14 @@ export const CONNECT_COMMANDS = [
   "sudo snap connect scrivano:pulseaudio",
 ] as const;
 
-export const VERSION = "2.0.0";
+/** Commands to run the macOS binary once downloaded (it is not signed or notarized). */
+export const MACOS_COMMANDS = [
+  "brew install pulseaudio && brew services start pulseaudio",
+  "xattr -d com.apple.quarantine scrivano-macos-arm64 && chmod +x scrivano-macos-arm64",
+  "./scrivano-macos-arm64",
+] as const;
+
+export const VERSION = "2.0.1";
 
 /** Prefixes a site path with the GitHub Pages base path. */
 export function withBase(path: string): string {
