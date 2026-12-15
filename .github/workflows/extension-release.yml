@@ -1,0 +1,48 @@
+name: Extension Release
+
+# Packages the browser extension (browser-extension/chrome) and attaches the zip to its
+# own GitHub Release. Only tags `extension-v*` trigger it; app releases use `v*` tags
+# (build-release.yml), which never match `extension-v*`.
+# Publishing to the Chrome Web Store stays manual: download the zip from the release and
+# upload it in the dashboard. No store credentials exist in this repository.
+
+on:
+  push:
+    tags: ['extension-v*']
+
+permissions: {}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Check that the tag matches manifest.json
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#extension-v}"
+          MANIFEST_VERSION=$(node -e "process.stdout.write(JSON.parse(require('fs').readFileSync('browser-extension/chrome/manifest.json','utf8')).version)")
+          if [ "$TAG_VERSION" != "$MANIFEST_VERSION" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match manifest.json version $MANIFEST_VERSION"
+            exit 1
+          fi
+
+      - name: Test
+        run: node --test 'browser-extension/chrome/tests/*.test.mjs'
+
+      - name: Package extension
+        run: bash browser-extension/chrome/package.sh
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: browser-extension/chrome/dist/scrivano-meet-v*.zip
+          name: Scrivano for Google Meet ${{ github.ref_name }}
+          generate_release_notes: true
+          make_latest: false

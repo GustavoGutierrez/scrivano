@@ -1,0 +1,15 @@
+# Browser extension — never commit keys, packages or credentials (the repo is public).
+# Only the PUBLIC key in manifest.json ("key") belongs in git.
+*.pem
+*.key
+*.crx
+*.zip
+*.pfx
+*.p12
+.env
+.env.*
+credentials.json
+secrets.json
+dist/
+node_modules/
+_metadata/

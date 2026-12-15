@@ -1,0 +1,57 @@
+{
+  "manifest_version": 3,
+  "name": "__MSG_EXT_NAME__",
+  "short_name": "__MSG_EXT_NAME_SHORT__",
+  "description": "__MSG_EXT_DESCRIPTION__",
+  "version": "0.1.0",
+  "default_locale": "en",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmE54mC5ayyu0X8hl5zkgEQDxRYU4mpJboXqx+2R86o3RqGo2VVetfrIFkSUZv1wjs1tzEtnIXZH2/TzjEgspru/af2Deui3qmujHkhHnRrs6xR5JU/jUeyhyNHoEMzMpT12Xyvuy2/Tvb/PDIAl3qfFWczjXSjEQuZ/R8kSP92fdg09LPJNUQIHwvWogj7KRqeurltWYsoCLQWmlmwENuO2/c9bjWT/RNLdlo19/6WxQmsadzCgfn6XTjtBEhRbrd3QXcZL2gDjH17SLD60b2FFNoYqwBFoHC5bkM1U6P58WMJMzEyvcx3+WnLNbP/h0TTgVcbKNXOZnu/mw4gAgNQIDAQAB",
+  "icons": {
+    "16": "images/icon16.png",
+    "32": "images/icon32.png",
+    "48": "images/icon48.png",
+    "128": "images/icon128.png"
+  },
+  "action": {
+    "default_title": "__MSG_EXT_NAME_SHORT__",
+    "default_popup": "src/popup/popup.html",
+    "default_icon": {
+      "16": "images/icon16.png",
+      "32": "images/icon32.png"
+    }
+  },
+  "background": {
+    "service_worker": "src/background/service-worker.js",
+    "type": "module"
+  },
+  "permissions": [
+    "nativeMessaging",
+    "storage"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://meet.google.com/*"
+      ],
+      "js": [
+        "src/content/loader.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "matches": [
+        "https://meet.google.com/*"
+      ],
+      "resources": [
+        "src/content/*.js",
+        "src/shared/*.js"
+      ]
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'"
+  }
+}
