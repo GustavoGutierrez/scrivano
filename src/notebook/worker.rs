@@ -640,7 +640,8 @@ fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), 
             }
         })?;
         let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-        if let Some(audio) = whisper_samples(WhisperInput { samples, peak }) {
+        let input = WhisperInput { samples, peak };
+        if let Some(audio) = whisper_samples(input, crate::voice_activity::detect_voice) {
             legacy = whisper(&ctx, &audio, language, env, &|pct| progress(0, 1, pct))?;
         }
     } else {
@@ -660,7 +661,7 @@ fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), 
             if cancelled(env) {
                 return Err(StageError::Cancelled);
             }
-            let Some(audio) = whisper_samples(input) else {
+            let Some(audio) = whisper_samples(input, crate::voice_activity::detect_voice) else {
                 continue;
             };
             let segments = whisper(&ctx, &audio, language, env, &|pct| progress(i, steps, pct))?;
@@ -893,11 +894,19 @@ pub struct WhisperAudio {
 /// otherwise the samples with rumble removed and the speech brought to the target level,
 /// and the windows holding its speech. The speech is found on the raw samples: after the
 /// gain, a near-silent stretch looks like speech and Whisper invents text for it.
-pub fn whisper_samples(input: WhisperInput) -> Option<WhisperAudio> {
+///
+/// `detect_voice` gets the raw samples and returns where a voice is heard (`None` when
+/// the VAD is unavailable, which keeps every energy region); see
+/// [`crate::voice_activity::detect_voice`]. It only runs on tracks that are not silent.
+pub fn whisper_samples(
+    input: WhisperInput,
+    detect_voice: impl FnOnce(&[f32]) -> Option<Vec<std::ops::Range<usize>>>,
+) -> Option<WhisperAudio> {
     if input.peak < SILENT_TRACK_PEAK || input.samples.is_empty() {
         return None;
     }
-    let windows = speech_regions::plan_windows(&input.samples, 16_000);
+    let voice = detect_voice(&input.samples);
+    let windows = speech_regions::plan_windows(&input.samples, 16_000, voice.as_deref());
     if windows.is_empty() {
         return None;
     }
@@ -1476,18 +1485,24 @@ mod tests {
             .map(|i| amp * (2.0 * std::f32::consts::PI * 300.0 * i as f32 / 16_000.0).sin())
             .collect();
         let peak = quiet.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-        let audio = whisper_samples(WhisperInput {
-            samples: quiet,
-            peak,
-        })
+        let audio = whisper_samples(
+            WhisperInput {
+                samples: quiet,
+                peak,
+            },
+            |_| None,
+        )
         .expect("speech is transcribed");
         let (_, rms) = peak_and_rms(&audio.samples[16_000..]);
         assert!((amplitude_to_dbfs(rms) - TARGET_DBFS).abs() < 1.0);
         assert_eq!(
-            whisper_samples(WhisperInput {
-                samples: vec![0.001; 16_000],
-                peak: 0.001,
-            }),
+            whisper_samples(
+                WhisperInput {
+                    samples: vec![0.001; 16_000],
+                    peak: 0.001,
+                },
+                |_| None
+            ),
             None
         );
     }
@@ -1506,12 +1521,52 @@ mod tests {
         samples.extend(vec![0.000_05; 180 * 16_000]);
         samples.extend(speech(10));
         let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-        let audio = whisper_samples(WhisperInput { samples, peak }).expect("speech");
+        let audio = whisper_samples(WhisperInput { samples, peak }, |_| None).expect("speech");
         assert_eq!(audio.windows.len(), 1, "both bursts fit in one window");
         let window = &audio.windows[0];
         assert!(window.len <= 30 * 16_000);
         assert_eq!(window.pieces.len(), 2);
         assert!(window.pieces[1].source.start >= 189 * 16_000);
+    }
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)] // voice spans
+    fn the_voice_gate_decides_which_regions_reach_whisper() {
+        let amp = 10f32.powf(-30.0 / 20.0) * std::f32::consts::SQRT_2;
+        let tone = || -> Vec<f32> {
+            (0..2 * 16_000)
+                .map(|i| amp * (2.0 * std::f32::consts::PI * 300.0 * i as f32 / 16_000.0).sin())
+                .collect()
+        };
+        let mut samples = tone();
+        samples.extend(vec![0.000_05; 5 * 16_000]);
+        samples.extend(tone());
+        let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        let input = || WhisperInput {
+            samples: samples.clone(),
+            peak,
+        };
+        // No voice anywhere (a join chime): nothing goes to Whisper.
+        assert_eq!(whisper_samples(input(), |_| Some(Vec::new())), None);
+        // VAD unavailable: every energy region, as before.
+        let ungated = whisper_samples(input(), |_| None).expect("ungated");
+        assert_eq!(ungated.windows[0].pieces.len(), 2);
+        // Voice in the second burst only.
+        let gated = whisper_samples(input(), |raw| {
+            assert_eq!(raw.len(), samples.len(), "the VAD hears the raw track");
+            Some(vec![8 * 16_000..8 * 16_000 + 8_000])
+        })
+        .expect("voiced");
+        assert_eq!(gated.windows[0].pieces.len(), 1);
+        assert!(gated.windows[0].pieces[0].source.start >= 6 * 16_000);
+        // A silent track never runs the VAD.
+        let silent = WhisperInput {
+            samples: vec![0.0; 16_000],
+            peak: 0.0,
+        };
+        assert_eq!(
+            whisper_samples(silent, |_| panic!("VAD on a silent track")),
+            None
+        );
     }
     use crate::notebook::llm::ScriptedBackend;
     use crate::notebook::model::Tasks;

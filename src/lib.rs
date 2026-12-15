@@ -51,6 +51,7 @@ pub mod tray;
 pub mod tray_icons;
 pub mod tray_model;
 pub mod ui;
+pub mod voice_activity;
 pub mod waveform;
 pub mod window_bridge;
 pub mod window_policy;
