@@ -48,6 +48,7 @@ Some features require system libraries:
 - **Whisper compilation**: Requires `libclang-dev`
 - **Audio playback (rodio)**: Requires `libasound2-dev` (ALSA)
 - **Whisper models**: Not bundled. The app downloads them on demand (catalog in `src/models/catalog.rs`, pinned to a Hugging Face commit and verified by SHA-256) into `~/.local/share/scrivano/models` (`$SNAP_USER_COMMON/models` inside the snap). Files in an older `models/` folder are still found.
+- **Silero VAD model**: Bundled in `assets/models/ggml-silero-v5.1.2.bin` (MIT, see `assets/models/README.md`) and embedded in the binary; on first use it is written to `<models dir>/vad/` and gates which speech regions reach Whisper (`src/voice_activity.rs`).
 
 ```bash
 # On Debian/Ubuntu - Full dependencies for all features

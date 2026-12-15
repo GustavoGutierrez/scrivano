@@ -6,6 +6,23 @@
 //! even over real speech that followed. Here the silence is cut out first: only the
 //! stretches with speech are packed, in order, into windows of at most one Whisper window
 //! (30 s), and each window is transcribed by its own call, so no text carries over.
+//!
+//! # Voice gate
+//!
+//! The energy regions alone are not enough. On a track with almost no sound (the system
+//! track of a meeting nobody spoke in, a microphone picking up room noise) the relative
+//! threshold collapses to its floor, so Meet's join chime or a fan becomes a "region",
+//! and Whisper invents text for it: "Gracias por ver el video.", "¡Suscríbete al
+//! canal!", "Sous-titrage Société Radio-Canada", or "Gracias." every 30 s. Each region is
+//! therefore checked by the bundled Silero VAD ([`crate::voice_activity`]), run on the
+//! raw track: a region is kept, whole, only when the VAD hears at least 0.1 s of voice
+//! inside it, and dropped otherwise. Regions are not cut to the VAD's boundaries, so
+//! the padding that protects first and last syllables survives.
+//!
+//! Filtering Whisper's own output was rejected: the invented phrases come out with high
+//! confidence (average token probability around 0.9) and a no-speech probability of 0,
+//! the same as real speech, and a blocklist of phrases would never be complete. When the
+//! VAD cannot run, every energy region is transcribed, as before the gate existed.
 
 use std::ops::Range;
 
@@ -302,8 +319,18 @@ pub fn transcribe_windows<E>(
 /// Windows for a whole track: its speech regions packed into 30 s Whisper windows.
 /// `raw` is the track before gain; the windows' sample ranges apply to the prepared
 /// samples too, since preparing does not move audio in time.
-pub fn plan_windows(raw: &[f32], rate: u32) -> Vec<Window> {
-    let regions = speech_regions(raw, rate, &RegionConfig::default());
+///
+/// `voice` holds the spans where the VAD heard a voice (`None` when it is unavailable):
+/// a region is kept, whole, only when at least
+/// [`MIN_VOICE_OVERLAP_SECONDS`](crate::voice_activity::MIN_VOICE_OVERLAP_SECONDS) of
+/// voice overlaps it.
+pub fn plan_windows(raw: &[f32], rate: u32, voice: Option<&[Range<usize>]>) -> Vec<Window> {
+    let mut regions = speech_regions(raw, rate, &RegionConfig::default());
+    if let Some(voice) = voice {
+        let min_overlap =
+            (crate::voice_activity::MIN_VOICE_OVERLAP_SECONDS * rate as f32).round() as usize;
+        regions = crate::voice_activity::keep_voiced_regions(&regions, voice, min_overlap);
+    }
     let max_len = (WINDOW_SECONDS * rate as f32) as usize;
     let join = (JOIN_SILENCE_SECONDS * rate as f32) as usize;
     pack_windows(&regions, max_len, join)
@@ -485,6 +512,31 @@ mod tests {
         assert!((w.source_time(6.5, RATE) - 201.0).abs() < 1e-6);
         // Past the end: clamped to the last region's end.
         assert!((w.source_time(29.0, RATE) - 210.0).abs() < 1e-6);
+    }
+
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)] // voice spans
+    fn the_voice_gate_keeps_only_regions_with_voice() {
+        let samples = track(&[
+            (false, 2.0),
+            (true, 2.0),
+            (false, 4.0),
+            (true, 2.0),
+            (false, 2.0),
+        ]);
+        // Without the gate (VAD unavailable): both regions.
+        let ungated = plan_windows(&samples, RATE, None);
+        assert_eq!(ungated[0].pieces.len(), 2);
+        // Voice only during the second burst: the first region goes, the second stays whole.
+        let voice = [secs(8.5)..secs(9.5)];
+        let gated = plan_windows(&samples, RATE, Some(&voice));
+        assert_eq!(gated.len(), 1);
+        assert_eq!(gated[0].pieces.len(), 1);
+        assert_eq!(gated[0].pieces[0].source, ungated[0].pieces[1].source);
+        // A chime with no voice at all: nothing to transcribe.
+        assert!(plan_windows(&samples, RATE, Some(&[])).is_empty());
+        // A sliver of voice (under 0.1 s) does not keep a region.
+        assert!(plan_windows(&samples, RATE, Some(&[secs(3.0)..secs(3.05)])).is_empty());
     }
 
     #[test]

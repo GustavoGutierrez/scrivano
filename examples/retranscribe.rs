@@ -140,7 +140,7 @@ fn main() -> Result<()> {
     let mut found = Vec::new();
     for track in &tracks {
         let input = read_track_16k(track, &cancel)?;
-        let Some(audio) = whisper_samples(input) else {
+        let Some(audio) = whisper_samples(input, scrivano::voice_activity::detect_voice) else {
             println!("{}: silent, skipped", track.track.key());
             continue;
         };
