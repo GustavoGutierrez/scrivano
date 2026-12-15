@@ -1,0 +1,84 @@
+/* Scrivano "meeting notebook" palette (light / dark), see .agents/rules/design-system.md. */
+:root {
+  --bg: #F3F6F8;
+  --surface: #FFFFFF;
+  --border: #D5DDE2;
+  --text: #16232A;
+  --text-secondary: #495866;
+  --ok: #006643;
+  --warning: #8A5A00;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #101417;
+    --surface: #191F23;
+    --border: #2E383F;
+    --text: #F3F6F7;
+    --text-secondary: #B1BEC7;
+    --ok: #45E3A0;
+    --warning: #F5B83D;
+  }
+}
+
+body {
+  width: 300px;
+  margin: 0;
+  padding: 16px;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.4 system-ui, sans-serif;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+dl {
+  margin: 0;
+  padding: 4px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+}
+
+.row + .row {
+  border-top: 1px solid var(--border);
+}
+
+dt {
+  color: var(--text-secondary);
+}
+
+dd {
+  margin: 0;
+  text-align: right;
+}
+
+/* State is never conveyed by colour alone: every value is a word with a symbol. */
+dd.ok::before { content: "\25CF  "; color: var(--ok); }
+dd.off::before { content: "\25CB  "; color: var(--text-secondary); }
+dd.warning::before { content: "\25B2  "; color: var(--warning); }
+
+.hint {
+  margin: 12px 0 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}

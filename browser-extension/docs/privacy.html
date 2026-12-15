@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy Policy — Scrivano for Google Meet</title>
+  <meta name="description" content="Privacy policy of the Scrivano for Google Meet browser extension. No data leaves your computer.">
+  <style>
+    :root {
+      --bg: #F3F6F8; --surface: #FFFFFF; --border: #D5DDE2;
+      --text: #16232A; --text-secondary: #495866; --action: #006643;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #101417; --surface: #191F23; --border: #2E383F;
+        --text: #F3F6F7; --text-secondary: #B1BEC7; --action: #45E3A0;
+      }
+    }
+    body { margin: 0; background: var(--bg); color: var(--text);
+           font: 15px/1.6 system-ui, -apple-system, sans-serif; }
+    main { max-width: 760px; margin: 0 auto; padding: 48px 24px 80px; }
+    h1 { font-size: 28px; margin: 0 0 4px; }
+    h2 { font-size: 20px; margin: 32px 0 8px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+    p, li { color: var(--text-secondary); }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+            padding: 16px 20px; margin: 24px 0; }
+    .card p { color: var(--text); margin: 0; }
+    code { font-size: 13px; }
+    a { color: var(--action); }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Privacy Policy</h1>
+  <p>Scrivano for Google Meet — browser extension. Effective date: December 15, 2026.</p>
+
+  <div class="card">
+    <p><strong>No data leaves your computer.</strong> The extension does not collect, send,
+    sell or share any personal data. It makes no network requests and loads no remote code.
+    It only talks to the Scrivano desktop app on the same computer.</p>
+  </div>
+
+  <h2>What the extension reads</h2>
+  <p>Only on <code>https://meet.google.com/</code> call pages, while you are in a call:</p>
+  <ul>
+    <li>the meeting code (from the address) and the meeting title shown on the page;</li>
+    <li>the names of the other participants shown on the page;</li>
+    <li>which participant is speaking, and when.</li>
+  </ul>
+  <p>It never reads or records audio, video, chat messages, emails or other websites.</p>
+
+  <h2>Where it goes</h2>
+  <p>This information goes only to the Scrivano app on the same computer, through Chrome
+  Native Messaging (the browser starts Scrivano's local helper program, which passes it to
+  the app over a private connection that only your user account can open). Scrivano saves
+  it with the recording in its local database. Nothing reaches the developer or any other
+  third party. If you later choose to send a transcript to an AI provider in Scrivano, the
+  participant names in it go with it, as Scrivano explains before every send.</p>
+
+  <h2>What the extension stores</h2>
+  <p>Only the current connection status, in the browser's temporary session storage. It is
+  cleared when the browser closes.</p>
+
+  <h2>Permissions</h2>
+  <ul>
+    <li><code>nativeMessaging</code>: to talk to the Scrivano app on your computer.</li>
+    <li><code>storage</code>: to keep the connection status for the popup.</li>
+    <li>Access to <code>https://meet.google.com/*</code> pages: to read the call details
+    listed above.</li>
+  </ul>
+
+  <h2>Recording and consent</h2>
+  <p>Recording is done by the Scrivano app, never by the extension. Automatic recording is
+  off by default. While Scrivano records, the extension shows a reminder in Meet to tell the
+  participants. You are responsible for getting their consent where the law requires it.</p>
+
+  <h2>Deleting your data</h2>
+  <p>Deleting a recording permanently in Scrivano also deletes its meeting details and
+  participant names. Removing the extension deletes its session data.</p>
+
+  <h2>Contact</h2>
+  <p>Questions: <a href="https://github.com/GustavoGutierrez/scrivano/issues">github.com/GustavoGutierrez/scrivano/issues</a>.</p>
+</main>
+</body>
+</html>

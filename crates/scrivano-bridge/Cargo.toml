@@ -1,0 +1,21 @@
+[package]
+name = "scrivano-bridge"
+version = "2.1.0"
+license = "MIT"
+edition = "2021"
+description = "Chrome native messaging host that relays the Scrivano browser extension to the running Scrivano app over a same-user Unix socket."
+publish = false
+
+[[bin]]
+name = "scrivano-bridge"
+path = "src/main.rs"
+
+[lib]
+name = "scrivano_bridge"
+path = "src/lib.rs"
+
+[dependencies]
+scrivano-bridge-protocol = { path = "../scrivano-bridge-protocol" }
+
+[dev-dependencies]
+tempfile = "3"

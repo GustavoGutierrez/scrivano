@@ -38,3 +38,16 @@ scrivano-debug.log
 
 # Local Pi runtime state
 .atl/
+
+# Browser extension: private keys, packed extensions, store packages and credentials
+# never go into this public repository (see browser-extension/AGENTS.md).
+*.pem
+*.key
+*.crx
+*.pfx
+*.p12
+.env
+.env.*
+credentials.json
+browser-extension/chrome/dist/
+browser-extension/**/*.zip

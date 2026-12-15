@@ -4146,6 +4146,7 @@ dependencies = [
  "rodio",
  "rusqlite",
  "rustfft",
+ "scrivano-bridge-protocol",
  "scrivano-llm-protocol",
  "serde",
  "serde_json",
@@ -4159,6 +4160,23 @@ dependencies = [
  "whisper-rs-sys",
  "x11rb",
  "zbus 5.19.0",
+]
+
+[[package]]
+name = "scrivano-bridge"
+version = "2.1.0"
+dependencies = [
+ "scrivano-bridge-protocol",
+ "tempfile",
+]
+
+[[package]]
+name = "scrivano-bridge-protocol"
+version = "2.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

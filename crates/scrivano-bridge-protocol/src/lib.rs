@@ -1,0 +1,714 @@
+//! Messages between the Scrivano browser extension, its native messaging host
+//! (`scrivano-bridge`) and the running Scrivano app.
+//!
+//! ```text
+//! extension ──(Chrome stdio frames)──▶ scrivano-bridge ──(JSON lines, Unix socket)──▶ app
+//! ```
+//!
+//! Every message is one JSON object with `protocol_version` and a `type` tag. Everything
+//! that crosses a process boundary is parsed with [`decode_extension_message`] or
+//! [`decode_app_message`], which bound every string and list and never panic.
+//!
+//! Only `serde` (plus `libc` on Unix for [`peer`]) lives here, so the app, the host and
+//! the tests share one definition.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub mod framing;
+#[cfg(unix)]
+pub mod peer;
+pub mod ratelimit;
+
+/// Bumped on every incompatible change of the messages.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Name of the native messaging host (the manifest file is `<HOST_NAME>.json`).
+pub const HOST_NAME: &str = "com.scrivano.bridge";
+
+/// Fixed ID of the extension, derived from the public `key` in its `manifest.json`
+/// (SHA-256 of the DER public key, first 32 hex digits mapped `0-f` → `a-p`).
+pub const EXTENSION_ID: &str = "fengdkpabpjfamabjklednejcjoabhaa";
+
+/// Executable name of the host (without the platform suffix).
+pub const BRIDGE_BINARY: &str = "scrivano-bridge";
+
+/// Environment variable that overrides the socket path (tests and sandboxes).
+pub const SOCKET_ENV: &str = "SCRIVANO_BRIDGE_SOCKET";
+
+/// Socket file name inside `$XDG_RUNTIME_DIR/scrivano`.
+pub const SOCKET_FILE: &str = "bridge.sock";
+
+// ── Limits ───────────────────────────────────────────────────────────────────
+
+pub const MAX_EXTENSION_VERSION_CHARS: usize = 32;
+pub const MAX_TITLE_CHARS: usize = 200;
+pub const MAX_URL_CHARS: usize = 512;
+pub const MAX_NAME_CHARS: usize = 100;
+pub const MAX_PARTICIPANTS: usize = 250;
+pub const MAX_ERROR_MESSAGE_CHARS: usize = 200;
+/// Largest JSON line on the Unix socket (either direction).
+pub const MAX_LINE_BYTES: usize = 64 * 1024;
+/// Timestamps are epoch milliseconds and must stay exact in JavaScript numbers.
+pub const MAX_TIMESTAMP_MS: u64 = (1 << 53) - 1;
+/// Prefix every meeting URL must have.
+pub const MEET_URL_PREFIX: &str = "https://meet.google.com/";
+
+// ── Messages ─────────────────────────────────────────────────────────────────
+
+/// What the extension sends (relayed unchanged by the host after validation).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ExtensionMessage {
+    /// First message on a new port.
+    Hello { extension_version: String },
+    /// Asks for a [`Status`].
+    GetStatus {},
+    /// The person is now inside a call.
+    MeetingStarted {
+        meet_code: String,
+        #[serde(default)]
+        title: Option<String>,
+        url: String,
+        started_at: u64,
+    },
+    /// Current participant list (replaces the previous one).
+    Participants {
+        meet_code: String,
+        names: Vec<String>,
+    },
+    /// The active speaker changed (`None`: nobody is speaking).
+    SpeakerChanged {
+        meet_code: String,
+        #[serde(default)]
+        name: Option<String>,
+        at: u64,
+    },
+    /// The person left the call.
+    MeetingEnded { meet_code: String, at: u64 },
+}
+
+/// Why the app is not available.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusReason {
+    /// Nothing listens on the socket: Scrivano is closed or integration is off.
+    AppNotRunning,
+}
+
+/// State of Scrivano as the extension shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Status {
+    pub app_running: bool,
+    pub recording: bool,
+    pub auto_record_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<StatusReason>,
+}
+
+impl Status {
+    /// The answer of the host when the app does not answer.
+    pub fn app_not_running() -> Self {
+        Status {
+            app_running: false,
+            recording: false,
+            auto_record_enabled: false,
+            reason: Some(StatusReason::AppNotRunning),
+        }
+    }
+}
+
+/// Typed error codes sent back to the extension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    UnsupportedVersion,
+    InvalidMessage,
+    TooLarge,
+    RateLimited,
+    Internal,
+}
+
+/// What the app (or the host on its behalf) sends to the extension.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AppMessage {
+    Status(Status),
+    Error { code: ErrorCode, message: String },
+}
+
+impl AppMessage {
+    pub fn error(code: ErrorCode, message: impl Into<String>) -> Self {
+        let message: String = message.into();
+        AppMessage::Error {
+            code,
+            message: message.chars().take(MAX_ERROR_MESSAGE_CHARS).collect(),
+        }
+    }
+}
+
+// ── Errors ───────────────────────────────────────────────────────────────────
+
+/// Why a message was rejected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProtocolError {
+    UnsupportedVersion(Option<u64>),
+    Invalid(String),
+    TooLarge(usize),
+}
+
+impl ProtocolError {
+    pub fn code(&self) -> ErrorCode {
+        match self {
+            ProtocolError::UnsupportedVersion(_) => ErrorCode::UnsupportedVersion,
+            ProtocolError::Invalid(_) => ErrorCode::InvalidMessage,
+            ProtocolError::TooLarge(_) => ErrorCode::TooLarge,
+        }
+    }
+
+    /// The error as a message for the extension.
+    pub fn to_app_message(&self) -> AppMessage {
+        AppMessage::error(self.code(), self.to_string())
+    }
+}
+
+impl std::fmt::Display for ProtocolError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProtocolError::UnsupportedVersion(Some(v)) => {
+                write!(
+                    f,
+                    "unsupported protocol version {v} (expected {PROTOCOL_VERSION})"
+                )
+            }
+            ProtocolError::UnsupportedVersion(None) => write!(f, "missing protocol_version"),
+            ProtocolError::Invalid(why) => write!(f, "invalid message: {why}"),
+            ProtocolError::TooLarge(n) => write!(f, "message too large ({n} bytes)"),
+        }
+    }
+}
+
+impl std::error::Error for ProtocolError {}
+
+fn invalid(why: impl Into<String>) -> ProtocolError {
+    ProtocolError::Invalid(why.into())
+}
+
+// ── Validation ───────────────────────────────────────────────────────────────
+
+/// `true` for a Meet code like `abc-defg-hij`.
+pub fn is_meet_code(code: &str) -> bool {
+    let parts: Vec<&str> = code.split('-').collect();
+    parts.len() == 3
+        && [3, 4, 3]
+            .iter()
+            .zip(&parts)
+            .all(|(n, p)| p.len() == *n && p.bytes().all(|b| b.is_ascii_lowercase()))
+}
+
+fn check_text(
+    field: &str,
+    value: &str,
+    max_chars: usize,
+    allow_empty: bool,
+) -> Result<(), ProtocolError> {
+    if value.chars().any(char::is_control) {
+        return Err(invalid(format!("{field} contains control characters")));
+    }
+    let trimmed = value.trim();
+    if !allow_empty && trimmed.is_empty() {
+        return Err(invalid(format!("{field} is empty")));
+    }
+    if value.chars().count() > max_chars {
+        return Err(invalid(format!(
+            "{field} is longer than {max_chars} characters"
+        )));
+    }
+    Ok(())
+}
+
+fn check_code(code: &str) -> Result<(), ProtocolError> {
+    if is_meet_code(code) {
+        Ok(())
+    } else {
+        Err(invalid("meet_code is not a Meet code"))
+    }
+}
+
+fn check_time(field: &str, ms: u64) -> Result<(), ProtocolError> {
+    if ms == 0 || ms > MAX_TIMESTAMP_MS {
+        Err(invalid(format!("{field} is out of range")))
+    } else {
+        Ok(())
+    }
+}
+
+impl ExtensionMessage {
+    /// Checks every bound of the message.
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        match self {
+            ExtensionMessage::Hello { extension_version } => check_text(
+                "extension_version",
+                extension_version,
+                MAX_EXTENSION_VERSION_CHARS,
+                false,
+            ),
+            ExtensionMessage::GetStatus {} => Ok(()),
+            ExtensionMessage::MeetingStarted {
+                meet_code,
+                title,
+                url,
+                started_at,
+            } => {
+                check_code(meet_code)?;
+                if let Some(title) = title {
+                    check_text("title", title, MAX_TITLE_CHARS, true)?;
+                }
+                check_text("url", url, MAX_URL_CHARS, false)?;
+                if !url.starts_with(MEET_URL_PREFIX) {
+                    return Err(invalid("url is not a Google Meet address"));
+                }
+                check_time("started_at", *started_at)
+            }
+            ExtensionMessage::Participants { meet_code, names } => {
+                check_code(meet_code)?;
+                if names.len() > MAX_PARTICIPANTS {
+                    return Err(invalid(format!(
+                        "more than {MAX_PARTICIPANTS} participants"
+                    )));
+                }
+                names
+                    .iter()
+                    .try_for_each(|n| check_text("name", n, MAX_NAME_CHARS, false))
+            }
+            ExtensionMessage::SpeakerChanged {
+                meet_code,
+                name,
+                at,
+            } => {
+                check_code(meet_code)?;
+                if let Some(name) = name {
+                    check_text("name", name, MAX_NAME_CHARS, false)?;
+                }
+                check_time("at", *at)
+            }
+            ExtensionMessage::MeetingEnded { meet_code, at } => {
+                check_code(meet_code)?;
+                check_time("at", *at)
+            }
+        }
+    }
+
+    /// The message with names and title trimmed (after [`validate`](Self::validate)).
+    pub fn normalized(self) -> Self {
+        match self {
+            ExtensionMessage::MeetingStarted {
+                meet_code,
+                title,
+                url,
+                started_at,
+            } => ExtensionMessage::MeetingStarted {
+                meet_code,
+                title: title
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty()),
+                url,
+                started_at,
+            },
+            ExtensionMessage::Participants { meet_code, names } => {
+                let mut unique: Vec<String> = Vec::with_capacity(names.len());
+                for name in names.into_iter().map(|n| n.trim().to_string()) {
+                    if !unique.contains(&name) {
+                        unique.push(name);
+                    }
+                }
+                ExtensionMessage::Participants {
+                    meet_code,
+                    names: unique,
+                }
+            }
+            ExtensionMessage::SpeakerChanged {
+                meet_code,
+                name,
+                at,
+            } => ExtensionMessage::SpeakerChanged {
+                meet_code,
+                name: name.map(|n| n.trim().to_string()),
+                at,
+            },
+            other => other,
+        }
+    }
+}
+
+impl AppMessage {
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        match self {
+            AppMessage::Status(_) => Ok(()),
+            AppMessage::Error { message, .. } => {
+                if message.chars().count() > MAX_ERROR_MESSAGE_CHARS {
+                    Err(invalid("error message too long"))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+    }
+}
+
+// ── Encoding ─────────────────────────────────────────────────────────────────
+
+/// Splits `protocol_version` off a JSON object. The rest is the tagged message.
+fn split_envelope(bytes: &[u8], max: usize) -> Result<Value, ProtocolError> {
+    if bytes.len() > max {
+        return Err(ProtocolError::TooLarge(bytes.len()));
+    }
+    let mut value: Value =
+        serde_json::from_slice(bytes).map_err(|e| invalid(format!("not JSON: {e}")))?;
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| invalid("not a JSON object"))?;
+    let version = object.remove("protocol_version");
+    match version.as_ref().map(Value::as_u64) {
+        Some(Some(v)) if v == u64::from(PROTOCOL_VERSION) => Ok(value),
+        Some(Some(v)) => Err(ProtocolError::UnsupportedVersion(Some(v))),
+        _ => Err(ProtocolError::UnsupportedVersion(None)),
+    }
+}
+
+/// Parses and validates a message from the extension.
+pub fn decode_extension_message(bytes: &[u8]) -> Result<ExtensionMessage, ProtocolError> {
+    let value = split_envelope(bytes, MAX_LINE_BYTES)?;
+    let message: ExtensionMessage =
+        serde_json::from_value(value).map_err(|e| invalid(e.to_string()))?;
+    message.validate()?;
+    Ok(message.normalized())
+}
+
+/// Parses and validates a message from the app.
+pub fn decode_app_message(bytes: &[u8]) -> Result<AppMessage, ProtocolError> {
+    let value = split_envelope(bytes, MAX_LINE_BYTES)?;
+    let message: AppMessage = serde_json::from_value(value).map_err(|e| invalid(e.to_string()))?;
+    message.validate()?;
+    Ok(message)
+}
+
+fn encode_value<T: Serialize>(message: &T) -> String {
+    let mut value = serde_json::to_value(message).unwrap_or(Value::Null);
+    if let Some(object) = value.as_object_mut() {
+        object.insert("protocol_version".into(), Value::from(PROTOCOL_VERSION));
+    }
+    value.to_string()
+}
+
+/// One JSON object (no trailing newline) with `protocol_version`.
+pub fn encode_extension_message(message: &ExtensionMessage) -> String {
+    encode_value(message)
+}
+
+/// One JSON object (no trailing newline) with `protocol_version`.
+pub fn encode_app_message(message: &AppMessage) -> String {
+    encode_value(message)
+}
+
+// ── Socket path ──────────────────────────────────────────────────────────────
+
+/// Where the app listens: [`SOCKET_ENV`] if set, else `$XDG_RUNTIME_DIR/scrivano/bridge.sock`.
+/// `None` without a runtime dir: the socket never goes to a shared place like `/tmp`.
+///
+/// Inside a snap, snapd sets `XDG_RUNTIME_DIR=/run/user/<uid>/snap.<name>` for every app
+/// of the snap, so the app and the `bridge` app of the same snap agree on it.
+pub fn socket_path_from(
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<std::path::PathBuf> {
+    if let Some(path) = env(SOCKET_ENV).filter(|p| !p.is_empty()) {
+        return Some(path.into());
+    }
+    let runtime = env("XDG_RUNTIME_DIR").filter(|p| !p.is_empty())?;
+    let runtime = std::path::PathBuf::from(runtime);
+    if !runtime.is_absolute() {
+        return None;
+    }
+    Some(runtime.join("scrivano").join(SOCKET_FILE))
+}
+
+/// [`socket_path_from`] with the process environment.
+pub fn socket_path() -> Option<std::path::PathBuf> {
+    socket_path_from(|key| std::env::var_os(key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CODE: &str = "abc-defg-hij";
+
+    fn line(json: &str) -> Result<ExtensionMessage, ProtocolError> {
+        decode_extension_message(json.as_bytes())
+    }
+
+    fn roundtrip(message: ExtensionMessage) {
+        let text = encode_extension_message(&message);
+        assert!(text.contains("\"protocol_version\":1"), "{text}");
+        assert_eq!(line(&text).expect("decodes"), message);
+    }
+
+    #[test]
+    fn every_extension_message_roundtrips() {
+        roundtrip(ExtensionMessage::Hello {
+            extension_version: "0.1.0".into(),
+        });
+        roundtrip(ExtensionMessage::GetStatus {});
+        roundtrip(ExtensionMessage::MeetingStarted {
+            meet_code: CODE.into(),
+            title: Some("Weekly sync".into()),
+            url: "https://meet.google.com/abc-defg-hij".into(),
+            started_at: 1_765_800_000_000,
+        });
+        roundtrip(ExtensionMessage::Participants {
+            meet_code: CODE.into(),
+            names: vec!["Laura Pérez".into(), "Ana".into()],
+        });
+        roundtrip(ExtensionMessage::SpeakerChanged {
+            meet_code: CODE.into(),
+            name: None,
+            at: 1,
+        });
+        roundtrip(ExtensionMessage::MeetingEnded {
+            meet_code: CODE.into(),
+            at: 2,
+        });
+    }
+
+    #[test]
+    fn wire_format_is_tagged_snake_case() {
+        let text = encode_extension_message(&ExtensionMessage::SpeakerChanged {
+            meet_code: CODE.into(),
+            name: Some("Laura".into()),
+            at: 5,
+        });
+        let value: Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(value["type"], "speaker_changed");
+        assert_eq!(value["name"], "Laura");
+        let status = encode_app_message(&AppMessage::Status(Status::app_not_running()));
+        let value: Value = serde_json::from_str(&status).expect("json");
+        assert_eq!(value["type"], "status");
+        assert_eq!(value["reason"], "app_not_running");
+        assert_eq!(value["app_running"], false);
+    }
+
+    #[test]
+    fn app_messages_roundtrip() {
+        for message in [
+            AppMessage::Status(Status {
+                app_running: true,
+                recording: true,
+                auto_record_enabled: false,
+                reason: None,
+            }),
+            AppMessage::Status(Status::app_not_running()),
+            AppMessage::error(ErrorCode::RateLimited, "slow down"),
+        ] {
+            let text = encode_app_message(&message);
+            assert_eq!(
+                decode_app_message(text.as_bytes()).expect("decodes"),
+                message
+            );
+        }
+    }
+
+    #[test]
+    fn version_and_type_are_enforced() {
+        assert_eq!(
+            line(r#"{"type":"get_status"}"#),
+            Err(ProtocolError::UnsupportedVersion(None))
+        );
+        assert_eq!(
+            line(r#"{"protocol_version":2,"type":"get_status"}"#),
+            Err(ProtocolError::UnsupportedVersion(Some(2)))
+        );
+        assert_eq!(
+            line(r#"{"protocol_version":"1","type":"get_status"}"#).map_err(|e| e.code()),
+            Err(ErrorCode::UnsupportedVersion)
+        );
+        for bad in [
+            r#"{"protocol_version":1,"type":"launch_missiles"}"#,
+            r#"{"protocol_version":1}"#,
+            r#"{"protocol_version":1,"type":"get_status","extra":1}"#,
+            r#"{"protocol_version":1,"type":"meeting_ended","meet_code":"abc-defg-hij","at":"x"}"#,
+            r#"[1,2]"#,
+            "not json",
+            "",
+        ] {
+            assert_eq!(
+                line(bad).map_err(|e| e.code()),
+                Err(ErrorCode::InvalidMessage),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn meet_codes_are_checked() {
+        assert!(is_meet_code("abc-defg-hij"));
+        for bad in [
+            "abc-defg-hi",
+            "ABC-defg-hij",
+            "abc_defg_hij",
+            "abc-defg-hij-x",
+            "",
+            "ábc-defg-hij",
+        ] {
+            assert!(!is_meet_code(bad), "{bad}");
+        }
+        let started = |code: &str, url: &str| ExtensionMessage::MeetingStarted {
+            meet_code: code.into(),
+            title: None,
+            url: url.into(),
+            started_at: 1,
+        };
+        assert!(started(CODE, "https://meet.google.com/abc-defg-hij")
+            .validate()
+            .is_ok());
+        assert!(started("x", "https://meet.google.com/x")
+            .validate()
+            .is_err());
+        assert!(started(CODE, "https://evil.example/abc-defg-hij")
+            .validate()
+            .is_err());
+        assert!(started(CODE, "http://meet.google.com/abc-defg-hij")
+            .validate()
+            .is_err());
+    }
+
+    #[test]
+    fn string_bounds_are_exact() {
+        let name = |n: usize| ExtensionMessage::SpeakerChanged {
+            meet_code: CODE.into(),
+            name: Some("é".repeat(n)),
+            at: 1,
+        };
+        assert!(name(MAX_NAME_CHARS).validate().is_ok());
+        assert!(name(MAX_NAME_CHARS + 1).validate().is_err());
+        let title = |n: usize| ExtensionMessage::MeetingStarted {
+            meet_code: CODE.into(),
+            title: Some("t".repeat(n)),
+            url: format!("{MEET_URL_PREFIX}{CODE}"),
+            started_at: 1,
+        };
+        assert!(title(MAX_TITLE_CHARS).validate().is_ok());
+        assert!(title(MAX_TITLE_CHARS + 1).validate().is_err());
+        let url = ExtensionMessage::MeetingStarted {
+            meet_code: CODE.into(),
+            title: None,
+            url: format!("{MEET_URL_PREFIX}{}", "a".repeat(MAX_URL_CHARS)),
+            started_at: 1,
+        };
+        assert!(url.validate().is_err());
+        let version = ExtensionMessage::Hello {
+            extension_version: "1".repeat(MAX_EXTENSION_VERSION_CHARS + 1),
+        };
+        assert!(version.validate().is_err());
+    }
+
+    #[test]
+    fn names_reject_control_characters_and_blanks() {
+        for bad in ["", "   ", "Ana\u{0}", "Ana\nBob", "\u{1b}[31m"] {
+            let message = ExtensionMessage::SpeakerChanged {
+                meet_code: CODE.into(),
+                name: Some(bad.into()),
+                at: 1,
+            };
+            assert!(message.validate().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn participant_lists_are_bounded_and_deduplicated() {
+        let list = |n: usize| ExtensionMessage::Participants {
+            meet_code: CODE.into(),
+            names: (0..n).map(|i| format!("P{i}")).collect(),
+        };
+        assert!(list(MAX_PARTICIPANTS).validate().is_ok());
+        assert!(list(MAX_PARTICIPANTS + 1).validate().is_err());
+        let decoded = line(
+            r#"{"protocol_version":1,"type":"participants","meet_code":"abc-defg-hij","names":[" Ana ","Ana","Bob"]}"#,
+        )
+        .expect("valid");
+        assert_eq!(
+            decoded,
+            ExtensionMessage::Participants {
+                meet_code: CODE.into(),
+                names: vec!["Ana".into(), "Bob".into()],
+            }
+        );
+    }
+
+    #[test]
+    fn timestamps_are_bounded() {
+        let ended = |at: u64| ExtensionMessage::MeetingEnded {
+            meet_code: CODE.into(),
+            at,
+        };
+        assert!(ended(0).validate().is_err());
+        assert!(ended(MAX_TIMESTAMP_MS).validate().is_ok());
+        assert!(ended(MAX_TIMESTAMP_MS + 1).validate().is_err());
+        assert!(line(
+            r#"{"protocol_version":1,"type":"meeting_ended","meet_code":"abc-defg-hij","at":-5}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn oversized_lines_are_rejected_before_parsing() {
+        let big = vec![b' '; MAX_LINE_BYTES + 1];
+        assert_eq!(
+            decode_extension_message(&big),
+            Err(ProtocolError::TooLarge(MAX_LINE_BYTES + 1))
+        );
+        assert_eq!(ProtocolError::TooLarge(1).code(), ErrorCode::TooLarge);
+    }
+
+    #[test]
+    fn error_messages_are_truncated() {
+        let AppMessage::Error { message, .. } =
+            AppMessage::error(ErrorCode::Internal, "x".repeat(1000))
+        else {
+            panic!("error expected");
+        };
+        assert_eq!(message.chars().count(), MAX_ERROR_MESSAGE_CHARS);
+    }
+
+    #[test]
+    fn socket_path_needs_an_absolute_runtime_dir() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |key: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| std::ffi::OsString::from(v))
+            }
+        };
+        assert_eq!(
+            socket_path_from(env(&[("XDG_RUNTIME_DIR", "/run/user/1000")])),
+            Some("/run/user/1000/scrivano/bridge.sock".into())
+        );
+        assert_eq!(
+            socket_path_from(env(&[("XDG_RUNTIME_DIR", "/run/user/1000/snap.scrivano")])),
+            Some("/run/user/1000/snap.scrivano/scrivano/bridge.sock".into())
+        );
+        assert_eq!(socket_path_from(env(&[])), None);
+        assert_eq!(
+            socket_path_from(env(&[("XDG_RUNTIME_DIR", "relative")])),
+            None
+        );
+        assert_eq!(
+            socket_path_from(env(&[
+                ("XDG_RUNTIME_DIR", "/run/user/1000"),
+                (SOCKET_ENV, "/tmp/x.sock")
+            ])),
+            Some("/tmp/x.sock".into())
+        );
+    }
+}

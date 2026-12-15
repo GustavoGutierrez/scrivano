@@ -32,6 +32,8 @@ cargo build --release --features "audio-playback tray-icon vulkan"
 # The integrated AI runs llama.cpp in its own process (scrivano-llm), so the app never
 # links a second copy of ggml. Vulkan with automatic CPU fallback.
 cargo build --release -p scrivano-llm --features vulkan
+# Native messaging host of the browser extension (tiny, no GPU or audio dependencies).
+cargo build --release -p scrivano-bridge
 
 # Step 2: Prepare snap directory
 echo ""
@@ -41,6 +43,8 @@ mkdir -p snap/wrapper
 cp target/release/scrivano snap/dist-bin/
 # The app looks for the AI engine next to its own executable.
 cp target/release/scrivano-llm snap/dist-bin/
+# Browser extension host, exposed as the `bridge` app (/snap/bin/scrivano.bridge).
+cp target/release/scrivano-bridge snap/dist-bin/
 chmod +x snap/wrapper/scrivano-wrapper
 # Model weights are not bundled: the app downloads them on demand.
 

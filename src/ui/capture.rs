@@ -767,6 +767,11 @@ impl App {
             return;
         };
         self.session = Some(session);
+        // The browser bridge attaches a current Meet call to this recording (no-op while
+        // integration is off).
+        self.bridge
+            .shared
+            .capture_started(session, &session_id, self.bridge_auto_for.take());
         self.capture = Some(LiveCapture {
             metered,
             session_dir: session_dir.clone(),
@@ -952,12 +957,19 @@ impl App {
         };
         if let Some(id) = self.session.take() {
             self.hub.abandon(id);
+            self.bridge.shared.capture_ended(id);
         }
         let dir = capture.session_dir.clone();
         let session_id = capture.details.session_id.clone();
         std::thread::spawn(move || {
             drop(capture.metered.engine.finish());
             remove_session(&dir, &session_id);
+            // Meeting details (participant names) of a discarded recording go too.
+            if let Ok(db) = Database::open(&db_path()) {
+                if let Err(e) = crate::meeting::delete_session(db.conn(), &session_id) {
+                    eprintln!("[capture] no se pudieron borrar los datos de la reunión: {e}");
+                }
+            }
         });
     }
 
@@ -1000,6 +1012,7 @@ impl App {
             return;
         };
         self.session = None;
+        self.bridge.shared.capture_ended(id);
         self.write_error_reported = false;
         self.select_newest_pending = true;
         self.spawn_job(

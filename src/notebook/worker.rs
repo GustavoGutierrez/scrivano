@@ -672,6 +672,7 @@ fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), 
         }
     }
     let merged = merge_segments(found);
+    let speakers = meeting_speakers(db, recording_id, &merged);
     let rows: Vec<NewSegment<'_>> = if tracks.is_empty() {
         legacy
             .iter()
@@ -686,18 +687,40 @@ fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), 
     } else {
         merged
             .iter()
-            .map(|s| NewSegment {
+            .zip(&speakers)
+            .map(|(s, name)| NewSegment {
                 start_sec: s.start_sec,
                 end_sec: s.end_sec,
                 text: &s.text,
                 track: Some(s.track.key()),
-                speaker_label: Some(s.track.speaker_label()),
+                speaker_label: Some(crate::meeting::speaker_label_for(
+                    s.track,
+                    s.track.speaker_label(),
+                    name.as_deref(),
+                )),
             })
             .collect()
     };
     db.replace_segments(recording_id, &rows).map_err(db_error)?;
     write_transcript_mirror(db, recording_id).map_err(db_error)?;
     Ok(())
+}
+
+/// Participant names for `segments` from the Meet speaker timeline of the recording (one
+/// entry per segment; `None` keeps the channel label). Recordings without a timeline —
+/// no browser extension, older recordings — and any error give `None` for every segment.
+fn meeting_speakers(
+    db: &Database,
+    recording_id: i64,
+    segments: &[TrackSegment],
+) -> Vec<Option<String>> {
+    let timeline =
+        crate::meeting::timeline_of_recording(db.conn(), recording_id).unwrap_or_else(|e| {
+            eprintln!("[worker] no se pudo leer la línea de turnos de la reunión: {e}");
+            Vec::new()
+        });
+    let spans: Vec<(f64, f64)> = segments.iter().map(|s| (s.start_sec, s.end_sec)).collect();
+    crate::meeting::assign_speakers(&spans, &timeline)
 }
 
 /// Transcribes one track's speech, window by window (see [`crate::speech_regions`]): no
@@ -1960,5 +1983,57 @@ mod tests {
             with_lang(Lang::Es, || activity.label()),
             "Creando «Tareas» con la IA local…"
         );
+    }
+
+    use crate::capture::TrackKind;
+
+    fn track_seg(track: TrackKind, start: f64, end: f64) -> TrackSegment {
+        TrackSegment {
+            track,
+            start_sec: start,
+            end_sec: end,
+            text: "x".into(),
+        }
+    }
+
+    /// FR-0: without the browser extension (no meeting rows) every label stays as today.
+    #[test]
+    fn without_a_meeting_timeline_speakers_keep_channel_labels() {
+        let (_dir, db, id) = setup();
+        let segments = [
+            track_seg(TrackKind::System, 0.0, 2.0),
+            track_seg(TrackKind::Mic, 1.0, 3.0),
+        ];
+        assert_eq!(meeting_speakers(&db, id, &segments), vec![None, None]);
+        // A linked capture session without meeting data changes nothing either.
+        db.insert_recording_session("s-none", "/r/s")
+            .expect("session");
+        db.link_session_to_recording("s-none", id).expect("link");
+        assert_eq!(meeting_speakers(&db, id, &segments), vec![None, None]);
+    }
+
+    #[test]
+    fn meeting_timeline_names_system_segments_only() {
+        let (_dir, db, id) = setup();
+        db.insert_recording_session("s-meet", "/r/s")
+            .expect("session");
+        db.link_session_to_recording("s-meet", id).expect("link");
+        crate::meeting::insert_speaker_event(db.conn(), "s-meet", 0.0, Some("Laura"))
+            .expect("event");
+        crate::meeting::insert_speaker_event(db.conn(), "s-meet", 5.0, Some("Ana")).expect("event");
+        let segments = [
+            track_seg(TrackKind::System, 0.5, 4.0),
+            track_seg(TrackKind::Mic, 1.0, 3.0),
+            track_seg(TrackKind::System, 5.5, 8.0),
+        ];
+        let names = meeting_speakers(&db, id, &segments);
+        let labels: Vec<&str> = segments
+            .iter()
+            .zip(&names)
+            .map(|(s, n)| {
+                crate::meeting::speaker_label_for(s.track, s.track.speaker_label(), n.as_deref())
+            })
+            .collect();
+        assert_eq!(labels, vec!["Laura", "Micrófono", "Ana"]);
     }
 }

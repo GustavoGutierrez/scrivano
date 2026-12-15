@@ -76,15 +76,18 @@ pub enum CheckGroup {
     Transcription,
     Storage,
     Ai,
+    /// Browser extension (only shown while the integration is turned on).
+    Browser,
 }
 
 impl CheckGroup {
-    pub const ALL: [CheckGroup; 5] = [
+    pub const ALL: [CheckGroup; 6] = [
         CheckGroup::Permissions,
         CheckGroup::Sound,
         CheckGroup::Transcription,
         CheckGroup::Storage,
         CheckGroup::Ai,
+        CheckGroup::Browser,
     ];
 
     pub fn label(self) -> &'static str {
@@ -94,6 +97,10 @@ impl CheckGroup {
             CheckGroup::Transcription => tr!(es: "Transcripción", en: "Transcription"),
             CheckGroup::Storage => tr!(es: "Almacenamiento", en: "Storage"),
             CheckGroup::Ai => tr!(es: "IA opcional", en: "Optional AI"),
+            CheckGroup::Browser => tr!(
+                es: "Integración con el navegador",
+                en: "Browser integration"
+            ),
         }
     }
 }
@@ -116,6 +123,8 @@ pub enum CheckId {
     Ai,
     /// Where API keys and sign-in sessions are kept (remote providers only).
     Credentials,
+    /// Connection with the browser extension (only while integration is on).
+    BrowserBridge,
 }
 
 /// What the fix button of a check does.
@@ -137,6 +146,8 @@ pub enum FixAction {
     OpenOllamaDownload,
     /// Go to Ajustes → IA (download a text model, choose the provider).
     OpenAiSettings,
+    /// Go to Ajustes → Sistema → "Integración con el navegador".
+    OpenBrowserIntegration,
 }
 
 /// One line of the environment report.
@@ -577,6 +588,38 @@ pub struct HealthConfig {
     pub ollama_port: u16,
     /// The chosen AI provider.
     pub ai: AiTarget,
+    /// Browser integration state; `None` while it is turned off (no check is shown).
+    pub bridge: Option<BridgeHealth>,
+}
+
+/// Whether the bridge socket is listening.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BridgeListenerHealth {
+    Listening,
+    /// Could not start; technical reason.
+    Failed(String),
+}
+
+/// Whether browsers know where the native host is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BridgeManifestHealth {
+    /// Installed for these browsers.
+    Installed(Vec<String>),
+    /// A supported browser exists but has no (or an outdated) manifest.
+    Missing,
+    /// No supported browser profile was found.
+    NoBrowser,
+    /// Inside a snap the browser folders cannot be read.
+    CannotCheck,
+}
+
+/// What the browser integration check needs (computed by the app).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BridgeHealth {
+    pub listener: BridgeListenerHealth,
+    pub manifests: BridgeManifestHealth,
+    /// The extension talked to Scrivano during this session.
+    pub extension_seen: bool,
 }
 
 // ── Evaluation (pure) ────────────────────────────────────────────────────────
@@ -647,6 +690,10 @@ pub fn run_checks(probe: &dyn HealthProbe, config: &HealthConfig) -> HealthRepor
                 .and_then(|_| probe.plug_connected(KEYRING_PLUG));
             checks.push(credentials_check(probe.credential_store(), plug));
         }
+    }
+
+    if let Some(bridge) = &config.bridge {
+        checks.push(bridge_check(bridge));
     }
 
     HealthReport {
@@ -1282,6 +1329,89 @@ fn credentials_check(store: CredentialProbe, plug: Option<bool>) -> Check {
     }
 }
 
+/// Browser integration (optional: never counts as a problem, never blocks anything).
+pub fn bridge_check(bridge: &BridgeHealth) -> Check {
+    let base = Check {
+        id: CheckId::BrowserBridge,
+        group: CheckGroup::Browser,
+        status: CheckStatus::Ok,
+        title: tr!(es: "Extensión del navegador", en: "Browser extension").to_string(),
+        detail: String::new(),
+        optional: true,
+        fix: Some(FixAction::OpenBrowserIntegration),
+        technical: None,
+    };
+    if let BridgeListenerHealth::Failed(reason) = &bridge.listener {
+        return Check {
+            status: CheckStatus::Warning,
+            detail: tr!(
+                es: "Scrivano no pudo abrir la conexión con el navegador. Grabar y transcribir \
+                     funciona igual; solo faltan los datos de las reuniones de Meet.",
+                en: "Scrivano could not open the connection with the browser. Recording and \
+                     transcription work the same; only the Meet meeting details are missing."
+            )
+            .to_string(),
+            technical: Some(reason.clone()),
+            ..base
+        };
+    }
+    match (&bridge.manifests, bridge.extension_seen) {
+        (BridgeManifestHealth::Missing, _) => Check {
+            status: CheckStatus::Warning,
+            detail: tr!(
+                es: "El navegador todavía no sabe cómo hablar con Scrivano. Pulsa «Instalar \
+                     en mis navegadores» en Ajustes, sección Sistema.",
+                en: "The browser doesn't know how to reach Scrivano yet. Press \"Install for my \
+                     browsers\" in Settings, System section."
+            )
+            .to_string(),
+            ..base
+        },
+        (BridgeManifestHealth::NoBrowser, _) => Check {
+            status: CheckStatus::Warning,
+            detail: tr!(
+                es: "No se encontró Google Chrome, Chromium, Brave ni Microsoft Edge.",
+                en: "Google Chrome, Chromium, Brave or Microsoft Edge was not found."
+            )
+            .to_string(),
+            ..base
+        },
+        (_, true) => Check {
+            detail: tr!(
+                es: "La extensión está conectada: las reuniones de Meet se guardan con sus \
+                     participantes.",
+                en: "The extension is connected: Meet meetings are saved with their \
+                     participants."
+            )
+            .to_string(),
+            fix: None,
+            ..base
+        },
+        (BridgeManifestHealth::CannotCheck, false) => Check {
+            status: CheckStatus::Unknown,
+            detail: tr!(
+                es: "Desde el snap no se puede comprobar el navegador. Si ya copiaste la \
+                     conexión, abre una reunión de Meet con la extensión instalada.",
+                en: "The browser can't be checked from inside the snap. If you already copied \
+                     the connection, open a Meet call with the extension installed."
+            )
+            .to_string(),
+            ..base
+        },
+        (BridgeManifestHealth::Installed(_), false) => Check {
+            status: CheckStatus::Warning,
+            detail: tr!(
+                es: "La extensión todavía no se ha conectado. Instálala en el navegador y abre \
+                     una reunión de Meet.",
+                en: "The extension hasn't connected yet. Install it in the browser and open a \
+                     Meet call."
+            )
+            .to_string(),
+            ..base
+        },
+    }
+}
+
 // ── Real probe ───────────────────────────────────────────────────────────────
 
 /// Probe of the real system. Every external call has a timeout.
@@ -1575,7 +1705,96 @@ mod tests {
             ollama_host: "localhost".to_string(),
             ollama_port: 11434,
             ai: AiTarget::Ollama,
+            bridge: None,
         }
+    }
+
+    /// FR-0: with integration off there is no browser check at all (no nag).
+    #[test]
+    fn no_browser_check_while_integration_is_off() {
+        let report = run_checks(&fake("ok"), &config());
+        assert!(report.get(CheckId::BrowserBridge).is_none());
+        assert_eq!(report.group(CheckGroup::Browser).count(), 0);
+    }
+
+    #[test]
+    fn browser_check_is_optional_and_explains_each_state() {
+        let with = |listener, manifests, seen| HealthConfig {
+            bridge: Some(BridgeHealth {
+                listener,
+                manifests,
+                extension_seen: seen,
+            }),
+            ..config()
+        };
+        let ok = run_checks(
+            &fake("ok"),
+            &with(
+                BridgeListenerHealth::Listening,
+                BridgeManifestHealth::Installed(vec!["Chromium".into()]),
+                true,
+            ),
+        );
+        let check = ok.get(CheckId::BrowserBridge).expect("check");
+        assert_eq!(check.status, CheckStatus::Ok);
+        assert_eq!(check.group, CheckGroup::Browser);
+        let cases = [
+            (
+                BridgeListenerHealth::Failed("denied".into()),
+                BridgeManifestHealth::Installed(vec![]),
+                true,
+                CheckStatus::Warning,
+            ),
+            (
+                BridgeListenerHealth::Listening,
+                BridgeManifestHealth::Missing,
+                false,
+                CheckStatus::Warning,
+            ),
+            (
+                BridgeListenerHealth::Listening,
+                BridgeManifestHealth::NoBrowser,
+                false,
+                CheckStatus::Warning,
+            ),
+            (
+                BridgeListenerHealth::Listening,
+                BridgeManifestHealth::Installed(vec![]),
+                false,
+                CheckStatus::Warning,
+            ),
+            (
+                BridgeListenerHealth::Listening,
+                BridgeManifestHealth::CannotCheck,
+                false,
+                CheckStatus::Unknown,
+            ),
+            (
+                BridgeListenerHealth::Listening,
+                BridgeManifestHealth::CannotCheck,
+                true,
+                CheckStatus::Ok,
+            ),
+        ];
+        let baseline = run_checks(&fake("ok"), &config()).problem_count();
+        for (listener, manifests, seen, expected) in cases {
+            let report = run_checks(&fake("ok"), &with(listener, manifests, seen));
+            let check = report.get(CheckId::BrowserBridge).expect("check");
+            assert_eq!(check.status, expected);
+            assert!(check.optional && !check.detail.is_empty());
+            assert_eq!(
+                report.problem_count(),
+                baseline,
+                "never counts as a problem"
+            );
+        }
+        let failed = bridge_check(&BridgeHealth {
+            listener: BridgeListenerHealth::Failed("denied".into()),
+            manifests: BridgeManifestHealth::Missing,
+            extension_seen: false,
+        });
+        assert_eq!(failed.technical.as_deref(), Some("denied"));
+        assert_eq!(failed.fix, Some(FixAction::OpenBrowserIntegration));
     }
 
     fn embedded(installed: bool, cpu_only: bool) -> HealthConfig {

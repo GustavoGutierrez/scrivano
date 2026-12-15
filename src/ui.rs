@@ -40,6 +40,8 @@ mod about;
 #[path = "ui/actions.rs"]
 mod actions;
 mod audio_export;
+#[path = "ui/browser.rs"]
+mod browser;
 #[path = "ui/capture.rs"]
 mod capture;
 #[path = "ui/components.rs"]
@@ -334,6 +336,12 @@ pub struct App {
     ollama_port_text: String,
     // ── Recording control (shared with the tray and a second launch) ──────────
     hub: Arc<ControlHub>,
+    /// Browser extension bridge (Google Meet). Optional: idle while integration is off.
+    bridge: crate::bridge::Bridge,
+    /// Meet code of the automatic start in progress (read by `begin_capture`).
+    bridge_auto_for: Option<String>,
+    /// Result of installing or removing the browser connection (Ajustes → Sistema).
+    bridge_install: browser::BridgeInstallView,
     /// Session of `capture` in the hub.
     session: Option<SessionId>,
     /// Hidden by the close policy (only while the tray icon is verified visible).
@@ -479,6 +487,8 @@ impl App {
         );
         let machine = models_ui::detect_machine_in_background(&cc.egui_ctx);
         let keymap = crate::shortcuts::Keymap::from_settings(&settings.shortcuts);
+        // Optional: with integration off it only holds the settings (no socket, no thread).
+        let bridge = browser::new_bridge(&hub, &settings);
         let mut app = Self {
             speech,
             models,
@@ -572,6 +582,9 @@ impl App {
             onboarding,
             mic_test: None,
             ollama_port_text,
+            bridge,
+            bridge_auto_for: None,
+            bridge_install: browser::BridgeInstallView::default(),
             hub,
             session: None,
             window_hidden: false,

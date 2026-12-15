@@ -1,0 +1,65 @@
+{
+  "EXT_NAME": {
+    "message": "Scrivano for Google Meet"
+  },
+  "EXT_NAME_SHORT": {
+    "message": "Scrivano"
+  },
+  "EXT_DESCRIPTION": {
+    "message": "Connects Google Meet to the Scrivano desktop app: meeting title, participants and who speaks. Local only, no audio."
+  },
+  "NOTICE_RECORDING": {
+    "message": "Scrivano is recording this call. Let the participants know."
+  },
+  "NOTICE_DISMISS": {
+    "message": "Got it"
+  },
+  "POPUP_APP": {
+    "message": "Scrivano"
+  },
+  "POPUP_RECORDING": {
+    "message": "Recording"
+  },
+  "POPUP_AUTO": {
+    "message": "Automatic recording"
+  },
+  "POPUP_SPEAKERS": {
+    "message": "Speaker detection"
+  },
+  "POPUP_PRIVACY": {
+    "message": "Nothing leaves your computer: the extension only talks to Scrivano."
+  },
+  "VALUE_RUNNING": {
+    "message": "Connected"
+  },
+  "VALUE_NOT_RUNNING": {
+    "message": "Not available"
+  },
+  "VALUE_YES": {
+    "message": "Yes"
+  },
+  "VALUE_NO": {
+    "message": "No"
+  },
+  "VALUE_ON": {
+    "message": "On"
+  },
+  "VALUE_OFF": {
+    "message": "Off"
+  },
+  "VALUE_NO_CALL": {
+    "message": "No call open"
+  },
+  "VALUE_WORKING": {
+    "message": "Working"
+  },
+  "VALUE_UNAVAILABLE": {
+    "message": "Start and end only"
+  },
+  "HINT_HOST_MISSING": {
+    "message": "The connection with Scrivano isn't installed. In Scrivano, go to Settings > System > Browser integration and press \"Install for my browsers\"."
+  },
+  "HINT_APP_NOT_RUNNING": {
+    "message": "Open Scrivano and turn on Settings > System > Browser integration."
+  }
+}

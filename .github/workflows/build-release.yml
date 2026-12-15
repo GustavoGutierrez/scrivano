@@ -12,6 +12,9 @@ on:
 
 jobs:
   build:
+    # Releases of the browser extension (tags `extension-v*`, extension-release.yml)
+    # are not app releases.
+    if: ${{ !startsWith(github.event.release.tag_name || inputs.tag || '', 'extension-v') }}
     strategy:
       fail-fast: false
       matrix:
@@ -84,6 +87,11 @@ jobs:
         run: |
           cargo build --release --features "audio-playback" --target ${{ matrix.target }}
 
+      # Native messaging host of the browser extension. The connector is Linux-only.
+      - name: Build browser extension host
+        if: startsWith(matrix.target, 'x86_64-unknown-linux')
+        run: cargo build --release -p scrivano-bridge --target ${{ matrix.target }}
+
       - name: Package binary
         shell: bash
         run: |
@@ -92,6 +100,9 @@ jobs:
             cp target/${{ matrix.target }}/release/scrivano.exe release/
           else
             cp target/${{ matrix.target }}/release/scrivano release/
+          fi
+          if [ -f target/${{ matrix.target }}/release/scrivano-bridge ]; then
+            cp target/${{ matrix.target }}/release/scrivano-bridge release/
           fi
 
       - name: Upload artifact
@@ -123,6 +134,9 @@ jobs:
           if [ -f "scrivano-x86_64-unknown-linux-gnu/scrivano" ]; then
             cp scrivano-x86_64-unknown-linux-gnu/scrivano scrivano-linux-x86_64
           fi
+          if [ -f "scrivano-x86_64-unknown-linux-gnu/scrivano-bridge" ]; then
+            cp scrivano-x86_64-unknown-linux-gnu/scrivano-bridge scrivano-bridge-linux-x86_64
+          fi
           # macOS
           if [ -f "scrivano-aarch64-apple-darwin/scrivano" ]; then
             cp scrivano-aarch64-apple-darwin/scrivano scrivano-macos-arm64
@@ -132,7 +146,9 @@ jobs:
         if: success()
         uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/scrivano-linux-x86_64
+          files: |
+            artifacts/scrivano-linux-x86_64
+            artifacts/scrivano-bridge-linux-x86_64
           tag_name: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag || github.ref_name }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
