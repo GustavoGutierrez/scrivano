@@ -1,3 +1,4 @@
+import legal from "./legal-en";
 import type { Dictionary } from "./types";
 
 /** English copy. Must match the shape of `es.ts` exactly. */
@@ -28,6 +29,7 @@ const en: Dictionary = {
     gallery: "Screenshots",
     download: "Download",
     faq: "FAQ",
+    extension: "Extension",
     install: "Install",
   },
   hero: {
@@ -255,6 +257,42 @@ const en: Dictionary = {
       "Disk: about 0.6 GB for the recommended transcription model, plus 1.3 to 5 GB for an AI model if you want notes.",
     ],
   },
+  extension: {
+    kicker: "Google Meet extension",
+    title: "Your Meet meetings, with names attached.",
+    lead: "Scrivano for Google Meet is an optional extension that adds the meeting title, the participants and who spoke to your Meet recordings. Scrivano works the same without it.",
+    points: [
+      {
+        title: "Title and participants",
+        body: "Meet meetings are saved with their title and the participants' names.",
+      },
+      {
+        title: "Who spoke",
+        body: "The transcript shows which participant was speaking at each moment.",
+      },
+      {
+        title: "Records with the call, if you want",
+        body: "Optionally, Scrivano starts recording when the Meet call starts and stops when it ends. It is off by default.",
+      },
+      {
+        title: "Records nothing, no internet",
+        body: "The extension records no audio: Scrivano does that. It only talks to the Scrivano app on your computer and makes no network requests.",
+      },
+    ],
+    stepsTitle: "How to install it",
+    steps: [
+      "Install Scrivano or update it to the latest version.",
+      "Install the extension from the Chrome Web Store in Google Chrome, Chromium, Brave or Microsoft Edge.",
+      "In Scrivano, open Settings → System and, under “Browser integration”, check “Connect with the browser extension” and save the changes. Then click “Install for my browsers” to install the connector, and restart the browser if it was open. In the snap, Scrivano shows you a command to paste into a terminal.",
+    ],
+    platform: "The connector is available on Linux, for Google Chrome, Chromium, Brave and Microsoft Edge.",
+    store: "Install from the Chrome Web Store",
+    soon: "Coming soon to the Chrome Web Store",
+    consent: "Always tell the participants before you record a meeting.",
+    privacyLink: "Extension privacy",
+    shotAlt:
+      "Scrivano settings, System section: the Browser integration card with “Connect with the browser extension” checked, automatic recording for Meet calls, and the “Install for my browsers” button.",
+  },
   faq: {
     kicker: "FAQ",
     title: "Frequently asked questions",
@@ -308,6 +346,7 @@ const en: Dictionary = {
     copyright: "© 2026 Gustavo Gutierrez",
     extensionPrivacy: "Google Meet extension privacy",
   },
+  legal,
   extensionPrivacy: {
     meta: {
       title: "Privacy Policy — Scrivano for Google Meet",

@@ -1,10 +1,12 @@
 import type { Locale } from "@/i18n/config";
 import type { Dictionary } from "@/i18n";
 import { fmt } from "@/i18n";
+import { EXTENSION_SHOT, extensionInstall } from "@/lib/extension";
 import {
   CONNECT_COMMANDS,
   EXTENSION_PRIVACY_PATH,
   INSTALL_COMMAND,
+  LEGAL_PATHS,
   LINKS,
   MACOS_COMMANDS,
   VERSION,
@@ -55,6 +57,7 @@ export function Nav({ locale, t }: Props) {
     ["#features", t.nav.features],
     ["#privacy", t.nav.privacy],
     ["#gallery", t.nav.gallery],
+    ["#extension", t.nav.extension],
     ["#faq", t.nav.faq],
   ];
   return (
@@ -67,7 +70,7 @@ export function Nav({ locale, t }: Props) {
           <Logo alt="" size={44} className="size-10 md:size-11" />
           Scrivano
         </a>
-        <ul className="hidden items-center gap-1 md:flex">
+        <ul className="hidden items-center gap-1 lg:flex">
           {links.map(([href, label]) => (
             <li key={href}>
               <a href={href} className="inline-flex min-h-11 items-center rounded-full px-3 text-sm font-medium hover:bg-surface-2">
@@ -79,7 +82,7 @@ export function Nav({ locale, t }: Props) {
         <LangSwitch
           target={other(locale)}
           label={t.a11y.langSwitch}
-          className="hidden min-h-11 items-center gap-1 rounded-full px-3 text-sm font-medium hover:bg-surface-2 md:inline-flex"
+          className="hidden min-h-11 items-center gap-1 rounded-full px-3 text-sm font-medium hover:bg-surface-2 lg:inline-flex"
         />
         <ThemeToggle toLight={t.a11y.themeToLight} toDark={t.a11y.themeToDark} toSystem={t.a11y.themeToSystem} />
         <a href="#download" aria-label={t.nav.install} className="btn btn-primary min-h-11 min-w-11 px-3 text-sm min-[400px]:px-4">
@@ -216,6 +219,76 @@ export function Privacy({ t }: { t: Dictionary["privacy"] }) {
   );
 }
 
+const EXTENSION_ICONS: IconName[] = ["user", "chat", "mic", "eyeOff"];
+
+/** "Scrivano for Google Meet": what it does, how to install it, and the store button. */
+export function Extension({ locale, t }: Props) {
+  const e = t.extension;
+  const install = extensionInstall();
+  return (
+    <div className="grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,6fr)_minmax(0,6fr)] lg:items-start">
+      <div className="min-w-0">
+        <ul className="grid gap-4 sm:grid-cols-2">
+          {e.points.map((point, i) => (
+            <li key={point.title} className="card p-5">
+              <span className="inline-flex size-10 items-center justify-center rounded-2xl bg-surface-2 text-accent">
+                <Icon name={EXTENSION_ICONS[i]} size={20} />
+              </span>
+              <h3 className="mt-3 text-lg font-bold">{point.title}</h3>
+              <p className="mt-1 text-muted">{point.body}</p>
+            </li>
+          ))}
+        </ul>
+        <div className="card mt-6 p-6 sm:p-8">
+          <h3 className="text-xl font-bold">{e.stepsTitle}</h3>
+          <ol className="mt-4 grid list-decimal gap-3 pl-6 text-muted marker:font-bold marker:text-accent">
+            {e.steps.map((step) => (
+              <li key={step}>{step}</li>
+            ))}
+          </ol>
+          <p className="mt-4 text-sm text-muted">{e.platform}</p>
+          <div className="mt-6 flex flex-wrap items-center gap-3">
+            {install.kind === "link" ? (
+              <ExternalLink href={install.href} className="btn btn-primary" newTabLabel={t.a11y.externalSuffix}>
+                <Icon name="globe" size={18} />
+                {e.store}
+              </ExternalLink>
+            ) : (
+              <button type="button" disabled className="btn btn-secondary cursor-not-allowed opacity-70" data-extension-soon="">
+                <Icon name="globe" size={18} />
+                {e.soon}
+              </button>
+            )}
+            <a
+              href={withBase(`/${locale}${EXTENSION_PRIVACY_PATH}`)}
+              className="inline-flex min-h-11 items-center font-medium text-accent underline underline-offset-4"
+            >
+              {e.privacyLink}
+            </a>
+          </div>
+          <p className="mt-6 flex gap-2 text-sm text-muted">
+            <Icon name="shield" size={18} className="mt-0.5 shrink-0 text-accent" />
+            <span>{e.consent}</span>
+          </p>
+        </div>
+      </div>
+      <figure className="overflow-hidden rounded-3xl border border-line bg-surface shadow-lg shadow-greenblack/5 lg:sticky lg:top-24">
+        <img
+          src={withBase(EXTENSION_SHOT.src1280)}
+          srcSet={`${withBase(EXTENSION_SHOT.src640)} 640w, ${withBase(EXTENSION_SHOT.src1280)} 1280w`}
+          sizes="(min-width: 1024px) 560px, 100vw"
+          alt={e.shotAlt}
+          width={EXTENSION_SHOT.width}
+          height={EXTENSION_SHOT.height}
+          loading="lazy"
+          decoding="async"
+          className="block h-auto w-full"
+        />
+      </figure>
+    </div>
+  );
+}
+
 /** "Versión 2.1.0 · Novedades" under a download button; the link opens the release notes. */
 function VersionLine({ t, className }: { t: Props["t"]; className?: string }) {
   const d = t.download;
@@ -317,6 +390,13 @@ export function Footer({ locale, t, langPath = "/" }: Props & { langPath?: strin
     [LINKS.releases, f.releases, "download"],
     [LINKS.kofi, f.kofi, "coffee"],
   ];
+  const legalLinks: [string, string][] = [
+    [LEGAL_PATHS.privacy, t.legal.links.privacy],
+    [LEGAL_PATHS.dataProcessing, t.legal.links.dataProcessing],
+    [LEGAL_PATHS.cookies, t.legal.links.cookies],
+    [LEGAL_PATHS.terms, t.legal.links.terms],
+    [EXTENSION_PRIVACY_PATH, f.extensionPrivacy],
+  ];
   return (
     <footer className="border-t border-line py-12">
       <div className="container-page grid gap-8 md:grid-cols-[minmax(0,1fr)_auto] md:items-start">
@@ -329,14 +409,20 @@ export function Footer({ locale, t, langPath = "/" }: Props & { langPath?: strin
           <p className="mt-4 text-sm text-muted">
             {f.license} · {f.copyright} · {f.data}
           </p>
-          <p className="mt-2 text-sm text-muted">
-            <a
-              href={withBase(`/${locale}${EXTENSION_PRIVACY_PATH}`)}
-              className="underline underline-offset-4 hover:text-accent"
-            >
-              {f.extensionPrivacy}
-            </a>
-          </p>
+          <nav aria-label={t.legal.nav} className="mt-3">
+            <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted">
+              {legalLinks.map(([path, label]) => (
+                <li key={path}>
+                  <a
+                    href={withBase(`/${locale}${path}`)}
+                    className="inline-flex min-h-6 items-center underline underline-offset-4 hover:text-accent"
+                  >
+                    {label}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </nav>
         </div>
         <nav aria-label={t.a11y.footerNav}>
           <ul className="grid gap-1 sm:grid-cols-2">

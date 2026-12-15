@@ -4,6 +4,8 @@
  *
  * Every claim here must be backed by README.md / README.es.md / snap/snapcraft.yaml.
  */
+import legal from "./legal-es";
+
 /** One section of a legal page: paragraphs, an optional list, and paragraphs after it. */
 export interface PolicySection {
   id: string;
@@ -12,6 +14,10 @@ export interface PolicySection {
   /** List items; `code` is shown as a literal token (a permission, an address) before `text`. */
   items?: readonly { code?: string; text: string }[];
   after?: readonly string[];
+  /** Links after the text: a path inside the locale ("/cookies/") or an allowed external URL. */
+  links?: readonly { href: string; label: string }[];
+  /** Shows the Responsable del Tratamiento (name, city, contact channels) after `body`. */
+  controller?: boolean;
 }
 
 const es = {
@@ -41,6 +47,7 @@ const es = {
     gallery: "Capturas",
     download: "Descargar",
     faq: "Preguntas",
+    extension: "Extensión",
     install: "Instalar",
   },
   hero: {
@@ -268,6 +275,42 @@ const es = {
       "Disco: unos 0,6 GB para el modelo de transcripción recomendado, más entre 1,3 y 5 GB si quieres un modelo de IA para las notas.",
     ],
   },
+  extension: {
+    kicker: "Extensión para Google Meet",
+    title: "Tus reuniones de Meet, con nombre y apellidos.",
+    lead: "Scrivano para Google Meet es una extensión opcional que completa tus grabaciones de Meet con el título de la reunión, los participantes y quién habló. Scrivano funciona igual sin ella.",
+    points: [
+      {
+        title: "Título y participantes",
+        body: "Las reuniones de Meet se guardan con su título y con los nombres de los participantes.",
+      },
+      {
+        title: "Quién habló",
+        body: "La transcripción muestra qué participante estaba hablando en cada momento.",
+      },
+      {
+        title: "Graba con la llamada, si quieres",
+        body: "Opcionalmente, Scrivano empieza a grabar al empezar la llamada de Meet y termina al acabar. Viene desactivado.",
+      },
+      {
+        title: "No graba ni usa internet",
+        body: "La extensión no graba audio: eso lo hace Scrivano. Solo habla con la aplicación Scrivano de tu equipo y no hace peticiones de red.",
+      },
+    ],
+    stepsTitle: "Cómo instalarla",
+    steps: [
+      "Instala Scrivano o actualízalo a la última versión.",
+      "Instala la extensión desde la Chrome Web Store en Google Chrome, Chromium, Brave o Microsoft Edge.",
+      "En Scrivano, abre Ajustes → Sistema y, en «Integración con el navegador», marca «Conectar con la extensión del navegador» y guarda los cambios. Después pulsa «Instalar en mis navegadores» para instalar el conector y reinicia el navegador si estaba abierto. En el snap, Scrivano te muestra un comando para pegar en una terminal.",
+    ],
+    platform: "El conector está disponible en Linux, para Google Chrome, Chromium, Brave y Microsoft Edge.",
+    store: "Instalar desde Chrome Web Store",
+    soon: "Próximamente en Chrome Web Store",
+    consent: "Avisa siempre a los participantes antes de grabar una reunión.",
+    privacyLink: "Privacidad de la extensión",
+    shotAlt:
+      "Ajustes de Scrivano, sección Sistema (interfaz en inglés): la tarjeta Integración con el navegador con la casilla Conectar con la extensión del navegador marcada, la grabación automática en las llamadas de Meet y el botón Instalar en mis navegadores.",
+  },
   faq: {
     kicker: "Preguntas",
     title: "Preguntas frecuentes",
@@ -321,6 +364,7 @@ const es = {
     copyright: "© 2026 Gustavo Gutierrez",
     extensionPrivacy: "Privacidad de la extensión para Google Meet",
   },
+  legal,
   extensionPrivacy: {
     meta: {
       title: "Política de privacidad — Scrivano para Google Meet",
