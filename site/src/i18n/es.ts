@@ -4,6 +4,16 @@
  *
  * Every claim here must be backed by README.md / README.es.md / snap/snapcraft.yaml.
  */
+/** One section of a legal page: paragraphs, an optional list, and paragraphs after it. */
+export interface PolicySection {
+  id: string;
+  title: string;
+  body: readonly string[];
+  /** List items; `code` is shown as a literal token (a permission, an address) before `text`. */
+  items?: readonly { code?: string; text: string }[];
+  after?: readonly string[];
+}
+
 const es = {
   meta: {
     title: "Scrivano — Tú conversa. Scrivano toma nota.",
@@ -309,6 +319,90 @@ const es = {
     kofi: "Apoyar en Ko-fi",
     data: "Los datos de las capturas son ficticios.",
     copyright: "© 2026 Gustavo Gutierrez",
+    extensionPrivacy: "Privacidad de la extensión para Google Meet",
+  },
+  extensionPrivacy: {
+    meta: {
+      title: "Política de privacidad — Scrivano para Google Meet",
+      description:
+        "Política de privacidad de la extensión Scrivano para Google Meet. Ningún dato sale del equipo: la extensión solo se comunica con la aplicación Scrivano en el mismo ordenador.",
+    },
+    kicker: "Extensión para Chrome",
+    title: "Política de privacidad",
+    product: "Scrivano para Google Meet: extensión del navegador.",
+    effective: "Fecha de entrada en vigor y última actualización:",
+    effectiveDate: "15 de diciembre de 2026",
+    summaryTitle: "Ningún dato sale del equipo.",
+    summary:
+      "La extensión no recopila, envía, vende ni comparte datos personales. No realiza peticiones de red, no tiene analítica, no carga código remoto y no requiere cuenta. Solo se comunica con la aplicación de escritorio Scrivano instalada en el mismo ordenador.",
+    sections: [
+      {
+        id: "reads",
+        title: "Qué lee la extensión",
+        body: [
+          "La extensión solo se ejecuta en Google Meet (meet.google.com), en las páginas de llamada y mientras hay una llamada en curso. Allí lee únicamente:",
+        ],
+        items: [
+          { text: "El código de la reunión (tomado de la dirección) y el título de la reunión que muestra la página." },
+          { text: "Los nombres de los demás participantes que muestra la página." },
+          { text: "Qué participante está hablando y en qué momento." },
+        ],
+        after: [
+          "Nunca lee ni graba audio, vídeo, mensajes del chat, correos electrónicos ni otros sitios web.",
+        ],
+      },
+      {
+        id: "where",
+        title: "Adónde van los datos",
+        body: [
+          "Esta información va únicamente a la aplicación Scrivano del mismo ordenador, mediante Chrome Native Messaging: el navegador inicia el programa auxiliar local de Scrivano, que la entrega a la aplicación a través de una conexión privada que solo puede abrir la cuenta de usuario del propio equipo.",
+          "La extensión no realiza ninguna petición de red, no incluye analítica ni rastreo, no carga código remoto y no utiliza cuentas. Ningún dato llega al desarrollador ni a terceros.",
+          "Si más adelante el usuario decide enviar una transcripción a un proveedor de IA desde Scrivano, los nombres de los participantes que contiene se envían con ella; Scrivano lo indica antes de cada envío.",
+        ],
+      },
+      {
+        id: "stored",
+        title: "Qué se guarda y dónde",
+        body: [
+          "La aplicación Scrivano guarda los datos de la reunión junto con la grabación, en su base de datos local del propio equipo. Desde Scrivano se pueden consultar y eliminar.",
+          "La extensión, por su parte, solo usa el almacenamiento de sesión del navegador (chrome.storage.session), que se mantiene en memoria y se borra al cerrar el navegador. Allí guarda únicamente el estado de la conexión con la aplicación Scrivano (si está en funcionamiento y si está grabando) y si la lectura de la página de Meet funciona correctamente, para mostrarlo en su ventana emergente. No guarda datos personales.",
+        ],
+      },
+      {
+        id: "permissions",
+        title: "Permisos",
+        body: [],
+        items: [
+          { code: "nativeMessaging", text: "para comunicarse con la aplicación Scrivano del mismo ordenador." },
+          { code: "storage", text: "para conservar durante la sesión el estado de conexión que muestra la ventana emergente." },
+          { code: "https://meet.google.com/*", text: "acceso a las páginas de Google Meet para leer los datos de la llamada descritos arriba." },
+        ],
+      },
+      {
+        id: "sharing",
+        title: "Venta y cesión de datos",
+        body: [
+          "Los datos no se venden, no se ceden ni se comparten con terceros, y no se utilizan para publicidad ni para ningún fin ajeno a la función de la extensión.",
+        ],
+      },
+      {
+        id: "recording",
+        title: "Grabación y consentimiento",
+        body: [
+          "La grabación la realiza la aplicación Scrivano, nunca la extensión. La grabación automática está desactivada de forma predeterminada. Mientras Scrivano graba, la extensión muestra en Meet un recordatorio para avisar a los participantes. Obtener su consentimiento cuando la ley lo exija es responsabilidad del usuario.",
+        ],
+      },
+      {
+        id: "deletion",
+        title: "Eliminación de los datos",
+        body: [
+          "Al eliminar definitivamente una grabación en Scrivano se eliminan también sus datos de la reunión y los nombres de los participantes. Al desinstalar la extensión se eliminan sus datos de sesión.",
+        ],
+      },
+    ] as PolicySection[],
+    contactTitle: "Contacto",
+    contact: "Las preguntas sobre esta política pueden plantearse abriendo una incidencia en el repositorio de GitHub:",
+    backHome: "Volver a la página de Scrivano",
   },
   notFound: {
     title: "Página no encontrada",

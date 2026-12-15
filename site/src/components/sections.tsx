@@ -1,7 +1,15 @@
 import type { Locale } from "@/i18n/config";
 import type { Dictionary } from "@/i18n";
 import { fmt } from "@/i18n";
-import { CONNECT_COMMANDS, INSTALL_COMMAND, LINKS, MACOS_COMMANDS, VERSION, withBase } from "@/lib/site";
+import {
+  CONNECT_COMMANDS,
+  EXTENSION_PRIVACY_PATH,
+  INSTALL_COMMAND,
+  LINKS,
+  MACOS_COMMANDS,
+  VERSION,
+  withBase,
+} from "@/lib/site";
 import { CopyCommand } from "./CopyCommand";
 import { ExternalLink } from "./ExternalLink";
 import { GitHubMark, Icon, type IconName } from "./icons";
@@ -15,9 +23,9 @@ interface Props {
   t: Dictionary;
 }
 
-const other = (locale: Locale): Locale => (locale === "es" ? "en" : "es");
+export const other = (locale: Locale): Locale => (locale === "es" ? "en" : "es");
 
-function Logo({
+export function Logo({
   alt,
   size = 36,
   className = "",
@@ -300,7 +308,8 @@ export function Download({ t }: Props) {
   );
 }
 
-export function Footer({ locale, t }: Props) {
+/** Site footer. `langPath` is the current page inside the locale, for the language switch. */
+export function Footer({ locale, t, langPath = "/" }: Props & { langPath?: string }) {
   const f = t.footer;
   const links: [string, string, IconName | "github"][] = [
     [LINKS.repo, f.github, "github"],
@@ -319,6 +328,14 @@ export function Footer({ locale, t }: Props) {
           <p className="mt-3 max-w-md text-muted">{f.tagline}</p>
           <p className="mt-4 text-sm text-muted">
             {f.license} · {f.copyright} · {f.data}
+          </p>
+          <p className="mt-2 text-sm text-muted">
+            <a
+              href={withBase(`/${locale}${EXTENSION_PRIVACY_PATH}`)}
+              className="underline underline-offset-4 hover:text-accent"
+            >
+              {f.extensionPrivacy}
+            </a>
           </p>
         </div>
         <nav aria-label={t.a11y.footerNav}>
@@ -339,6 +356,7 @@ export function Footer({ locale, t }: Props) {
               <LangSwitch
                 target={other(locale)}
                 label={t.a11y.langSwitch}
+                path={langPath}
                 className="inline-flex min-h-11 items-center gap-2 rounded-full px-3 font-medium hover:bg-surface-2"
               />
             </li>
