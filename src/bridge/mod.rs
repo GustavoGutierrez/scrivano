@@ -199,15 +199,13 @@ impl BridgeShared {
                 Effect::SpeakerEvent {
                     session_id,
                     offset_sec,
-                    name,
+                    names,
                 } => self.with_db("speaker change", |db| {
-                    crate::meeting::insert_speaker_event(
-                        db.conn(),
-                        &session_id,
-                        offset_sec,
-                        name.as_deref(),
-                    )
-                    .map(|_| ())
+                    crate::meeting::insert_speaker_event(db.conn(), &session_id, offset_sec, &names)
+                        .map(|_| ())
+                }),
+                Effect::SetSelfName { session_id, name } => self.with_db("self name", |db| {
+                    crate::meeting::set_self_name(db.conn(), &session_id, &name)
                 }),
                 Effect::MeetingEnded { session_id, at_ms } => self.with_db("meeting end", |db| {
                     crate::meeting::set_ended(db.conn(), &session_id, at_ms)
@@ -409,8 +407,23 @@ mod tests {
             .expect("query")
             .expect("stored");
         assert_eq!(meeting.title.as_deref(), Some("Sync"));
+        shared.receive(ExtensionMessage::SpeakersChanged {
+            meet_code: "abc-defg-hij".into(),
+            names: vec!["Ana".into(), "Luis".into()],
+            at: 1,
+        });
+        shared.receive(ExtensionMessage::SelfIdentified {
+            meet_code: "abc-defg-hij".into(),
+            name: "Gus".into(),
+        });
         let events = crate::meeting::speaker_events(db.conn(), "sess").expect("events");
-        assert_eq!(events.len(), 1);
+        assert_eq!(events.len(), 2);
         assert_eq!(events[0].offset_sec, 12.0);
+        assert_eq!(events[0].names, vec!["Ana"]);
+        assert_eq!(events[1].names, vec!["Ana", "Luis"]);
+        let meeting = crate::meeting::meeting_of_session(db.conn(), "sess")
+            .expect("query")
+            .expect("stored");
+        assert_eq!(meeting.self_name.as_deref(), Some("Gus"));
     }
 }

@@ -72,6 +72,7 @@ mod segment_tests {
             start_sec: 0.0,
             end_sec: 5.0,
             text: "Test text".to_string(),
+            ..Default::default()
         };
         assert_eq!(segment.start_sec, 0.0);
         assert_eq!(segment.end_sec, 5.0);
@@ -84,6 +85,7 @@ mod segment_tests {
             start_sec: 10.0,
             end_sec: 15.0,
             text: String::new(),
+            ..Default::default()
         };
         assert!(segment.text.is_empty());
     }
@@ -94,6 +96,7 @@ mod segment_tests {
             start_sec: 3600.0, // 1 hour
             end_sec: 7200.0,   // 2 hours
             text: "Long recording".to_string(),
+            ..Default::default()
         };
         assert_eq!(segment.start_sec, 3600.0);
         assert_eq!(segment.end_sec, 7200.0);

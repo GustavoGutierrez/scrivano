@@ -358,13 +358,14 @@ mod tests {
                 recording: true,
                 auto_record_enabled: false,
                 reason: None,
+                features: vec!["speakers_changed".into()],
             });
             write_line(&mut writer, &encode_app_message(&running), MAX_LINE_BYTES).expect("push");
             let mut received = Vec::new();
             for line in BufReader::new(stream).lines() {
                 let line = line.expect("line");
                 received.push(decode_extension_message(line.as_bytes()).expect("valid"));
-                if received.len() == 2 {
+                if received.len() == 4 {
                     break;
                 }
             }
@@ -376,12 +377,14 @@ mod tests {
             |m| matches!(m, AppMessage::Status(s) if s.app_running),
         );
         assert!(matches!(
-            pushed,
+            &pushed,
             AppMessage::Status(Status {
                 recording: true,
                 ..
             })
         ));
+        // The app's features reach the extension unchanged.
+        assert!(matches!(&pushed, AppMessage::Status(s) if s.features == ["speakers_changed"]));
         // An invalid message between two valid ones never reaches the app.
         stdin
             .write_all(&frame(r#"{"protocol_version":1,"type":"get_status"}"#))
@@ -391,6 +394,13 @@ mod tests {
                 r#"{"protocol_version":1,"type":"speaker_changed","meet_code":"bad","at":1}"#,
             ))
             .expect("write");
+        // The additive messages are relayed like the others.
+        stdin
+            .write_all(&frame(r#"{"protocol_version":1,"type":"speakers_changed","meet_code":"abc-defg-hij","names":["Ana","Luis"],"at":4}"#))
+            .expect("write");
+        stdin
+            .write_all(&frame(r#"{"protocol_version":1,"type":"self_identified","meet_code":"abc-defg-hij","name":"Gus"}"#))
+            .expect("write");
         stdin
             .write_all(&frame(r#"{"protocol_version":1,"type":"meeting_ended","meet_code":"abc-defg-hij","at":5}"#))
             .expect("write");
@@ -399,6 +409,15 @@ mod tests {
             received,
             vec![
                 ExtensionMessage::GetStatus {},
+                ExtensionMessage::SpeakersChanged {
+                    meet_code: "abc-defg-hij".into(),
+                    names: vec!["Ana".into(), "Luis".into()],
+                    at: 4
+                },
+                ExtensionMessage::SelfIdentified {
+                    meet_code: "abc-defg-hij".into(),
+                    name: "Gus".into()
+                },
                 ExtensionMessage::MeetingEnded {
                     meet_code: "abc-defg-hij".into(),
                     at: 5
@@ -431,6 +450,7 @@ mod tests {
                 recording: false,
                 auto_record_enabled: false,
                 reason: None,
+                features: Vec::new(),
             });
             write_line(&mut writer, &encode_app_message(&running), MAX_LINE_BYTES).expect("reply");
             // Keep the connection open until the host is done.

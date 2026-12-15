@@ -334,6 +334,24 @@ pub fn format_decimal(lang: Lang, value: f64, decimals: usize) -> String {
     }
 }
 
+// ---------------------------------------------------------------------------------
+// Lists
+// ---------------------------------------------------------------------------------
+
+/// Names as one list in the active language: `Ana`, `Ana y Luis`, `Ana, Luis y Marta`
+/// (`Ana and Luis`, `Ana, Luis and Marta`). Empty input gives an empty string.
+pub fn join_names(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [only] => (*only).to_string(),
+        [init @ .., last] => format!(
+            "{}{}{last}",
+            init.join(", "),
+            crate::tr!(es: " y ", en: " and ")
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -533,6 +551,23 @@ mod tests {
         let time = date.and_hms_opt(15, 30, 0).expect("valid time");
         assert_eq!(format_date_time(Lang::Es, time), "13/12/2026 · 15:30");
         assert_eq!(format_date_time(Lang::En, time), "Dec 13, 2026 · 15:30");
+    }
+
+    #[test]
+    fn names_are_joined_as_a_list_in_the_language() {
+        let join = |lang, names: &[&str]| with_lang(lang, || join_names(names));
+        assert_eq!(join(Lang::Es, &[]), "");
+        assert_eq!(join(Lang::Es, &["Ana"]), "Ana");
+        assert_eq!(join(Lang::Es, &["Ana", "Luis"]), "Ana y Luis");
+        assert_eq!(
+            join(Lang::Es, &["Ana", "Luis", "Marta"]),
+            "Ana, Luis y Marta"
+        );
+        assert_eq!(join(Lang::En, &["Ana", "Luis"]), "Ana and Luis");
+        assert_eq!(
+            join(Lang::En, &["Ana", "Luis", "Marta"]),
+            "Ana, Luis and Marta"
+        );
     }
 
     #[test]

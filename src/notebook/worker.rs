@@ -616,6 +616,7 @@ fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), 
             recoverable: false,
         })?;
     let tracks = tracks_of_recording(db, recording_id).map_err(db_error)?;
+    let voices = MeetingVoices::of_recording(db, recording_id);
     let mut found: Vec<TrackSegment> = Vec::new();
     let mut legacy: Vec<crate::transcription::TranscriptSegment> = Vec::new();
     let progress = |step: usize, steps: usize, pct: i32| {
@@ -663,16 +664,15 @@ fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), 
                 continue;
             };
             let segments = whisper(&ctx, &audio, language, env, &|pct| progress(i, steps, pct))?;
-            found.extend(segments.into_iter().map(|s| TrackSegment {
-                track: track.track,
-                start_sec: s.start_sec,
-                end_sec: s.end_sec,
-                text: s.text,
-            }));
+            found.extend(
+                segments
+                    .into_iter()
+                    .flat_map(|s| voices.split(track.track, s)),
+            );
         }
     }
     let merged = merge_segments(found);
-    let speakers = meeting_speakers(db, recording_id, &merged);
+    let speakers = voices.labels(&merged);
     let rows: Vec<NewSegment<'_>> = if tracks.is_empty() {
         legacy
             .iter()
@@ -688,16 +688,12 @@ fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), 
         merged
             .iter()
             .zip(&speakers)
-            .map(|(s, name)| NewSegment {
+            .map(|(s, label)| NewSegment {
                 start_sec: s.start_sec,
                 end_sec: s.end_sec,
                 text: &s.text,
                 track: Some(s.track.key()),
-                speaker_label: Some(crate::meeting::speaker_label_for(
-                    s.track,
-                    s.track.speaker_label(),
-                    name.as_deref(),
-                )),
+                speaker_label: Some(label.as_str()),
             })
             .collect()
     };
@@ -706,21 +702,93 @@ fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), 
     Ok(())
 }
 
-/// Participant names for `segments` from the Meet speaker timeline of the recording (one
-/// entry per segment; `None` keeps the channel label). Recordings without a timeline —
-/// no browser extension, older recordings — and any error give `None` for every segment.
-fn meeting_speakers(
-    db: &Database,
-    recording_id: i64,
-    segments: &[TrackSegment],
-) -> Vec<Option<String>> {
-    let timeline =
-        crate::meeting::timeline_of_recording(db.conn(), recording_id).unwrap_or_else(|e| {
-            eprintln!("[worker] no se pudo leer la línea de turnos de la reunión: {e}");
-            Vec::new()
-        });
-    let spans: Vec<(f64, f64)> = segments.iter().map(|s| (s.start_sec, s.end_sec)).collect();
-    crate::meeting::assign_speakers(&spans, &timeline)
+/// What the Meet extension recorded about the people of a recording: the speaker-set
+/// timeline and your own name. Recordings without them (no browser extension, older
+/// recordings) and any read error give the default, i.e. today's channel labels and no
+/// splitting.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct MeetingVoices {
+    timeline: Vec<crate::meeting::SpeakerEvent>,
+    self_name: Option<String>,
+}
+
+impl MeetingVoices {
+    fn of_recording(db: &Database, recording_id: i64) -> Self {
+        let timeline = crate::meeting::timeline_of_recording(db.conn(), recording_id)
+            .unwrap_or_else(|e| {
+                eprintln!("[worker] no se pudo leer la línea de turnos de la reunión: {e}");
+                Vec::new()
+            });
+        let self_name = crate::meeting::meeting_of_recording(db.conn(), recording_id)
+            .unwrap_or_else(|e| {
+                eprintln!("[worker] no se pudo leer la reunión: {e}");
+                None
+            })
+            .and_then(|m| m.self_name)
+            .filter(|n| !n.trim().is_empty());
+        MeetingVoices {
+            timeline,
+            self_name,
+        }
+    }
+
+    /// One Whisper segment of `track` as transcript segments: system-track segments are
+    /// cut where the speaker set changes (see [`crate::speaker_split`]); the microphone
+    /// track, and every segment without a timeline or word times, stays whole.
+    fn split(
+        &self,
+        track: crate::capture::TrackKind,
+        segment: crate::transcription::TranscriptSegment,
+    ) -> Vec<TrackSegment> {
+        let whole = |s: crate::transcription::TranscriptSegment| {
+            vec![TrackSegment {
+                track,
+                start_sec: s.start_sec,
+                end_sec: s.end_sec,
+                text: s.text,
+            }]
+        };
+        if track != crate::capture::TrackKind::System || self.timeline.is_empty() {
+            return whole(segment);
+        }
+        crate::speaker_split::split_at_speaker_changes(
+            segment.start_sec,
+            segment.end_sec,
+            &segment.text,
+            &segment.words,
+            &self.timeline,
+        )
+        .into_iter()
+        .map(|piece| TrackSegment {
+            track,
+            start_sec: piece.start_sec,
+            end_sec: piece.end_sec,
+            text: piece.text,
+        })
+        .collect()
+    }
+
+    /// Voice label of each segment: the speaker set that talked most during a
+    /// system-track segment ("Ana", "Ana y Luis"), your name for the microphone, or the
+    /// channel label ("Sistema" / "Micrófono").
+    fn labels(&self, segments: &[TrackSegment]) -> Vec<String> {
+        let spans: Vec<(f64, f64)> = segments.iter().map(|s| (s.start_sec, s.end_sec)).collect();
+        let sets = crate::meeting::assign_speakers(&spans, &self.timeline);
+        segments
+            .iter()
+            .zip(sets)
+            .map(|(s, set)| {
+                let assigned = set.map(|names| crate::meeting::speaker_set_label(&names));
+                crate::meeting::speaker_label_for(
+                    s.track,
+                    s.track.speaker_label(),
+                    assigned.as_deref(),
+                    self.self_name.as_deref(),
+                )
+                .to_string()
+            })
+            .collect()
+    }
 }
 
 /// Transcribes one track's speech, window by window (see [`crate::speech_regions`]): no
@@ -1986,6 +2054,7 @@ mod tests {
     }
 
     use crate::capture::TrackKind;
+    use crate::i18n::{with_lang, Lang};
 
     fn track_seg(track: TrackKind, start: f64, end: f64) -> TrackSegment {
         TrackSegment {
@@ -2004,36 +2073,114 @@ mod tests {
             track_seg(TrackKind::System, 0.0, 2.0),
             track_seg(TrackKind::Mic, 1.0, 3.0),
         ];
-        assert_eq!(meeting_speakers(&db, id, &segments), vec![None, None]);
+        let voices = MeetingVoices::of_recording(&db, id);
+        assert_eq!(voices, MeetingVoices::default());
+        assert_eq!(voices.labels(&segments), vec!["Sistema", "Micrófono"]);
         // A linked capture session without meeting data changes nothing either.
         db.insert_recording_session("s-none", "/r/s")
             .expect("session");
         db.link_session_to_recording("s-none", id).expect("link");
-        assert_eq!(meeting_speakers(&db, id, &segments), vec![None, None]);
+        let voices = MeetingVoices::of_recording(&db, id);
+        assert_eq!(voices.labels(&segments), vec!["Sistema", "Micrófono"]);
+        // Without a timeline nothing is split, even with word times.
+        let seg = crate::transcription::TranscriptSegment {
+            start_sec: 0.0,
+            end_sec: 4.0,
+            text: "a b".into(),
+            words: vec![word(0.0, 1.0, " a"), word(2.0, 4.0, " b")],
+        };
+        assert_eq!(voices.split(TrackKind::System, seg).len(), 1);
     }
 
-    #[test]
-    fn meeting_timeline_names_system_segments_only() {
-        let (_dir, db, id) = setup();
+    fn word(start: f64, end: f64, text: &str) -> crate::transcription::WordTiming {
+        crate::transcription::WordTiming {
+            start_sec: start,
+            end_sec: end,
+            text: text.into(),
+        }
+    }
+
+    fn link_meeting(db: &Database, id: i64) {
         db.insert_recording_session("s-meet", "/r/s")
             .expect("session");
         db.link_session_to_recording("s-meet", id).expect("link");
-        crate::meeting::insert_speaker_event(db.conn(), "s-meet", 0.0, Some("Laura"))
-            .expect("event");
-        crate::meeting::insert_speaker_event(db.conn(), "s-meet", 5.0, Some("Ana")).expect("event");
+        crate::meeting::upsert_meeting(
+            db.conn(),
+            &crate::meeting::MeetingRecord {
+                session_id: "s-meet".into(),
+                meet_code: "abc-defg-hij".into(),
+                ..Default::default()
+            },
+        )
+        .expect("meeting");
+    }
+
+    fn event(db: &Database, at: f64, names: &[&str]) {
+        let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        crate::meeting::insert_speaker_event(db.conn(), "s-meet", at, &names).expect("event");
+    }
+
+    #[test]
+    fn meeting_timeline_names_system_segments_and_your_name_the_microphone() {
+        let (_dir, db, id) = setup();
+        link_meeting(&db, id);
+        event(&db, 0.0, &["Laura"]);
+        event(&db, 5.0, &["Ana"]);
+        event(&db, 9.0, &["Ana", "Luis"]);
         let segments = [
             track_seg(TrackKind::System, 0.5, 4.0),
             track_seg(TrackKind::Mic, 1.0, 3.0),
             track_seg(TrackKind::System, 5.5, 8.0),
+            track_seg(TrackKind::System, 9.0, 12.0),
         ];
-        let names = meeting_speakers(&db, id, &segments);
-        let labels: Vec<&str> = segments
+        let voices = MeetingVoices::of_recording(&db, id);
+        let labels = with_lang(Lang::Es, || voices.labels(&segments));
+        assert_eq!(labels, vec!["Laura", "Micrófono", "Ana", "Ana y Luis"]);
+        crate::meeting::set_self_name(db.conn(), "s-meet", "Gustavo").expect("self");
+        let voices = MeetingVoices::of_recording(&db, id);
+        let labels = with_lang(Lang::En, || voices.labels(&segments));
+        assert_eq!(labels, vec!["Laura", "Gustavo", "Ana", "Ana and Luis"]);
+    }
+
+    #[test]
+    fn system_segments_split_at_speaker_changes_and_the_microphone_never() {
+        let (_dir, db, id) = setup();
+        link_meeting(&db, id);
+        event(&db, 0.0, &["Laura"]);
+        event(&db, 2.1, &["Ana"]);
+        let voices = MeetingVoices::of_recording(&db, id);
+        let seg = || crate::transcription::TranscriptSegment {
+            start_sec: 0.0,
+            end_sec: 4.0,
+            text: "Hola a todos. Gracias Laura.".into(),
+            words: vec![
+                word(0.0, 0.5, " Hola"),
+                word(0.5, 0.8, " a"),
+                word(0.8, 1.6, " todos."),
+                word(2.0, 2.8, " Gracias"),
+                word(2.8, 3.9, " Laura."),
+            ],
+        };
+        let pieces = voices.split(TrackKind::System, seg());
+        let got: Vec<(f64, f64, &str)> = pieces
             .iter()
-            .zip(&names)
-            .map(|(s, n)| {
-                crate::meeting::speaker_label_for(s.track, s.track.speaker_label(), n.as_deref())
-            })
+            .map(|p| (p.start_sec, p.end_sec, p.text.as_str()))
             .collect();
-        assert_eq!(labels, vec!["Laura", "Micrófono", "Ana"]);
+        assert_eq!(
+            got,
+            vec![(0.0, 2.0, "Hola a todos."), (2.0, 4.0, "Gracias Laura.")]
+        );
+        assert!(pieces.iter().all(|p| p.track == TrackKind::System));
+        assert_eq!(voices.labels(&pieces), vec!["Laura", "Ana"]);
+        // The microphone track is the local person: never split.
+        let mic = voices.split(TrackKind::Mic, seg());
+        assert_eq!(mic.len(), 1);
+        assert_eq!(mic[0].text, "Hola a todos. Gracias Laura.");
+        // Without word times: segment-level assignment (as before).
+        let plain = crate::transcription::TranscriptSegment {
+            words: Vec::new(),
+            ..seg()
+        };
+        assert_eq!(voices.split(TrackKind::System, plain).len(), 1);
     }
 }

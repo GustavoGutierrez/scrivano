@@ -1,23 +1,32 @@
-// Debounces active-speaker readings: a change is reported only after the same reading
-// stayed for `stableMs`, with the time it started. Pure (time is passed in).
+// Debounces active-speaker readings: a change of the set of people speaking is reported
+// only after the same set stayed for `stableMs`, with the time it started. The same
+// names in another order are the same set. Pure (time is passed in).
+
+function keyOf(names) {
+  return JSON.stringify([...names].sort());
+}
 
 export class SpeakerTracker {
   constructor({ stableMs = 400 } = {}) {
     this.stableMs = stableMs;
-    this.current = undefined; // last reported name (null = nobody), undefined = none yet
-    this.candidate = undefined;
+    this.currentKey = undefined; // key of the last reported set, undefined = none yet
+    this.candidate = undefined; // { names, key }
     this.since = 0;
   }
 
-  /** A reading at `now`; returns `{ name, at }` when a change becomes stable. */
-  observe(name, now) {
-    const value = name === undefined ? null : name;
-    if (value === this.current) {
+  /**
+   * A reading at `now` (names speaking; `undefined` counts as nobody); returns
+   * `{ names, at }` when a change becomes stable.
+   */
+  observe(names, now) {
+    const value = Array.isArray(names) ? names : [];
+    const key = keyOf(value);
+    if (key === this.currentKey) {
       this.candidate = undefined;
       return null;
     }
-    if (value !== this.candidate) {
-      this.candidate = value;
+    if (!this.candidate || key !== this.candidate.key) {
+      this.candidate = { names: value, key };
       this.since = now;
       return null;
     }
@@ -26,14 +35,15 @@ export class SpeakerTracker {
 
   /** Call periodically: reports a candidate that became stable without new readings. */
   flush(now) {
-    if (this.candidate === undefined || now - this.since < this.stableMs) return null;
-    this.current = this.candidate;
+    if (!this.candidate || now - this.since < this.stableMs) return null;
+    const { names, key } = this.candidate;
+    this.currentKey = key;
     this.candidate = undefined;
-    return { name: this.current, at: this.since };
+    return { names, at: this.since };
   }
 
   reset() {
-    this.current = undefined;
+    this.currentKey = undefined;
     this.candidate = undefined;
   }
 }

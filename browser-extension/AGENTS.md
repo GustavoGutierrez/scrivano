@@ -34,7 +34,7 @@ and the host manifest must be installed (see `README.md`).
 
 | Component | File | Runs in |
 |---|---|---|
-| Content script | `src/content/main.js` (+ `meet-dom.js`, `speaker-tracker.js`, `consent-notice.js`) | Meet tab (isolated world) |
+| Content script | `src/content/main.js` (+ `meet-dom.js`, `speaker-tracker.js`, `consent-notice.js`, `runtime-guard.js`) | Meet tab (isolated world) |
 | Service worker | `src/background/service-worker.js` | Extension worker; owns the native port |
 | Popup | `src/popup/popup.{html,js,css}` | Toolbar popup |
 | Shared | `src/shared/{protocol,meet-code,backoff}.js` | Imported by all of the above |
@@ -47,11 +47,21 @@ and the host manifest must be installed (see `README.md`).
 |---|---|---|
 | Content → Service worker | `chrome.runtime.sendMessage` | `{kind:'meet_event', message}` (protocol message), `{kind:'dom_health'}`, `{kind:'get_status'}` |
 | Popup → Service worker | `chrome.runtime.sendMessage` | `{kind:'get_status'}` → `{status, domHealth}` |
-| Service worker → Host | `port.postMessage` (native messaging, 4-byte length + JSON) | `hello`, `get_status`, `meeting_started`, `participants`, `speaker_changed`, `meeting_ended` |
+| Service worker → Host | `port.postMessage` (native messaging, 4-byte length + JSON) | `hello`, `get_status`, `meeting_started`, `participants`, `speaker_changed`, `speakers_changed`*, `self_identified`*, `meeting_ended` |
 | Host → App | Unix socket, JSON lines, same uid only | Same messages, validated again |
-| App → Host → Service worker | Same path in reverse | `status{app_running, recording, auto_record_enabled, reason?}`, `error{code, message}` |
+| App → Host → Service worker | Same path in reverse | `status{app_running, recording, auto_record_enabled, reason?, features?}`, `error{code, message}` |
 | Service worker → Content | `chrome.tabs.sendMessage` | `{kind:'status', status}` (drives the consent notice) |
 | Service worker → Popup | `chrome.storage.session` | `status`, `domHealth` |
+
+\* Optional messages: sent only when the app's last `status` listed them in `features`
+(`speakerMessage` / `selfMessage` in `protocol.js`); otherwise the legacy `speaker_changed`
+(first name) is sent and the self name is skipped. Older apps reject unknown types, so
+new optional messages always go behind a feature, within the same `PROTOCOL_VERSION`. The
+extension reads `status` fields one by one and ignores unknown ones.
+
+All content-script calls to `chrome.*` go through `runtime-guard.js`: after an extension
+reload or update the orphaned script tears itself down once instead of throwing
+"Extension context invalidated".
 
 The service worker validates every outgoing message again (`isValidOutgoing`). The host and
 the app validate it a third time, with the same limits (`LIMITS` in `protocol.js` mirrors
@@ -71,6 +81,19 @@ changes. When detection breaks:
 
 Start and end detection (URL plus in-call controls) must keep working even when everything
 else fails.
+
+Verified in a live call on 2026-12-15:
+
+- Name: `span.notranslate:not([aria-hidden])` inside `[data-participant-id]`.
+- Icons are `<i class="google-symbols notranslate">ligature</i>` or
+  `<i class="google-material-icons notranslate">ligature</i>`; their text ("devices",
+  "frame_person", …) is never a name (`isIcon`).
+- Speaking: the ring `.IisKdb` loses the class `gjg47c` while that tile speaks
+  (`.IisKdb:not(.gjg47c)`). Several tiles can speak at once; `readActiveSpeakers` returns
+  all of them in page order.
+- Your own tile has no `data-self-name`. It shows the "frame_person" / "visual_effects"
+  controls only before joining or on hover, so `learnSelfNames` remembers the name then
+  (`state.selfNames`) for the rest of the call.
 
 ## Manifest permissions
 

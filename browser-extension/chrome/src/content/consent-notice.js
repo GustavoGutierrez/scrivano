@@ -87,5 +87,11 @@ export function createConsentNotice(doc, { text, dismissLabel }) {
       }
     },
     hide,
+    /** Removes the notice for good (the extension was reloaded or updated). */
+    destroy() {
+      dismissed = true;
+      hide();
+      host = null;
+    },
   };
 }

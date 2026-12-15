@@ -191,6 +191,9 @@ struct LibraryRowsCache {
 /// must trigger a re-apply).
 type AppliedTheme = (ResolvedTheme, Option<eframe::Theme>);
 
+/// Meeting of a recording and its speaking times (see `meeting::speaking_times`).
+type DetailMeeting = (crate::meeting::MeetingRecord, Vec<(String, f64)>);
+
 pub struct App {
     /// Speech to text: loads its model on demand and releases it when idle. Without a
     /// model recording still works, transcription not.
@@ -289,6 +292,9 @@ pub struct App {
     current_summary_recording_id: Option<i64>,
     /// Transcript text of the selected recording, cached by recording id.
     detail_transcript: Option<(i64, String)>,
+    /// Google Meet data of the selected recording (meeting and speaking times), read
+    /// from the database once per recording; `None` inside when it has no meeting.
+    detail_meeting: Option<(i64, Option<DetailMeeting>)>,
     // ── Recording organization (rename / favorites / categories) ────────────
     recording_categories: Vec<String>,
     recording_filter: RecordingFilter,
@@ -553,6 +559,7 @@ impl App {
             recordings_dirty: Arc::new(AtomicBool::new(false)),
             current_summary_recording_id: None,
             detail_transcript: None,
+            detail_meeting: None,
             recording_categories,
             recording_filter: RecordingFilter::All,
             editing_recording_id: None,
@@ -631,6 +638,8 @@ impl App {
 
     fn reload_recordings(&mut self) {
         let previous_max_id = self.recordings.iter().map(|r| r.id).max();
+        // The meeting of a recording can end or gain participants after it was saved.
+        self.detail_meeting = None;
         let mut failed = false;
         if let Some(db) = &self.db {
             match db.list_recordings() {

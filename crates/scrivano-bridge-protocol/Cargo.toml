@@ -1,6 +1,6 @@
 [package]
 name = "scrivano-bridge-protocol"
-version = "2.2.0"
+version = "2.2.1"
 license = "MIT"
 edition = "2021"
 description = "Messages, limits and framing shared by Scrivano, its native messaging host (scrivano-bridge) and the browser extension."

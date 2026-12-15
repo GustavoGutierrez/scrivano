@@ -7,8 +7,15 @@ import {
   buildMeetingEnded,
   buildMeetingStarted,
   buildParticipants,
+  buildSelfIdentified,
   buildSpeakerChanged,
+  buildSpeakersChanged,
+  cleanFeatures,
   cleanNames,
+  FEATURE_SELF_IDENTIFIED,
+  FEATURE_SPEAKERS_CHANGED,
+  selfMessage,
+  speakerMessage,
   cleanText,
   isValidOutgoing,
   LIMITS,
@@ -104,5 +111,59 @@ test('offline status mirrors the host reply', () => {
     recording: false,
     auto_record_enabled: false,
     reason: 'app_not_running',
+    features: [],
   });
+});
+
+test('speaker sets and your own name have their own messages', () => {
+  const set = buildSpeakersChanged(CODE, [' Ana ', 'Luis', 'Ana', ''], NOW);
+  assert.deepEqual(set, {
+    protocol_version: 1,
+    type: 'speakers_changed',
+    meet_code: CODE,
+    names: ['Ana', 'Luis'],
+    at: NOW,
+  });
+  assert.ok(isValidOutgoing(set));
+  const nobody = buildSpeakersChanged(CODE, [], NOW);
+  assert.deepEqual(nobody.names, []);
+  assert.ok(isValidOutgoing(nobody));
+  const many = Array.from({ length: LIMITS.activeSpeakers + 3 }, (_, i) => `P${i}`);
+  assert.equal(buildSpeakersChanged(CODE, many, NOW).names.length, LIMITS.activeSpeakers);
+  assert.equal(buildSpeakersChanged('bad', [], NOW), null);
+  assert.equal(buildSpeakersChanged(CODE, [], 0), null);
+  assert.equal(isValidOutgoing({ ...set, names: ['Ana', 'Ana\n'] }), false);
+  assert.equal(isValidOutgoing({ ...set, names: many }), false);
+  assert.equal(isValidOutgoing({ ...set, names: 'Ana' }), false);
+
+  const me = buildSelfIdentified(CODE, '  Gus ');
+  assert.deepEqual(me, { protocol_version: 1, type: 'self_identified', meet_code: CODE, name: 'Gus' });
+  assert.ok(isValidOutgoing(me));
+  assert.equal(buildSelfIdentified(CODE, '  '), null);
+  assert.equal(buildSelfIdentified('x', 'Gus'), null);
+  assert.equal(isValidOutgoing({ ...me, name: null }), false);
+  assert.equal(isValidOutgoing({ ...me, extra: 1 }), false);
+});
+
+test('new messages only go to an app that advertised them', () => {
+  const both = [FEATURE_SELF_IDENTIFIED, FEATURE_SPEAKERS_CHANGED];
+  // App 2.2.1+: the whole set, and your name.
+  assert.equal(speakerMessage(CODE, ['Ana', 'Luis'], NOW, both).type, 'speakers_changed');
+  assert.equal(selfMessage(CODE, 'Gus', both).type, 'self_identified');
+  // App 2.2.0 (no features): the legacy single speaker (first name), no self message.
+  for (const old of [[], undefined, null, ['something_else']]) {
+    assert.deepEqual(speakerMessage(CODE, ['Ana', 'Luis'], NOW, old), buildSpeakerChanged(CODE, 'Ana', NOW));
+    assert.deepEqual(speakerMessage(CODE, [], NOW, old), buildSpeakerChanged(CODE, null, NOW));
+    assert.equal(selfMessage(CODE, 'Gus', old), null);
+  }
+});
+
+test('features from the host are sanitised', () => {
+  assert.deepEqual(cleanFeatures(['speakers_changed', 7, '', 'x'.repeat(40), 'self_identified']), [
+    'speakers_changed',
+    'self_identified',
+  ]);
+  assert.deepEqual(cleanFeatures(undefined), []);
+  assert.deepEqual(cleanFeatures('speakers_changed'), []);
+  assert.equal(cleanFeatures(Array.from({ length: 50 }, (_, i) => `f${i}`)).length, 16);
 });

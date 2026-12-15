@@ -3,7 +3,7 @@
   "name": "__MSG_EXT_NAME__",
   "short_name": "__MSG_EXT_NAME_SHORT__",
   "description": "__MSG_EXT_DESCRIPTION__",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "default_locale": "en",
   "minimum_chrome_version": "116",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmE54mC5ayyu0X8hl5zkgEQDxRYU4mpJboXqx+2R86o3RqGo2VVetfrIFkSUZv1wjs1tzEtnIXZH2/TzjEgspru/af2Deui3qmujHkhHnRrs6xR5JU/jUeyhyNHoEMzMpT12Xyvuy2/Tvb/PDIAl3qfFWczjXSjEQuZ/R8kSP92fdg09LPJNUQIHwvWogj7KRqeurltWYsoCLQWmlmwENuO2/c9bjWT/RNLdlo19/6WxQmsadzCgfn6XTjtBEhRbrd3QXcZL2gDjH17SLD60b2FFNoYqwBFoHC5bkM1U6P58WMJMzEyvcx3+WnLNbP/h0TTgVcbKNXOZnu/mw4gAgNQIDAQAB",

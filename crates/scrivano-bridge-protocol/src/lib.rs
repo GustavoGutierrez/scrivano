@@ -46,6 +46,11 @@ pub const MAX_TITLE_CHARS: usize = 200;
 pub const MAX_URL_CHARS: usize = 512;
 pub const MAX_NAME_CHARS: usize = 100;
 pub const MAX_PARTICIPANTS: usize = 250;
+/// Most names in one `speakers_changed` set (people speaking at the same time).
+pub const MAX_ACTIVE_SPEAKERS: usize = 16;
+/// Most entries in `Status::features`, and the longest entry.
+pub const MAX_FEATURES: usize = 16;
+pub const MAX_FEATURE_CHARS: usize = 32;
 pub const MAX_ERROR_MESSAGE_CHARS: usize = 200;
 /// Largest JSON line on the Unix socket (either direction).
 pub const MAX_LINE_BYTES: usize = 64 * 1024;
@@ -53,6 +58,18 @@ pub const MAX_LINE_BYTES: usize = 64 * 1024;
 pub const MAX_TIMESTAMP_MS: u64 = (1 << 53) - 1;
 /// Prefix every meeting URL must have.
 pub const MEET_URL_PREFIX: &str = "https://meet.google.com/";
+
+// ── Features ─────────────────────────────────────────────────────────────────
+
+/// The app accepts [`ExtensionMessage::SelfIdentified`].
+pub const FEATURE_SELF_IDENTIFIED: &str = "self_identified";
+/// The app accepts [`ExtensionMessage::SpeakersChanged`].
+pub const FEATURE_SPEAKERS_CHANGED: &str = "speakers_changed";
+/// Optional messages this version of the app understands, advertised in
+/// [`Status::features`]. New message types are additive within protocol version 1: the
+/// extension sends one only when the last status listed it, and falls back to the
+/// legacy messages otherwise (older apps reject unknown types).
+pub const SUPPORTED_FEATURES: [&str; 2] = [FEATURE_SELF_IDENTIFIED, FEATURE_SPEAKERS_CHANGED];
 
 // ── Messages ─────────────────────────────────────────────────────────────────
 
@@ -77,13 +94,23 @@ pub enum ExtensionMessage {
         meet_code: String,
         names: Vec<String>,
     },
-    /// The active speaker changed (`None`: nobody is speaking).
+    /// The active speaker changed (`None`: nobody is speaking). Legacy single-speaker
+    /// form, still sent to apps that do not advertise [`FEATURE_SPEAKERS_CHANGED`].
     SpeakerChanged {
         meet_code: String,
         #[serde(default)]
         name: Option<String>,
         at: u64,
     },
+    /// Everyone speaking now (DOM order; empty: nobody). Needs [`FEATURE_SPEAKERS_CHANGED`].
+    SpeakersChanged {
+        meet_code: String,
+        names: Vec<String>,
+        at: u64,
+    },
+    /// The name Meet shows for the person using the extension. Needs
+    /// [`FEATURE_SELF_IDENTIFIED`].
+    SelfIdentified { meet_code: String, name: String },
     /// The person left the call.
     MeetingEnded { meet_code: String, at: u64 },
 }
@@ -105,6 +132,10 @@ pub struct Status {
     pub auto_record_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<StatusReason>,
+    /// Optional messages the app understands (see [`SUPPORTED_FEATURES`]). Absent in
+    /// statuses of older apps and of the host when the app does not answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
 }
 
 impl Status {
@@ -115,6 +146,7 @@ impl Status {
             recording: false,
             auto_record_enabled: false,
             reason: Some(StatusReason::AppNotRunning),
+            features: Vec::new(),
         }
     }
 }
@@ -293,6 +325,26 @@ impl ExtensionMessage {
                 }
                 check_time("at", *at)
             }
+            ExtensionMessage::SpeakersChanged {
+                meet_code,
+                names,
+                at,
+            } => {
+                check_code(meet_code)?;
+                if names.len() > MAX_ACTIVE_SPEAKERS {
+                    return Err(invalid(format!(
+                        "more than {MAX_ACTIVE_SPEAKERS} active speakers"
+                    )));
+                }
+                names
+                    .iter()
+                    .try_for_each(|n| check_text("name", n, MAX_NAME_CHARS, false))?;
+                check_time("at", *at)
+            }
+            ExtensionMessage::SelfIdentified { meet_code, name } => {
+                check_code(meet_code)?;
+                check_text("name", name, MAX_NAME_CHARS, false)
+            }
             ExtensionMessage::MeetingEnded { meet_code, at } => {
                 check_code(meet_code)?;
                 check_time("at", *at)
@@ -316,16 +368,23 @@ impl ExtensionMessage {
                 url,
                 started_at,
             },
-            ExtensionMessage::Participants { meet_code, names } => {
-                let mut unique: Vec<String> = Vec::with_capacity(names.len());
-                for name in names.into_iter().map(|n| n.trim().to_string()) {
-                    if !unique.contains(&name) {
-                        unique.push(name);
-                    }
-                }
-                ExtensionMessage::Participants {
+            ExtensionMessage::Participants { meet_code, names } => ExtensionMessage::Participants {
+                meet_code,
+                names: unique_trimmed(names),
+            },
+            ExtensionMessage::SpeakersChanged {
+                meet_code,
+                names,
+                at,
+            } => ExtensionMessage::SpeakersChanged {
+                meet_code,
+                names: unique_trimmed(names),
+                at,
+            },
+            ExtensionMessage::SelfIdentified { meet_code, name } => {
+                ExtensionMessage::SelfIdentified {
                     meet_code,
-                    names: unique,
+                    name: name.trim().to_string(),
                 }
             }
             ExtensionMessage::SpeakerChanged {
@@ -342,10 +401,29 @@ impl ExtensionMessage {
     }
 }
 
+/// Trimmed names without repeats, in their first order.
+fn unique_trimmed(names: Vec<String>) -> Vec<String> {
+    let mut unique: Vec<String> = Vec::with_capacity(names.len());
+    for name in names.into_iter().map(|n| n.trim().to_string()) {
+        if !unique.contains(&name) {
+            unique.push(name);
+        }
+    }
+    unique
+}
+
 impl AppMessage {
     pub fn validate(&self) -> Result<(), ProtocolError> {
         match self {
-            AppMessage::Status(_) => Ok(()),
+            AppMessage::Status(status) => {
+                if status.features.len() > MAX_FEATURES {
+                    return Err(invalid(format!("more than {MAX_FEATURES} features")));
+                }
+                status
+                    .features
+                    .iter()
+                    .try_for_each(|f| check_text("feature", f, MAX_FEATURE_CHARS, false))
+            }
             AppMessage::Error { message, .. } => {
                 if message.chars().count() > MAX_ERROR_MESSAGE_CHARS {
                     Err(invalid("error message too long"))
@@ -506,6 +584,7 @@ mod tests {
                 recording: true,
                 auto_record_enabled: false,
                 reason: None,
+                features: vec![FEATURE_SPEAKERS_CHANGED.into()],
             }),
             AppMessage::Status(Status::app_not_running()),
             AppMessage::error(ErrorCode::RateLimited, "slow down"),
@@ -678,6 +757,133 @@ mod tests {
             panic!("error expected");
         };
         assert_eq!(message.chars().count(), MAX_ERROR_MESSAGE_CHARS);
+    }
+
+    #[test]
+    fn new_messages_roundtrip_and_use_snake_case_tags() {
+        roundtrip(ExtensionMessage::SelfIdentified {
+            meet_code: CODE.into(),
+            name: "Gustavo".into(),
+        });
+        roundtrip(ExtensionMessage::SpeakersChanged {
+            meet_code: CODE.into(),
+            names: vec!["Ana".into(), "Luis".into()],
+            at: 7,
+        });
+        roundtrip(ExtensionMessage::SpeakersChanged {
+            meet_code: CODE.into(),
+            names: vec![],
+            at: 8,
+        });
+        let text = encode_extension_message(&ExtensionMessage::SpeakersChanged {
+            meet_code: CODE.into(),
+            names: vec!["Ana".into()],
+            at: 5,
+        });
+        let value: Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(value["type"], "speakers_changed");
+        assert_eq!(value["names"][0], "Ana");
+        let text = encode_extension_message(&ExtensionMessage::SelfIdentified {
+            meet_code: CODE.into(),
+            name: "Gus".into(),
+        });
+        let value: Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(value["type"], "self_identified");
+    }
+
+    #[test]
+    fn speaker_sets_are_bounded_trimmed_and_deduplicated() {
+        let set = |n: usize| ExtensionMessage::SpeakersChanged {
+            meet_code: CODE.into(),
+            names: (0..n).map(|i| format!("P{i}")).collect(),
+            at: 1,
+        };
+        assert!(set(MAX_ACTIVE_SPEAKERS).validate().is_ok());
+        assert!(set(MAX_ACTIVE_SPEAKERS + 1).validate().is_err());
+        for bad in ["", "  ", "Ana\n"] {
+            let message = ExtensionMessage::SpeakersChanged {
+                meet_code: CODE.into(),
+                names: vec![bad.into()],
+                at: 1,
+            };
+            assert!(message.validate().is_err(), "{bad:?}");
+        }
+        let decoded = line(
+            r#"{"protocol_version":1,"type":"speakers_changed","meet_code":"abc-defg-hij","names":[" Ana ","Ana","Luis"],"at":3}"#,
+        )
+        .expect("valid");
+        assert_eq!(
+            decoded,
+            ExtensionMessage::SpeakersChanged {
+                meet_code: CODE.into(),
+                names: vec!["Ana".into(), "Luis".into()],
+                at: 3,
+            }
+        );
+        assert!(line(
+            r#"{"protocol_version":1,"type":"speakers_changed","meet_code":"abc-defg-hij","names":["A"],"at":0}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn self_names_are_checked_and_trimmed() {
+        let named = |name: &str| ExtensionMessage::SelfIdentified {
+            meet_code: CODE.into(),
+            name: name.into(),
+        };
+        assert!(named("").validate().is_err());
+        assert!(named("Ana\u{0}").validate().is_err());
+        assert!(named(&"é".repeat(MAX_NAME_CHARS + 1)).validate().is_err());
+        assert!(named("x").validate().is_ok());
+        assert!(ExtensionMessage::SelfIdentified {
+            meet_code: "nope".into(),
+            name: "Ana".into(),
+        }
+        .validate()
+        .is_err());
+        assert_eq!(
+            line(r#"{"protocol_version":1,"type":"self_identified","meet_code":"abc-defg-hij","name":"  Gus "}"#)
+                .expect("valid"),
+            named("Gus")
+        );
+    }
+
+    #[test]
+    fn status_advertises_features_and_stays_compatible() {
+        let status = Status {
+            features: SUPPORTED_FEATURES.iter().map(|f| f.to_string()).collect(),
+            ..Status::app_not_running()
+        };
+        let text = encode_app_message(&AppMessage::Status(status.clone()));
+        let value: Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(value["features"][0], FEATURE_SELF_IDENTIFIED);
+        assert_eq!(value["features"][1], FEATURE_SPEAKERS_CHANGED);
+        assert_eq!(
+            decode_app_message(text.as_bytes()).expect("decodes"),
+            AppMessage::Status(status)
+        );
+        // A status from an older app (no `features`) still decodes, with none.
+        let old = r#"{"protocol_version":1,"type":"status","app_running":true,"recording":false,"auto_record_enabled":false}"#;
+        let AppMessage::Status(old) = decode_app_message(old.as_bytes()).expect("old status")
+        else {
+            panic!("status expected");
+        };
+        assert!(old.features.is_empty());
+        // Without features nothing new is written (older extensions see the same JSON).
+        let plain = encode_app_message(&AppMessage::Status(Status::app_not_running()));
+        assert!(!plain.contains("features"), "{plain}");
+        // Bounded like everything else.
+        let many = Status {
+            features: (0..=MAX_FEATURES).map(|i| format!("f{i}")).collect(),
+            ..Status::app_not_running()
+        };
+        assert!(AppMessage::Status(many).validate().is_err());
+        let long = Status {
+            features: vec!["x".repeat(MAX_FEATURE_CHARS + 1)],
+            ..Status::app_not_running()
+        };
+        assert!(AppMessage::Status(long).validate().is_err());
     }
 
     #[test]

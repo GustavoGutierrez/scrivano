@@ -60,11 +60,77 @@ pub fn glossary_prompt(glossary: &str) -> Option<String> {
 }
 
 /// Transcript segment with timestamps
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TranscriptSegment {
     pub start_sec: f64,
     pub end_sec: f64,
     pub text: String,
+    /// Word times from Whisper's token timestamps (same time base as the segment).
+    /// Empty when the engine gave none; only used to split at speaker changes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<WordTiming>,
+}
+
+/// One word of a segment with its time. `text` keeps its leading space, so the words
+/// of a segment concatenated give its text.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct WordTiming {
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub text: String,
+}
+
+impl WordTiming {
+    /// The word moved by `offset_sec`.
+    pub fn shifted(&self, offset_sec: f64) -> WordTiming {
+        self.mapped(|t| t + offset_sec)
+    }
+
+    /// The word with both times passed through `f`.
+    pub fn mapped(&self, f: impl Fn(f64) -> f64) -> WordTiming {
+        WordTiming {
+            start_sec: f(self.start_sec),
+            end_sec: f(self.end_sec),
+            text: self.text.clone(),
+        }
+    }
+}
+
+/// Groups Whisper text tokens `(bytes, t0, t1)` (times in centiseconds, special tokens
+/// already removed) into words: a token that starts with whitespace begins a new word.
+/// Tokens are byte-level, so a character such as "ñ" can be split across two of them:
+/// bytes are joined per word and decoded once. Empty tokens are skipped; a word spans
+/// its first token's `t0` to its last token's `t1`, clamped so `end ≥ start`.
+pub fn words_from_tokens(tokens: &[(Vec<u8>, i64, i64)]) -> Vec<WordTiming> {
+    let mut words: Vec<(Vec<u8>, f64, f64)> = Vec::new();
+    for (bytes, t0, t1) in tokens {
+        if bytes.is_empty() {
+            continue;
+        }
+        let (start, end) = (*t0 as f64 / 100.0, *t1 as f64 / 100.0);
+        let starts_word = bytes[0].is_ascii_whitespace();
+        match words.last_mut() {
+            Some((word, _, word_end)) if !starts_word => {
+                word.extend_from_slice(bytes);
+                *word_end = end.max(*word_end);
+            }
+            _ => words.push((bytes.clone(), start, end.max(start))),
+        }
+    }
+    words
+        .into_iter()
+        .map(|(bytes, start_sec, end_sec)| WordTiming {
+            start_sec,
+            end_sec,
+            text: String::from_utf8_lossy(&bytes).into_owned(),
+        })
+        .collect()
+}
+
+/// Whisper's special tokens (`[_BEG_]`, `[_TT_150]`, `<|endoftext|>`…) by their text.
+fn is_special_token_text(text: &str) -> bool {
+    let t = text.trim();
+    (t.starts_with("[_") && t.ends_with(']')) || (t.starts_with("<|") && t.ends_with("|>"))
 }
 
 /// Length of the energy windows used to find where speech starts (20 ms at 16 kHz).
@@ -118,6 +184,11 @@ pub fn apply_time_offset(
             start_sec: segment.start_sec + offset_sec,
             end_sec: segment.end_sec + offset_sec,
             text: segment.text.clone(),
+            words: segment
+                .words
+                .iter()
+                .map(|w| w.shifted(offset_sec))
+                .collect(),
         })
         .collect()
 }
@@ -374,6 +445,8 @@ where
     params.set_print_realtime(false);
     // Printing only; segment timestamps are computed regardless.
     params.set_print_timestamps(false);
+    // Word times, to split segments where the Meet speaker changes.
+    params.set_token_timestamps(true);
     params.set_translate(false);
 
     let cb_progress = Arc::clone(&cb);
@@ -414,10 +487,23 @@ where
             let start = segment.start_timestamp() as f64 / 100.0;
             let end = segment.end_timestamp() as f64 / 100.0;
 
+            let eot = ctx.token_eot();
+            let tokens: Vec<(Vec<u8>, i64, i64)> = (0..segment.n_tokens())
+                .filter_map(|t| segment.get_token(t))
+                .filter(|token| token.token_id() < eot)
+                .filter_map(|token| {
+                    let bytes = token.to_bytes().ok()?.to_vec();
+                    let data = token.token_data();
+                    (!is_special_token_text(&String::from_utf8_lossy(&bytes)))
+                        .then_some((bytes, data.t0, data.t1))
+                })
+                .collect();
+
             segments.push(TranscriptSegment {
                 start_sec: start,
                 end_sec: end,
                 text: seg_text.to_string(),
+                words: words_from_tokens(&tokens),
             });
 
             if !full_text.is_empty() {
@@ -490,12 +576,91 @@ mod tests {
             start_sec: 0.2,
             end_sec: 1.5,
             text: "hola".to_string(),
+            ..Default::default()
         }];
 
         let output = apply_time_offset(&input, 20.0);
         assert_eq!(output[0].start_sec, 20.2);
         assert_eq!(output[0].end_sec, 21.5);
         assert_eq!(output[0].text, "hola");
+    }
+
+    #[test]
+    fn tokens_are_grouped_into_timed_words() {
+        let tok = |t: &str, a: i64, b: i64| (t.as_bytes().to_vec(), a, b);
+        let words = words_from_tokens(&[
+            tok(" Hola", 0, 40),
+            tok(",", 40, 45),
+            tok(" Ana", 50, 80),
+            tok("", 80, 80),
+            tok("lía", 80, 120),
+            tok(" sí", 130, 125), // backwards end is clamped
+        ]);
+        assert_eq!(
+            words,
+            vec![
+                WordTiming {
+                    start_sec: 0.0,
+                    end_sec: 0.45,
+                    text: " Hola,".into()
+                },
+                WordTiming {
+                    start_sec: 0.5,
+                    end_sec: 1.2,
+                    text: " Analía".into()
+                },
+                WordTiming {
+                    start_sec: 1.3,
+                    end_sec: 1.3,
+                    text: " sí".into()
+                },
+            ]
+        );
+        let text: String = words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(text.trim(), "Hola, Analía sí");
+        // A first token without a leading space still starts a word.
+        assert_eq!(words_from_tokens(&[tok("Hi", 0, 10)])[0].text, "Hi");
+        assert!(words_from_tokens(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_character_split_across_tokens_stays_whole() {
+        // Whisper's byte-level tokens can cut "ñ" (0xC3 0xB1) in two.
+        let words = words_from_tokens(&[
+            (b" ma".to_vec(), 0, 20),
+            (vec![0xC3], 20, 25),
+            (vec![0xB1, b'a', b'n', b'a'], 25, 60),
+            (" está".as_bytes().to_vec(), 60, 90),
+        ]);
+        let text: String = words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(text, " mañana está");
+        assert_eq!(words.len(), 2);
+    }
+
+    #[test]
+    fn special_tokens_are_recognised_by_their_text() {
+        assert!(is_special_token_text("[_BEG_]"));
+        assert!(is_special_token_text("[_TT_150]"));
+        assert!(is_special_token_text("<|endoftext|>"));
+        assert!(!is_special_token_text(" [risas]"));
+        assert!(!is_special_token_text(" hola"));
+    }
+
+    #[test]
+    fn time_offsets_move_the_words_too() {
+        let input = vec![TranscriptSegment {
+            start_sec: 0.0,
+            end_sec: 1.0,
+            text: "a".into(),
+            words: vec![WordTiming {
+                start_sec: 0.2,
+                end_sec: 0.4,
+                text: " a".into(),
+            }],
+        }];
+        let out = apply_time_offset(&input, 10.0);
+        assert_eq!(out[0].words[0].start_sec, 10.2);
+        assert_eq!(out[0].words[0].end_sec, 10.4);
     }
 
     #[test]
@@ -636,6 +801,20 @@ mod tests {
             *progress
         );
         println!("text: {}", text);
+        // Word timings (used to split segments at Meet speaker changes).
+        for segment in segments.iter().take(3) {
+            let words: Vec<String> = segment
+                .words
+                .iter()
+                .map(|w| format!("{}@{:.2}-{:.2}", w.text.trim(), w.start_sec, w.end_sec))
+                .collect();
+            println!(
+                "[{:.2}-{:.2}] {}",
+                segment.start_sec,
+                segment.end_sec,
+                words.join(" ")
+            );
+        }
         assert_eq!(progress.last(), Some(&100));
         assert!(
             progress.windows(2).all(|w| w[0] <= w[1]),
@@ -667,6 +846,7 @@ mod tests {
             start_sec: start,
             end_sec: end,
             text: "hola".into(),
+            ..Default::default()
         }
     }
 

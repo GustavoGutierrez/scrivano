@@ -300,6 +300,7 @@ mod tests {
             start_sec: start,
             end_sec: end,
             text: text.to_string(),
+            ..Default::default()
         }
     }
 
