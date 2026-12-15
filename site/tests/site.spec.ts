@@ -14,7 +14,7 @@ for (const { locale, h1, other, switchLabel } of LOCALES) {
       await page.goto(`/scrivano/${locale}/`);
       await expect(page.locator("html")).toHaveAttribute("lang", locale);
       await expect(page.getByRole("heading", { level: 1 })).toHaveText(h1);
-      for (const id of ["demo", "features", "how", "productivity", "privacy", "gallery", "download", "faq"]) {
+      for (const id of ["demo", "features", "how", "productivity", "privacy", "gallery", "download", "extension", "faq"]) {
         await expect(page.locator(`section#${id}`)).toHaveCount(1);
       }
       await expect(page.getByRole("main")).toHaveCount(1);
@@ -263,7 +263,7 @@ test.describe("mobile menu", () => {
     await toggle.click();
     const close = page.getByRole("button", { name: "Cerrar menú" });
     await expect(close).toHaveAttribute("aria-expanded", "true");
-    for (const label of ["Demo", "Funciones", "Privacidad", "Capturas", "Preguntas", "English"]) {
+    for (const label of ["Demo", "Funciones", "Privacidad", "Capturas", "Extensión", "Preguntas", "English"]) {
       await expect(page.getByRole("link", { name: label, exact: true }).last()).toBeVisible();
     }
     await page.getByRole("link", { name: "Preguntas", exact: true }).last().click();

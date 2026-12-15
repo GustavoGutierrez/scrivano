@@ -5,7 +5,7 @@ import { Faq } from "@/components/Faq";
 import { Flow } from "@/components/Flow";
 import { Gallery } from "@/components/Gallery";
 import { Section } from "@/components/Section";
-import { Download, Features, Footer, Hero, Nav, Privacy } from "@/components/sections";
+import { Download, Extension, Features, Footer, Hero, Nav, Privacy } from "@/components/sections";
 import { getDictionary } from "@/i18n";
 import { isLocale } from "@/i18n/config";
 
@@ -54,6 +54,10 @@ export default async function LandingPage({ params }: { params: Promise<{ locale
 
         <Section deferred id="download" kicker={t.download.kicker} title={t.download.title} lead={t.download.lead} className="bg-surface-2/60">
           <Download locale={locale} t={t} />
+        </Section>
+
+        <Section deferred id="extension" kicker={t.extension.kicker} title={t.extension.title} lead={t.extension.lead}>
+          <Extension locale={locale} t={t} />
         </Section>
 
         <Section deferred id="faq" kicker={t.faq.kicker} title={t.faq.title}>

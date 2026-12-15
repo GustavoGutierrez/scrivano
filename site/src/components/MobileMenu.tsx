@@ -74,7 +74,7 @@ export function MobileMenu({
 
   const item = "flex min-h-11 items-center rounded-xl px-4 text-base font-medium hover:bg-surface-2";
   return (
-    <div ref={root} className="md:hidden">
+    <div ref={root} className="lg:hidden">
       <button
         ref={button}
         type="button"
@@ -92,7 +92,7 @@ export function MobileMenu({
         id={panelId}
         popover={native ? "auto" : undefined}
         hidden={!native && !open}
-        className="menu-panel fixed inset-x-3 top-[4.75rem] bottom-auto m-0 w-auto rounded-3xl border border-line bg-surface p-2 text-fg shadow-lg shadow-greenblack/10 md:hidden"
+        className="menu-panel fixed inset-x-3 top-[4.75rem] bottom-auto m-0 w-auto rounded-3xl border border-line bg-surface p-2 text-fg shadow-lg shadow-greenblack/10 lg:hidden"
       >
         <ul>
           {links.map(([href, label]) => (

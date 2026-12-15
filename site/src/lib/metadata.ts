@@ -1,7 +1,14 @@
 import type { Metadata } from "next";
 import { ogLocale, type Locale } from "@/i18n/config";
 import { getDictionary } from "@/i18n";
-import { EXTENSION_PRIVACY_PATH, ORIGIN, SITE_URL, withBase } from "./site";
+import {
+  EXTENSION_PRIVACY_PATH,
+  LEGAL_PATHS,
+  ORIGIN,
+  SITE_URL,
+  withBase,
+  type LegalPageKey,
+} from "./site";
 
 export const localeUrl = (locale: Locale) => `${SITE_URL}/${locale}/`;
 
@@ -59,34 +66,50 @@ export function localeMetadata(locale: Locale): Metadata {
   };
 }
 
-export const extensionPrivacyUrl = (locale: Locale) =>
-  `${SITE_URL}/${locale}${EXTENSION_PRIVACY_PATH}`;
+/** Absolute URL of a secondary page (`path` inside the locale, e.g. "/terms/"). */
+export const pageUrl = (locale: Locale, path: string) => `${SITE_URL}/${locale}${path}`;
 
-/** hreflang alternates of the extension privacy policy (x-default: the default locale). */
-export const extensionPrivacyAlternates = {
-  es: extensionPrivacyUrl("es"),
-  en: extensionPrivacyUrl("en"),
-  "x-default": extensionPrivacyUrl("es"),
-};
+/** hreflang alternates of a secondary page (x-default: the default locale). */
+export function pageAlternates(path: string) {
+  return { es: pageUrl("es", path), en: pageUrl("en", path), "x-default": pageUrl("es", path) };
+}
 
-/** Metadata of the "Scrivano for Google Meet" privacy policy page (linked from the Chrome Web Store). */
-export function extensionPrivacyMetadata(locale: Locale): Metadata {
-  const t = getDictionary(locale).extensionPrivacy;
+/** Metadata of a secondary (legal) page: canonical, hreflang, indexable, article. */
+export function legalPageMetadata(
+  locale: Locale,
+  path: string,
+  meta: { title: string; description: string },
+): Metadata {
   const other: Locale = locale === "es" ? "en" : "es";
   return {
-    title: t.meta.title,
-    description: t.meta.description,
-    alternates: { canonical: extensionPrivacyUrl(locale), languages: extensionPrivacyAlternates },
+    title: meta.title,
+    description: meta.description,
+    alternates: { canonical: pageUrl(locale, path), languages: pageAlternates(path) },
     robots: { index: true, follow: true },
     openGraph: {
       type: "article",
-      url: extensionPrivacyUrl(locale),
+      url: pageUrl(locale, path),
       siteName: "Scrivano",
-      title: t.meta.title,
-      description: t.meta.description,
+      title: meta.title,
+      description: meta.description,
       locale: ogLocale[locale],
       alternateLocale: [ogLocale[other]],
     },
-    twitter: { card: "summary", title: t.meta.title, description: t.meta.description },
+    twitter: { card: "summary", title: meta.title, description: meta.description },
   };
+}
+
+export const extensionPrivacyUrl = (locale: Locale) => pageUrl(locale, EXTENSION_PRIVACY_PATH);
+
+/** hreflang alternates of the extension privacy policy (x-default: the default locale). */
+export const extensionPrivacyAlternates = pageAlternates(EXTENSION_PRIVACY_PATH);
+
+/** Metadata of the "Scrivano for Google Meet" privacy policy page (linked from the Chrome Web Store). */
+export function extensionPrivacyMetadata(locale: Locale): Metadata {
+  return legalPageMetadata(locale, EXTENSION_PRIVACY_PATH, getDictionary(locale).extensionPrivacy.meta);
+}
+
+/** Metadata of one of the site's legal pages. */
+export function legalMetadata(locale: Locale, key: LegalPageKey): Metadata {
+  return legalPageMetadata(locale, LEGAL_PATHS[key], getDictionary(locale).legal.pages[key].meta);
 }
