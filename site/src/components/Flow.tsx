@@ -50,7 +50,7 @@ export function Flow({
                 refs.current[i] = el;
               }}
               data-index={i}
-              className="lg:flex lg:min-h-[60vh] lg:items-center"
+              className="lg:flex lg:min-h-[60svh] lg:items-center"
             >
               <div
                 className={`border-l-4 pl-6 transition-colors duration-300 ${
