@@ -4127,7 +4127,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "scrivano"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -4164,7 +4164,7 @@ dependencies = [
 
 [[package]]
 name = "scrivano-bridge"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "scrivano-bridge-protocol",
  "tempfile",
@@ -4172,7 +4172,7 @@ dependencies = [
 
 [[package]]
 name = "scrivano-bridge-protocol"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "libc",
  "serde",

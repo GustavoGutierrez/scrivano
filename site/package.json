@@ -1,6 +1,6 @@
 {
   "name": "scrivano-site",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "private": true,
   "description": "Landing page for Scrivano (static export for GitHub Pages)",
   "license": "MIT",
