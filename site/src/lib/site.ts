@@ -4,7 +4,7 @@ export const ORIGIN = "https://gustavogutierrez.github.io";
 export const SITE_URL = `${ORIGIN}${BASE_PATH}`;
 
 /** Current release. The release bump updates it; the page shows it by the download buttons. */
-export const VERSION = "2.2.2";
+export const VERSION = "2.2.3";
 
 export const LINKS = {
   repo: "https://github.com/GustavoGutierrez/scrivano",
