@@ -1,0 +1,15 @@
+[package]
+name = "scrivano-bridge-protocol"
+version = "2.1.0"
+license = "MIT"
+edition = "2021"
+description = "Messages, limits and framing shared by Scrivano, its native messaging host (scrivano-bridge) and the browser extension."
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+# Kernel-verified uid of the peer of a Unix socket (SO_PEERCRED / getpeereid).
+libc = "0.2"
