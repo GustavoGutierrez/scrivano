@@ -231,6 +231,28 @@ fn app_loop<W: Write>(
     }
 }
 
+/// Inside the snap the host is declared with `refresh-mode: ignore-running`, so a
+/// refresh does not wait for it: the host started from the old revision keeps running.
+/// It is superseded once `/snap/<name>/current` points to another revision; it then
+/// exits, and the extension reconnects to the new one. Outside the snap, or when either
+/// revision is unknown, it is never superseded.
+pub fn superseded(own_revision: Option<&str>, current_revision: Option<String>) -> bool {
+    match (own_revision, current_revision) {
+        (Some(own), Some(current)) => !own.is_empty() && own != current,
+        _ => false,
+    }
+}
+
+/// [`superseded`] for this process, from `$SNAP_REVISION` and `/snap/<name>/current`.
+pub fn superseded_now() -> bool {
+    let own = std::env::var("SNAP_REVISION").ok();
+    let current = std::env::var("SNAP_INSTANCE_NAME")
+        .ok()
+        .and_then(|name| std::fs::read_link(format!("/snap/{name}/current")).ok())
+        .map(|link| link.to_string_lossy().into_owned());
+    superseded(own.as_deref(), current)
+}
+
 fn sleep_unless_stopped(total: Duration, stop: &AtomicBool) {
     let mut waited = Duration::ZERO;
     while waited < total && !stop.load(Ordering::SeqCst) {
@@ -470,6 +492,16 @@ mod tests {
         drop(stdin);
         handle.join().expect("ends");
         app.join().expect("app thread");
+    }
+
+    #[test]
+    fn a_bridge_is_superseded_only_when_a_newer_revision_is_current() {
+        assert!(superseded(Some("20"), Some("21".into())));
+        assert!(!superseded(Some("21"), Some("21".into())));
+        // Outside the snap, or when the link cannot be read: keep running.
+        assert!(!superseded(None, Some("21".into())));
+        assert!(!superseded(Some("21"), None));
+        assert!(!superseded(Some(""), Some("21".into())));
     }
 
     #[test]
