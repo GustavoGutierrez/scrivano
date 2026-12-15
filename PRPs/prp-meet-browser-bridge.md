@@ -365,10 +365,55 @@ Test plan:
 - Manual (not automatable here): load unpacked in Chrome, join a real Meet, check status,
   auto-start/stop, labels and the consent notice.
 
+## 11b. Follow-up (app 2.2.1, extension 0.1.1): your name, several speakers, split segments
+
+**Your own voice gets your name.** The extension learns your name from your own tile
+(the "Reframe"/"Backgrounds and effects" controls) and sends `self_identified {meet_code,
+name}` once per meeting (again if it changes). The app keeps it with the meeting
+(`meeting_sessions.self_name`, nullable, added by an idempotent migration) and labels
+microphone segments with it; without it they stay "Micrófono".
+
+**Several remote speakers at once.** `readActiveSpeakers` returns everyone speaking
+(page order, no repeats; `[]` nobody; `undefined` unreadable markers, as before). The
+tracker debounces *sets* (same names in another order = same set) and the extension sends
+`speakers_changed {meet_code, names[], at}`. Storage keeps one `meeting_speaker_events`
+row per change: the whole set as JSON in the new nullable `names_json` column and its
+first name in the legacy `name` column (rows from 2.2.0 read as one-name sets; a
+downgraded app still reads one speaker). The legacy `speaker_changed` maps to a one-name
+set. `MAX_SPEAKER_EVENTS_PER_SESSION` still applies. A segment gets the set that covers
+most of its duration (ties: earliest; no overlap: channel label), labelled in the
+interface language with `i18n::join_names` ("Ana y Luis", "Ana, Luis y Marta" / "Ana and
+Luis"). Speaking time in the meeting card counts every name of a set.
+
+**Split system-track segments at speaker changes.** Whisper runs with token timestamps;
+tokens are grouped into words (`transcription::words_from_tokens`, special tokens
+dropped) and carried through the speech windows into track time. `speaker_split` (pure)
+cuts a system-track segment before the word whose start is closest to each change of the
+speaker set inside it, merges pieces shorter than 0.5 s or without text into a neighbour,
+and merges neighbours that end up with the same label. Without a timeline, for the
+microphone track, or without word times, segments stay exactly as before. Exports need no
+change (pieces are ordinary segments).
+
+**Compatibility.** Still `protocol_version: 1`; the new messages are additive. The app's
+`status` lists `features: ["self_identified", "speakers_changed"]` (omitted when empty).
+The extension sends the new messages only when the last status listed them, otherwise the
+legacy `speaker_changed` (first name) and no self name. Extension 0.1.0 + app 2.2.1 and
+extension 0.1.1 + app 2.2.0 both work. The host relays through the shared protocol crate,
+so it accepts the new types with the app that ships it.
+
+**Robustness.** After an extension reload or auto-update, the orphaned content script
+in an open Meet tab tears itself down once (timers, observer, notice) instead of throwing
+"Extension context invalidated" (`content/runtime-guard.js`).
+
+Not verified automatically: the quality of Whisper's token timestamps on real meetings
+(they are marked experimental in whisper.cpp), and Meet's multi-speaker markup beyond the
+call checked on 2026-12-15.
+
 ## 12. Open Questions
 
 - Should the host auto-launch Scrivano when it is not running (needs a desktop-file launch
   that works inside and outside the snap)?
-- Should the local participant ("You") from Meet be used to name the microphone voice?
+- ~~Should the local participant ("You") from Meet be used to name the microphone voice?~~
+  Yes, since 2.2.1 (see 11b).
 - Publish to the Chrome Web Store (same key) or keep load-unpacked only?
 - Should a disconnect of the extension for longer than N minutes count as "meeting ended"?

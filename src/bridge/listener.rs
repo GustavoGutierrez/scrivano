@@ -173,8 +173,12 @@ fn serve(stream: UnixStream, shared: &BridgeShared, stop: &AtomicBool) -> io::Re
                     }
                 };
                 let allowed = match &message {
-                    ExtensionMessage::SpeakerChanged { .. } => speakers.try_take(Instant::now()),
-                    ExtensionMessage::Participants { .. } => participants.try_take(Instant::now()),
+                    ExtensionMessage::SpeakerChanged { .. }
+                    | ExtensionMessage::SpeakersChanged { .. } => speakers.try_take(Instant::now()),
+                    ExtensionMessage::Participants { .. }
+                    | ExtensionMessage::SelfIdentified { .. } => {
+                        participants.try_take(Instant::now())
+                    }
                     _ => true,
                 };
                 if !allowed {

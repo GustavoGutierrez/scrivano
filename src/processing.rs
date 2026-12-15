@@ -178,6 +178,24 @@ fn event_row(session_id: &str, recording_id: i64, event: &CaptureEvent) -> Recor
     }
 }
 
+/// `title_source` of a title typed in "Nueva grabación" (the AI never replaces it).
+const TITLE_FROM_USER: &str = "user";
+/// `title_source` of the Google Meet title from the browser extension (kept as well).
+const TITLE_FROM_MEETING: &str = "meeting";
+
+/// Title a new recording starts with: the one typed before recording, else the title of
+/// the Meet call it recorded. `None` leaves it to the AI.
+fn initial_title(typed: Option<&str>, meeting: Option<&str>) -> Option<(String, &'static str)> {
+    let clean = |t: Option<&str>| {
+        t.map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+    };
+    clean(typed)
+        .map(|t| (t, TITLE_FROM_USER))
+        .or_else(|| clean(meeting).map(|t| (t, TITLE_FROM_MEETING)))
+}
+
 /// Writes the mix and registers the recording (shared by finish and recovery).
 fn register_recording(
     details: &SaveDetails,
@@ -212,6 +230,15 @@ fn register_recording(
     ))?;
     let duration_secs = samples_to_secs(duration_samples);
     let txt = txt_path.to_string_lossy().into_owned();
+    // A Meet call recorded with the browser extension names the recording when nothing
+    // was typed (whether it started by hand or automatically).
+    let meeting_title = crate::meeting::meeting_of_session(db.conn(), &details.session_id)
+        .unwrap_or_else(|e| {
+            eprintln!("[processing] no se pudo leer la reunión de la sesión: {e}");
+            None
+        })
+        .and_then(|m| m.title);
+    let title = initial_title(details.title.as_deref(), meeting_title.as_deref());
     let recording_id = db.insert_recording(NewRecording {
         filename: &filename,
         filepath: &txt,
@@ -219,16 +246,12 @@ fn register_recording(
         duration_secs,
         ollama_used: false,
         ollama_model: None,
-        title: details.title.as_deref().filter(|t| !t.trim().is_empty()),
+        title: title.as_ref().map(|(t, _)| t.as_str()),
         tags: None,
     })?;
-    if details
-        .title
-        .as_deref()
-        .is_some_and(|t| !t.trim().is_empty())
-    {
-        // Typed in "Nueva grabación": the AI never replaces it.
-        db.set_title_source(recording_id, "user")?;
+    if let Some((_, source)) = &title {
+        // The AI only names recordings without a title or with one it wrote itself.
+        db.set_title_source(recording_id, source)?;
     }
     db.update_recording_capture_info(
         recording_id,
@@ -516,6 +539,20 @@ mod tests {
             "[00:01] Micrófono: Buen día.\n[00:01] Sistema: Hola.\n[00:04] Sistema: Perfecto."
         );
         assert_eq!(stamp(3_725.0), "1:02:05");
+    }
+
+    #[test]
+    fn typed_title_wins_then_the_meeting_title() {
+        assert_eq!(
+            initial_title(Some("Retro"), Some("Weekly sync")),
+            Some(("Retro".to_string(), TITLE_FROM_USER))
+        );
+        assert_eq!(
+            initial_title(Some("  "), Some(" Weekly sync ")),
+            Some(("Weekly sync".to_string(), TITLE_FROM_MEETING))
+        );
+        assert_eq!(initial_title(None, Some("")), None);
+        assert_eq!(initial_title(None, None), None);
     }
 
     #[test]

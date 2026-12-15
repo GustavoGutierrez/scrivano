@@ -282,10 +282,16 @@ pub fn transcribe_windows<E>(
         for segment in run(i, &audio)? {
             let start_sec = window.source_time(segment.start_sec, rate);
             let end_sec = window.source_time(segment.end_sec, rate).max(start_sec);
+            let words = segment
+                .words
+                .iter()
+                .map(|w| w.mapped(|t| window.source_time(t, rate)))
+                .collect();
             segments.push(TranscriptSegment {
                 start_sec,
                 end_sec,
                 text: segment.text,
+                words,
             });
         }
     }
@@ -338,6 +344,7 @@ mod tests {
             start_sec: start,
             end_sec: end,
             text: text.to_string(),
+            ..Default::default()
         }
     }
 

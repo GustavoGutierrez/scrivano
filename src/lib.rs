@@ -38,6 +38,7 @@ pub mod settings_store;
 pub mod shortcuts;
 pub mod single_instance;
 pub mod snap_paths;
+pub mod speaker_split;
 pub mod speech;
 pub mod speech_regions;
 pub mod summarization;

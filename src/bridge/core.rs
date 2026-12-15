@@ -2,7 +2,7 @@
 //! extension and capture start/end go in, [`Effect`]s come out. The listener executes the
 //! effects (database writes, automatic finish, waking the UI); tests check them directly.
 
-use scrivano_bridge_protocol::{ExtensionMessage, Status};
+use scrivano_bridge_protocol::{ExtensionMessage, Status, SUPPORTED_FEATURES};
 
 use crate::coordinator::SessionId;
 use crate::meeting::MeetingRecord;
@@ -47,6 +47,8 @@ pub struct CurrentMeeting {
     pub url: String,
     pub started_at_ms: u64,
     pub participants: Vec<String>,
+    /// Your own name in the call, once the extension reported it.
+    pub self_name: Option<String>,
 }
 
 /// An automatic start the UI should perform.
@@ -64,10 +66,15 @@ pub enum Effect {
         session_id: String,
         names: Vec<String>,
     },
+    /// Who is speaking from `offset_sec` on (empty: nobody).
     SpeakerEvent {
         session_id: String,
         offset_sec: f64,
-        name: Option<String>,
+        names: Vec<String>,
+    },
+    SetSelfName {
+        session_id: String,
+        name: String,
     },
     MeetingEnded {
         session_id: String,
@@ -97,6 +104,7 @@ fn record_for(capture: &CaptureInfo, meeting: &CurrentMeeting) -> MeetingRecord 
         started_at_ms: Some(crate::bridge::ms_to_i64(meeting.started_at_ms)),
         ended_at_ms: None,
         participants: meeting.participants.clone(),
+        self_name: meeting.self_name.clone(),
     }
 }
 
@@ -153,9 +161,9 @@ impl BridgeCore {
                     .meeting
                     .as_ref()
                     .is_some_and(|m| m.meet_code == meet_code);
-                let participants = match (&self.meeting, same) {
-                    (Some(m), true) => m.participants.clone(),
-                    _ => Vec::new(),
+                let (participants, self_name) = match (&self.meeting, same) {
+                    (Some(m), true) => (m.participants.clone(), m.self_name.clone()),
+                    _ => (Vec::new(), None),
                 };
                 self.meeting = Some(CurrentMeeting {
                     meet_code: meet_code.clone(),
@@ -163,6 +171,7 @@ impl BridgeCore {
                     url,
                     started_at_ms: started_at,
                     participants,
+                    self_name,
                 });
                 let mut effects = Vec::new();
                 if let Some((capture, meeting)) = self.attached() {
@@ -191,16 +200,26 @@ impl BridgeCore {
                 meet_code,
                 name,
                 at,
-            } => match self.attached() {
-                Some((capture, meeting)) if meeting.meet_code == meet_code => {
-                    vec![Effect::SpeakerEvent {
+            } => self.speakers(&meet_code, name.into_iter().collect(), at, now_ms, clock),
+            ExtensionMessage::SpeakersChanged {
+                meet_code,
+                names,
+                at,
+            } => self.speakers(&meet_code, names, at, now_ms, clock),
+            ExtensionMessage::SelfIdentified { meet_code, name } => {
+                let Some(meeting) = self.meeting.as_mut().filter(|m| m.meet_code == meet_code)
+                else {
+                    return Vec::new();
+                };
+                meeting.self_name = Some(name.clone());
+                match &self.capture {
+                    Some(capture) => vec![Effect::SetSelfName {
                         session_id: capture.session_id.clone(),
-                        offset_sec: speaker_offset(clock, now_ms, at),
                         name,
-                    }]
+                    }],
+                    None => Vec::new(),
                 }
-                _ => Vec::new(),
-            },
+            }
             ExtensionMessage::MeetingEnded { meet_code, at } => {
                 if self
                     .meeting
@@ -231,6 +250,27 @@ impl BridgeCore {
                 }
                 effects
             }
+        }
+    }
+
+    /// A change of the speaker set of `meet_code` (stored only while it is recorded).
+    fn speakers(
+        &self,
+        meet_code: &str,
+        names: Vec<String>,
+        at: u64,
+        now_ms: u64,
+        clock: ClockReading,
+    ) -> Vec<Effect> {
+        match self.attached() {
+            Some((capture, meeting)) if meeting.meet_code == meet_code => {
+                vec![Effect::SpeakerEvent {
+                    session_id: capture.session_id.clone(),
+                    offset_sec: speaker_offset(clock, now_ms, at),
+                    names,
+                }]
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -290,6 +330,7 @@ impl BridgeCore {
             recording: clock.recording,
             auto_record_enabled: self.settings.enabled && self.settings.auto_record,
             reason: None,
+            features: SUPPORTED_FEATURES.iter().map(|f| f.to_string()).collect(),
         }
     }
 }
@@ -407,7 +448,7 @@ mod tests {
             vec![Effect::SpeakerEvent {
                 session_id: "s1".into(),
                 offset_sec: 9.5,
-                name: Some("Ana".into())
+                names: vec!["Ana".into()]
             }]
         );
         let effects = core.handle(ended(), NOW, running(20.0));
@@ -516,6 +557,95 @@ mod tests {
             recording: true,
         };
         assert_eq!(speaker_offset(paused, NOW, NOW - 1_000), 42.0);
+    }
+
+    #[test]
+    fn speaker_sets_and_the_legacy_single_speaker_give_the_same_events() {
+        let mut core = enabled(false);
+        core.handle(started(CODE), NOW, idle());
+        core.capture_started(capture(1, None));
+        let set = ExtensionMessage::SpeakersChanged {
+            meet_code: CODE.into(),
+            names: vec!["Ana".into(), "Luis".into()],
+            at: NOW,
+        };
+        assert_eq!(
+            core.handle(set, NOW, running(4.0)),
+            vec![Effect::SpeakerEvent {
+                session_id: "s1".into(),
+                offset_sec: 4.0,
+                names: vec!["Ana".into(), "Luis".into()]
+            }]
+        );
+        let nobody = ExtensionMessage::SpeakersChanged {
+            meet_code: CODE.into(),
+            names: vec![],
+            at: NOW,
+        };
+        assert!(matches!(
+            &core.handle(nobody, NOW, running(5.0))[..],
+            [Effect::SpeakerEvent { names, .. }] if names.is_empty()
+        ));
+        // Legacy `speaker_changed` from extension 0.1.0: a one-name set, or nobody.
+        assert!(matches!(
+            &core.handle(speaker(None, NOW), NOW, running(6.0))[..],
+            [Effect::SpeakerEvent { names, .. }] if names.is_empty()
+        ));
+        // Another meeting's speakers are ignored.
+        let other = ExtensionMessage::SpeakersChanged {
+            meet_code: "zzz-zzzz-zzz".into(),
+            names: vec!["X".into()],
+            at: NOW,
+        };
+        assert!(core.handle(other, NOW, running(7.0)).is_empty());
+    }
+
+    #[test]
+    fn your_own_name_is_kept_with_the_meeting_and_stored_with_the_capture() {
+        let me = |code: &str, name: &str| ExtensionMessage::SelfIdentified {
+            meet_code: code.into(),
+            name: name.into(),
+        };
+        let mut core = enabled(false);
+        assert!(
+            core.handle(me(CODE, "Gus"), NOW, idle()).is_empty(),
+            "no meeting yet"
+        );
+        core.handle(started(CODE), NOW, idle());
+        // Known before the recording starts: stored when it attaches.
+        assert!(core.handle(me(CODE, "Gus"), NOW, idle()).is_empty());
+        let effects = core.capture_started(capture(1, None));
+        assert!(
+            matches!(&effects[..], [Effect::UpsertMeeting(r)] if r.self_name.as_deref() == Some("Gus"))
+        );
+        // A page reload restarts the same meeting and keeps the name.
+        let effects = core.handle(started(CODE), NOW, running(1.0));
+        assert!(
+            matches!(&effects[..], [Effect::UpsertMeeting(r)] if r.self_name.as_deref() == Some("Gus"))
+        );
+        // Learned while recording: stored right away.
+        assert_eq!(
+            core.handle(me(CODE, "Gustavo"), NOW, running(2.0)),
+            vec![Effect::SetSelfName {
+                session_id: "s1".into(),
+                name: "Gustavo".into()
+            }]
+        );
+        assert!(core
+            .handle(me("zzz-zzzz-zzz", "X"), NOW, running(2.0))
+            .is_empty());
+    }
+
+    #[test]
+    fn status_advertises_the_optional_messages() {
+        let status = enabled(false).status(idle());
+        assert_eq!(
+            status.features,
+            vec![
+                "self_identified".to_string(),
+                "speakers_changed".to_string()
+            ]
+        );
     }
 
     #[test]

@@ -128,6 +128,7 @@ impl App {
                     self.notebook_status(ui, entry, &mut nb_actions);
                     match self.detail_tab {
                         DetailTab::Summary => {
+                            self.meeting_card(ui, entry);
                             let has_legacy = !self.load_summaries(entry.id).is_empty();
                             if !self.notebook_summary_tab(ui, entry, has_legacy, &mut nb_actions) {
                                 if has_legacy {
@@ -725,6 +726,143 @@ impl App {
                 },
             );
         });
+    }
+
+    /// Meeting of `entry` and its speaking times, read from the database once per
+    /// recording (`None` when it was not captured during a Google Meet call).
+    fn detail_meeting(&mut self, entry: &RecordingEntry) -> Option<super::DetailMeeting> {
+        if let Some((id, cached)) = &self.detail_meeting {
+            if *id == entry.id {
+                return cached.clone();
+            }
+        }
+        let loaded = self.db.as_ref().and_then(|db| {
+            let record = match crate::meeting::meeting_of_recording(db.conn(), entry.id) {
+                Ok(record) => record?,
+                Err(e) => {
+                    eprintln!("[ui] Error cargando la reunión de {}: {}", entry.id, e);
+                    return None;
+                }
+            };
+            let timeline = crate::meeting::timeline_of_recording(db.conn(), entry.id)
+                .unwrap_or_else(|e| {
+                    eprintln!("[ui] Error cargando los turnos de {}: {}", entry.id, e);
+                    Vec::new()
+                });
+            let speaking = crate::meeting::speaking_times(&timeline, entry.duration_secs);
+            Some((record, speaking))
+        });
+        self.detail_meeting = Some((entry.id, loaded.clone()));
+        loaded
+    }
+
+    /// "Reunión de Google Meet" card: title or code, code, start, length and the people
+    /// in the call. Nothing for recordings without meeting data.
+    fn meeting_card(&mut self, ui: &mut egui::Ui, entry: &RecordingEntry) {
+        let Some((record, speaking)) = self.detail_meeting(entry) else {
+            return;
+        };
+        let card = crate::meeting::meeting_card(&record, &speaking);
+        let p = palette(ui);
+        components::card_frame(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            components::card_title(
+                ui,
+                icons::VIDEO_CAMERA,
+                tr!(es: "Reunión de Google Meet", en: "Google Meet meeting"),
+            );
+            ui.add(egui::Label::new(body(&card.heading)).wrap(true));
+            let started = card
+                .started_at_ms
+                .and_then(chrono::DateTime::from_timestamp_millis)
+                .map(|t| {
+                    let local = t.with_timezone(&chrono::Local).naive_local();
+                    crate::i18n::format_date_time(crate::i18n::lang(), local)
+                });
+            let duration = card
+                .duration_secs
+                .map(crate::models::download::format_duration);
+            if card.code.is_some() || started.is_some() || duration.is_some() {
+                ui.add_space(SPACE_4);
+                let style = IconTextStyle::meta(p.text_secondary);
+                ui.horizontal_wrapped(|ui| {
+                    let mut first = true;
+                    let mut item = |ui: &mut egui::Ui, glyph: &str, text: &str, tip: &str| {
+                        if !first {
+                            components::icon_text_separator(ui, &style);
+                        }
+                        first = false;
+                        components::icon_text_inline(ui, glyph, text, style.clone())
+                            .on_hover_text(tip);
+                    };
+                    if let Some(code) = &card.code {
+                        item(
+                            ui,
+                            icons::HASH,
+                            code,
+                            tr!(es: "Código de la reunión", en: "Meeting code"),
+                        );
+                    }
+                    if let Some(started) = &started {
+                        item(
+                            ui,
+                            icons::CALENDAR_BLANK,
+                            started,
+                            tr!(es: "Inicio de la reunión", en: "Meeting start"),
+                        );
+                    }
+                    if let Some(duration) = &duration {
+                        item(
+                            ui,
+                            icons::CLOCK,
+                            duration,
+                            tr!(es: "Duración de la reunión", en: "Meeting length"),
+                        );
+                    }
+                });
+            }
+            ui.add_space(SPACE_12);
+            let count = card.participants.len();
+            components::icon_text(
+                ui,
+                icons::USERS,
+                &trn!(
+                    count,
+                    es: ["{count} participante", "{count} participantes"],
+                    en: ["{count} participant", "{count} participants"]
+                ),
+                IconTextStyle::meta(p.text_secondary),
+            );
+            ui.add_space(SPACE_4);
+            if card.participants.is_empty() {
+                ui.label(body_secondary(
+                    ui,
+                    tr!(es: "Sin participantes detectados", en: "No participants detected"),
+                ));
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    for participant in &card.participants {
+                        components::tech_badge(ui, &crate::meeting::participant_label(participant));
+                    }
+                });
+                if card.participants.iter().any(|p| p.speaking_secs.is_some()) {
+                    ui.add_space(SPACE_4);
+                    ui.add(
+                        egui::Label::new(meta(
+                            ui,
+                            tr!(
+                                es: "El tiempo junto a cada nombre es aproximado: sale de quién \
+                                     hablaba en la reunión mientras se grababa.",
+                                en: "The time next to each name is approximate: it comes from \
+                                     who was speaking in the call while recording."
+                            ),
+                        ))
+                        .wrap(true),
+                    );
+                }
+            }
+        });
+        ui.add_space(SPACE_16);
     }
 
     /// Transcript text of `entry`, read from disk once and cached by recording id.
