@@ -1,6 +1,6 @@
 [package]
 name = "scrivano-bridge"
-version = "2.2.1"
+version = "2.2.2"
 license = "MIT"
 edition = "2021"
 description = "Chrome native messaging host that relays the Scrivano browser extension to the running Scrivano app over a same-user Unix socket."
