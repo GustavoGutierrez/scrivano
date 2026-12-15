@@ -1,10 +1,12 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import { icons, languageAlternates } from "@/lib/metadata";
 import { LOCALE_REDIRECT_SCRIPT } from "@/lib/locale-redirect";
 import { SITE_URL, withBase } from "@/lib/site";
 import { inter, manrope } from "../fonts";
 import "../globals.css";
+
+export const viewport: Viewport = { colorScheme: "light dark" };
 
 export const metadata: Metadata = {
   title: "Scrivano",

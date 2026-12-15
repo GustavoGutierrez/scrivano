@@ -46,6 +46,7 @@ export function Calculator({ locale, t }: { locale: Locale; t: Dictionary["calcu
               name={f.key}
               type="number"
               inputMode="numeric"
+              autoComplete="off"
               min={LIMITS[f.key].min}
               max={LIMITS[f.key].max}
               step={f.step}

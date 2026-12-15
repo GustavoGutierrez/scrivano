@@ -1,7 +1,9 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { withBase } from "@/lib/site";
 import { inter, manrope } from "./fonts";
 import "./globals.css";
+
+export const viewport: Viewport = { colorScheme: "light dark" };
 
 export const metadata: Metadata = {
   title: "404 · Scrivano",

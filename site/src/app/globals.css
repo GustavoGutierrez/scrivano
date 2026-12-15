@@ -38,24 +38,69 @@
   --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+/* Theme tokens: one `light-dark()` value per token. The root follows the system
+   (`light dark`) until the visitor picks a theme, which the inline theme script mirrors
+   into `data-theme`. Custom properties resolve `light-dark()` where they are declared, so
+   the tokens are declared again on every `data-theme` subtree (the privacy band, the
+   lightbox) to resolve against that subtree's own scheme. */
 :root {
+  color-scheme: light dark;
+  accent-color: var(--accent);
+}
+:root,
+[data-theme] {
+  --bg: light-dark(#fafcfa, #0d1514); /* green-black in dark */
+  --surface: light-dark(#ffffff, #14201e);
+  --surface-2: light-dark(#edf6f0, #193238);
+  --fg: light-dark(#193238, #edf6f0); /* dark: 15:1 on green-black */
+  /* light: 6.3:1 on mist, 6.8:1 on warm white · dark: 8.5:1 on surface */
+  --muted: light-dark(#4a5e5a, #a9bdb6);
+  --line: light-dark(#cfe1d6, #26403a);
+  --accent: light-dark(#09683d, #45e3a0); /* light: 6.7:1 on warm white · dark: 11:1 */
+  --accent-bg: light-dark(#09683d, #9bdf59); /* primary button background */
+  --accent-fg: light-dark(#ffffff, #0d1514); /* 6.9:1 on forest · 11.5:1 on lime */
+  --highlight: light-dark(#77c849, #9bdf59);
+  --ring: light-dark(#09683d, #9bdf59);
+}
+[data-theme="light"] {
   color-scheme: light;
-  --bg: #fafcfa;
-  --surface: #ffffff;
-  --surface-2: #edf6f0;
-  --fg: #193238;
-  --muted: #4a5e5a; /* 6.3:1 on mist, 6.8:1 on warm white */
-  --line: #cfe1d6;
-  --accent: #09683d; /* text/links: 6.7:1 on warm white */
-  --accent-bg: #09683d; /* primary button background */
-  --accent-fg: #ffffff; /* 6.9:1 on forest */
-  --highlight: #77c849;
-  --ring: #09683d;
+}
+[data-theme="dark"] {
+  color-scheme: dark;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
+/* Browsers without `light-dark()` (Safari < 17.5, Firefox < 120): the same palette with
+   explicit overrides. */
+@supports not (color: light-dark(#000, #fff)) {
+  :root {
+    --bg: #fafcfa;
+    --surface: #ffffff;
+    --surface-2: #edf6f0;
+    --fg: #193238;
+    --muted: #4a5e5a;
+    --line: #cfe1d6;
+    --accent: #09683d;
+    --accent-bg: #09683d;
+    --accent-fg: #ffffff;
+    --highlight: #77c849;
+    --ring: #09683d;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0d1514;
+      --surface: #14201e;
+      --surface-2: #193238;
+      --fg: #edf6f0;
+      --muted: #a9bdb6;
+      --line: #26403a;
+      --accent: #45e3a0;
+      --accent-bg: #9bdf59;
+      --accent-fg: #0d1514;
+      --highlight: #9bdf59;
+      --ring: #9bdf59;
+    }
+  }
+  [data-theme="dark"] {
     --bg: #0d1514;
     --surface: #14201e;
     --surface-2: #193238;
@@ -70,21 +115,6 @@
   }
 }
 
-[data-theme="dark"] {
-  color-scheme: dark;
-  --bg: #0d1514; /* green-black */
-  --surface: #14201e;
-  --surface-2: #193238;
-  --fg: #edf6f0; /* 15:1 on green-black */
-  --muted: #a9bdb6; /* 8.5:1 on surface */
-  --line: #26403a;
-  --accent: #45e3a0; /* 11:1 on green-black */
-  --accent-bg: #9bdf59;
-  --accent-fg: #0d1514; /* 11.5:1 on lime */
-  --highlight: #9bdf59;
-  --ring: #9bdf59;
-}
-
 @layer base {
   /* Tailwind v4 dropped the pointer cursor on buttons: everything clickable shows it. */
   button:not(:disabled),
@@ -96,8 +126,8 @@
     cursor: pointer;
   }
   html {
-    scroll-behavior: smooth;
     scroll-padding-top: 6rem;
+    scrollbar-gutter: stable;
     -webkit-text-size-adjust: 100%;
   }
   body {
@@ -114,7 +144,9 @@
     letter-spacing: -0.02em;
     text-wrap: balance;
   }
-  p {
+  p,
+  li,
+  figcaption {
     text-wrap: pretty;
   }
   :focus-visible {
@@ -128,10 +160,18 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
+/* Motion is opt-in: smooth scrolling and cross-document transitions (the language
+   switch) only run for visitors who have not asked for reduced motion. */
+@media (prefers-reduced-motion: no-preference) {
   html {
-    scroll-behavior: auto;
+    scroll-behavior: smooth;
   }
+  @view-transition {
+    navigation: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
@@ -190,12 +230,12 @@
     border-radius: 999px;
     font-weight: 600;
     transition:
-      transform 150ms ease,
+      translate 150ms ease,
       background-color 150ms ease,
       border-color 150ms ease;
   }
   .btn:hover {
-    transform: translateY(-1px);
+    translate: 0 -1px;
   }
   .btn-primary {
     background: var(--accent-bg);
@@ -222,5 +262,144 @@
     box-shadow:
       0 1px 2px rgb(13 21 20 / 0.06),
       0 24px 48px -24px rgb(13 21 20 / 0.35);
+  }
+}
+
+/* Native <details> FAQ: no default marker, and the answer animates open where the
+   browser supports `::details-content` + `interpolate-size` (otherwise it just opens). */
+.faq-item > summary {
+  list-style: none;
+}
+.faq-item > summary::-webkit-details-marker {
+  display: none;
+}
+@supports selector(::details-content) {
+  @media (prefers-reduced-motion: no-preference) {
+    .faq-item {
+      interpolate-size: allow-keywords;
+    }
+    .faq-item::details-content {
+      block-size: 0;
+      overflow-y: clip;
+      transition:
+        block-size 250ms ease,
+        content-visibility 250ms allow-discrete;
+    }
+    .faq-item[open]::details-content {
+      block-size: auto;
+    }
+  }
+}
+
+/* Popover (mobile menu) and modal <dialog> (lightbox): entry and exit are CSS
+   transitions; `allow-discrete` keeps them in the top layer until the exit finishes. */
+.menu-panel,
+.lightbox,
+.lightbox::backdrop {
+  transition:
+    opacity 180ms ease,
+    translate 180ms ease,
+    overlay 180ms ease allow-discrete,
+    display 180ms ease allow-discrete;
+}
+.menu-panel:not(:popover-open),
+.lightbox:not([open]),
+.lightbox:not([open])::backdrop {
+  opacity: 0;
+}
+.menu-panel:not(:popover-open) {
+  translate: 0 -0.5rem;
+}
+@starting-style {
+  .menu-panel:popover-open {
+    opacity: 0;
+    translate: 0 -0.5rem;
+  }
+  .lightbox[open],
+  .lightbox[open]::backdrop {
+    opacity: 0;
+  }
+}
+/* No popover support: the menu is a plain panel toggled with the `hidden` attribute
+   (and stays hidden before hydration, while it still carries `popover`). */
+@supports not selector(:popover-open) {
+  .menu-panel {
+    opacity: 1;
+    translate: none;
+  }
+  .menu-panel[popover] {
+    display: none;
+  }
+}
+.lightbox::backdrop {
+  background: rgb(13 21 20 / 0.85);
+  backdrop-filter: blur(8px);
+}
+
+/* Scroll reveal for cards: a CSS scroll-driven animation (no JavaScript). Browsers
+   without view timelines, and reduced-motion visitors, simply show the content. */
+@keyframes reveal {
+  from {
+    opacity: 0;
+    translate: 0 1.5rem;
+  }
+}
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .reveal {
+      animation: reveal linear both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 90%;
+    }
+    /* A light stagger: later cards in a row finish slightly later. */
+    li:nth-child(2) > .reveal {
+      animation-range: entry 5% entry 95%;
+    }
+    li:nth-child(3) > .reveal {
+      animation-range: entry 10% entry 100%;
+    }
+    li:nth-child(n + 4) > .reveal {
+      animation-range: entry 15% cover 30%;
+    }
+  }
+}
+
+/* Demo screenshot change: the new image fades in over the previous one. */
+@keyframes shot-in {
+  from {
+    opacity: 0;
+    scale: 0.985;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .shot-in {
+    animation: shot-in 350ms ease-out;
+  }
+}
+
+/* Long sections below the fold skip rendering until they approach the viewport.
+   `auto` remembers the real size once rendered, so anchors and the scrollbar stay put. */
+.defer-render {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 900px;
+}
+
+/* Theme toggle: the icon and accessible name describe the next state and come from
+   `data-theme-next` (set before paint), so they are right before hydration too. */
+.theme-next {
+  display: none;
+}
+:root:not([data-theme-next]) .theme-next-dark,
+[data-theme-next="dark"] .theme-next-dark,
+[data-theme-next="light"] .theme-next-light,
+[data-theme-next="system"] .theme-next-system {
+  display: contents;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme-next]) .theme-next-dark {
+    display: none;
+  }
+  :root:not([data-theme-next]) .theme-next-light {
+    display: contents;
   }
 }

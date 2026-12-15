@@ -4,7 +4,6 @@ import { Demo } from "@/components/Demo";
 import { Faq } from "@/components/Faq";
 import { Flow } from "@/components/Flow";
 import { Gallery } from "@/components/Gallery";
-import { MotionProvider } from "@/components/Motion";
 import { Section } from "@/components/Section";
 import { Download, Features, Footer, Hero, Nav, Privacy } from "@/components/sections";
 import { getDictionary } from "@/i18n";
@@ -16,7 +15,7 @@ export default async function LandingPage({ params }: { params: Promise<{ locale
   const t = getDictionary(locale);
 
   return (
-    <MotionProvider>
+    <>
       <a
         href="#main"
         className="sr-only z-50 rounded-full bg-accent-bg px-5 py-3 font-semibold text-accent-fg focus:not-sr-only focus:fixed focus:top-4 focus:left-4"
@@ -35,33 +34,33 @@ export default async function LandingPage({ params }: { params: Promise<{ locale
           <Features t={t.features} />
         </Section>
 
-        <Section id="how" kicker={t.flow.kicker} title={t.flow.title} className="bg-surface-2/60">
+        <Section deferred id="how" kicker={t.flow.kicker} title={t.flow.title} className="bg-surface-2/60">
           <Flow locale={locale} t={t.flow} shots={t.shots} />
         </Section>
 
-        <Section id="productivity" kicker={t.calculator.kicker} title={t.calculator.title} lead={t.calculator.lead}>
+        <Section deferred id="productivity" kicker={t.calculator.kicker} title={t.calculator.title} lead={t.calculator.lead}>
           <Calculator locale={locale} t={t.calculator} />
         </Section>
 
         <div data-theme="dark" className="bg-charcoal text-fg">
-          <Section id="privacy" kicker={t.privacy.kicker} title={t.privacy.title} lead={t.privacy.lead}>
+          <Section deferred id="privacy" kicker={t.privacy.kicker} title={t.privacy.title} lead={t.privacy.lead}>
             <Privacy t={t.privacy} />
           </Section>
         </div>
 
-        <Section id="gallery" kicker={t.gallery.kicker} title={t.gallery.title} lead={t.gallery.lead}>
+        <Section deferred id="gallery" kicker={t.gallery.kicker} title={t.gallery.title} lead={t.gallery.lead}>
           <Gallery locale={locale} t={t.gallery} shots={t.shots} />
         </Section>
 
-        <Section id="download" kicker={t.download.kicker} title={t.download.title} lead={t.download.lead} className="bg-surface-2/60">
+        <Section deferred id="download" kicker={t.download.kicker} title={t.download.title} lead={t.download.lead} className="bg-surface-2/60">
           <Download locale={locale} t={t} />
         </Section>
 
-        <Section id="faq" kicker={t.faq.kicker} title={t.faq.title}>
+        <Section deferred id="faq" kicker={t.faq.kicker} title={t.faq.title}>
           <Faq items={t.faq.items} />
         </Section>
       </main>
       <Footer locale={locale} t={t} />
-    </MotionProvider>
+    </>
   );
 }

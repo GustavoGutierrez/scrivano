@@ -98,6 +98,21 @@ for (const { locale, h1, other, switchLabel } of LOCALES) {
       await expect(first).toBeFocused();
     });
 
+    test("gallery lightbox is a modal dialog that restores focus to its opener", async ({ page }) => {
+      await page.goto(`/scrivano/${locale}/#gallery`);
+      const third = page.locator("#gallery ul button").nth(2);
+      await third.click();
+      const dialog = page.getByRole("dialog");
+      await expect(dialog).toBeVisible();
+      // Native modal: the page behind is inert and focus starts inside the dialog.
+      expect(await dialog.evaluate((d) => d.matches(":modal"))).toBe(true);
+      expect(await dialog.evaluate((d) => d.contains(document.activeElement))).toBe(true);
+      await expect(dialog.getByText(/^3 /)).toBeVisible();
+      await dialog.getByRole("button", { name: /^(Cerrar|Close)/ }).click();
+      await expect(dialog).toBeHidden();
+      await expect(third).toBeFocused();
+    });
+
     test("demo tabs follow the ARIA tabs keyboard pattern", async ({ page }) => {
       await page.goto(`/scrivano/${locale}/#demo`);
       const tabs = page.getByRole("tab");
@@ -122,6 +137,76 @@ for (const { locale, h1, other, switchLabel } of LOCALES) {
       await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
       await page.reload();
       await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    });
+
+    test("theme toggle can return to following the system", async ({ page }) => {
+      await page.emulateMedia({ colorScheme: "light" });
+      await page.goto(`/scrivano/${locale}/`);
+      const html = page.locator("html");
+      const nav = page.getByRole("navigation").first();
+      await expect(html).toHaveAttribute("data-theme-pref", "system");
+      await nav.getByRole("button", { name: /tema oscuro|dark theme/i }).click();
+      await expect(html).toHaveAttribute("data-theme-pref", "dark");
+      // From an explicit choice that differs from the system, the next step is "system".
+      await nav.getByRole("button", { name: /tema del sistema|system theme/i }).click();
+      await expect(html).toHaveAttribute("data-theme-pref", "system");
+      await expect(html).toHaveAttribute("data-theme", "light");
+      expect(await page.evaluate(() => localStorage.getItem("theme"))).toBeNull();
+      // While following the system, a system change applies immediately.
+      await page.emulateMedia({ colorScheme: "dark" });
+      await expect(html).toHaveAttribute("data-theme", "dark");
+      await page.reload();
+      await expect(html).toHaveAttribute("data-theme", "dark");
+      await expect(html).toHaveAttribute("data-theme-pref", "system");
+    });
+
+    test("theme choice syncs across open tabs", async ({ context }) => {
+      const a = await context.newPage();
+      const b = await context.newPage();
+      await a.emulateMedia({ colorScheme: "light" });
+      await b.emulateMedia({ colorScheme: "light" });
+      await a.goto(`/scrivano/${locale}/`);
+      await b.goto(`/scrivano/${locale}/`);
+      await expect(b.locator("html")).toHaveAttribute("data-theme", "light");
+      await a
+        .getByRole("navigation")
+        .first()
+        .getByRole("button", { name: /tema oscuro|dark theme/i })
+        .click();
+      await expect(b.locator("html")).toHaveAttribute("data-theme", "dark");
+      await expect(b.locator("html")).toHaveAttribute("data-theme-pref", "dark");
+    });
+
+    test("FAQ answers open one at a time and work without scripts", async ({ page }) => {
+      await page.goto(`/scrivano/${locale}/#faq`);
+      const items = page.locator("#faq details");
+      await items.nth(0).locator("summary").click();
+      await expect(items.nth(0)).toHaveAttribute("open", "");
+      await items.nth(1).locator("summary").click();
+      await expect(items.nth(1)).toHaveAttribute("open", "");
+      await expect(items.nth(0)).not.toHaveAttribute("open", "");
+    });
+
+    test("ships a CSP that the page never violates", async ({ page }) => {
+      await page.addInitScript(() => {
+        (window as unknown as { __csp: string[] }).__csp = [];
+        document.addEventListener("securitypolicyviolation", (e) =>
+          (window as unknown as { __csp: string[] }).__csp.push(`${e.violatedDirective} ${e.blockedURI}`),
+        );
+      });
+      await page.goto(`/scrivano/${locale}/`);
+      await expect(page.locator('meta[http-equiv="Content-Security-Policy"]')).toHaveAttribute(
+        "content",
+        /script-src 'self' 'sha256-/,
+      );
+      // Exercise the interactive parts: gallery dialog, FAQ, demo tabs, theme toggle.
+      await page.locator("#gallery ul button").first().click();
+      await page.keyboard.press("Escape");
+      await page.locator("#faq summary").first().click();
+      await page.getByRole("tab").nth(1).click();
+      await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+      await page.waitForTimeout(300);
+      expect(await page.evaluate(() => (window as unknown as { __csp: string[] }).__csp)).toEqual([]);
     });
   });
 }
@@ -163,7 +248,7 @@ test.describe("root", () => {
 test.describe("cursor", () => {
   test("FAQ questions and other buttons show the pointer cursor", async ({ page }) => {
     await page.goto("/scrivano/es/");
-    const question = page.locator("#faq button").first();
+    const question = page.locator("#faq summary").first();
     await expect(question).toHaveCSS("cursor", "pointer");
     await expect(page.locator("main button").first()).toHaveCSS("cursor", "pointer");
   });
@@ -188,6 +273,18 @@ test.describe("mobile menu", () => {
     await page.keyboard.press("Escape");
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await expect(toggle).toBeFocused();
+  });
+
+  test("is a light-dismiss popover: a click outside closes it", async ({ page }) => {
+    // The fallback (no Popover API) handles click outside too; this checks the native path.
+    await page.setViewportSize({ width: 375, height: 800 });
+    await page.goto("/scrivano/es/");
+    const toggle = page.getByRole("button", { name: /^(Abrir|Cerrar) menú$/ });
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await page.mouse.click(180, 700);
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByRole("link", { name: "Preguntas", exact: true }).last()).toBeHidden();
   });
 
   test("is hidden on wide screens, where the links are in the bar", async ({ page }) => {

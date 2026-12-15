@@ -19,6 +19,7 @@ const es = {
     footerNav: "Pie de página",
     themeToLight: "Cambiar a tema claro",
     themeToDark: "Cambiar a tema oscuro",
+    themeToSystem: "Usar el tema del sistema",
     langSwitch: "English",
     externalSuffix: "(se abre en una pestaña nueva)",
     logoAlt: "Logotipo de Scrivano",

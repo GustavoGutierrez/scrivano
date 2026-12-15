@@ -16,6 +16,7 @@ const en: Dictionary = {
     footerNav: "Footer",
     themeToLight: "Switch to light theme",
     themeToDark: "Switch to dark theme",
+    themeToSystem: "Use the system theme",
     langSwitch: "Español",
     externalSuffix: "(opens in a new tab)",
     logoAlt: "Scrivano logo",

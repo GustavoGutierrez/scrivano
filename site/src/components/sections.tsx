@@ -7,7 +7,6 @@ import { ExternalLink } from "./ExternalLink";
 import { GitHubMark, Icon, type IconName } from "./icons";
 import { LangSwitch } from "./LangSwitch";
 import { MobileMenu } from "./MobileMenu";
-import { Reveal } from "./Motion";
 import { HeroShot } from "./Shot";
 import { ThemeToggle } from "./ThemeToggle";
 
@@ -18,7 +17,17 @@ interface Props {
 
 const other = (locale: Locale): Locale => (locale === "es" ? "en" : "es");
 
-function Logo({ alt, size = 36, className = "" }: { alt: string; size?: number; className?: string }) {
+function Logo({
+  alt,
+  size = 36,
+  className = "",
+  lazy = false,
+}: {
+  alt: string;
+  size?: number;
+  className?: string;
+  lazy?: boolean;
+}) {
   return (
     <img
       src={withBase("/img/icons/logo.svg")}
@@ -27,6 +36,7 @@ function Logo({ alt, size = 36, className = "" }: { alt: string; size?: number; 
       height={size}
       className={`shrink-0 ${className}`}
       decoding="async"
+      loading={lazy ? "lazy" : undefined}
     />
   );
 }
@@ -63,7 +73,7 @@ export function Nav({ locale, t }: Props) {
           label={t.a11y.langSwitch}
           className="hidden min-h-11 items-center gap-1 rounded-full px-3 text-sm font-medium hover:bg-surface-2 md:inline-flex"
         />
-        <ThemeToggle toLight={t.a11y.themeToLight} toDark={t.a11y.themeToDark} />
+        <ThemeToggle toLight={t.a11y.themeToLight} toDark={t.a11y.themeToDark} toSystem={t.a11y.themeToSystem} />
         <a href="#download" aria-label={t.nav.install} className="btn btn-primary min-h-11 min-w-11 px-3 text-sm min-[400px]:px-4">
           <Icon name="download" size={16} />
           <span className="hidden min-[400px]:inline">{t.nav.install}</span>
@@ -147,14 +157,13 @@ const FEATURE_LAYOUT: { key: keyof Dictionary["features"]["items"]; icon: IconNa
 export function Features({ t }: { t: Dictionary["features"] }) {
   return (
     <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-6">
-      {FEATURE_LAYOUT.map(({ key, icon, span }, i) => {
+      {FEATURE_LAYOUT.map(({ key, icon, span }) => {
         const item = t.items[key];
         const isWhisper = key === "whisper";
         return (
           <li key={key} className={`${span} ${isWhisper ? "sm:col-span-2" : ""}`}>
-            <Reveal delay={Math.min(i, 4) * 0.05} className="h-full">
               <article
-                className={`card flex h-full flex-col gap-3 p-6 ${
+                className={`reveal card flex h-full flex-col gap-3 p-6 ${
                   isWhisper ? "justify-between bg-gradient-to-br from-surface to-surface-2 sm:p-8" : ""
                 }`}
               >
@@ -172,7 +181,6 @@ export function Features({ t }: { t: Dictionary["features"] }) {
                   </figure>
                 )}
               </article>
-            </Reveal>
           </li>
         );
       })}
@@ -187,15 +195,13 @@ export function Privacy({ t }: { t: Dictionary["privacy"] }) {
     <ul className="grid gap-4 md:grid-cols-2">
       {t.points.map((point, i) => (
         <li key={point.title}>
-          <Reveal delay={i * 0.05} className="h-full">
-            <div className="h-full rounded-3xl border border-line bg-surface p-6 sm:p-8">
+            <div className="reveal h-full rounded-3xl border border-line bg-surface p-6 sm:p-8">
               <span className="inline-flex size-11 items-center justify-center rounded-2xl bg-surface-2 text-accent">
                 <Icon name={PRIVACY_ICONS[i]} size={22} />
               </span>
               <h3 className="mt-4 text-xl font-bold">{point.title}</h3>
               <p className="mt-2 text-muted">{point.body}</p>
             </div>
-          </Reveal>
         </li>
       ))}
     </ul>
@@ -307,7 +313,7 @@ export function Footer({ locale, t }: Props) {
       <div className="container-page grid gap-8 md:grid-cols-[minmax(0,1fr)_auto] md:items-start">
         <div>
           <p className="flex items-center gap-2 font-display text-lg font-bold">
-            <Logo alt="" size={32} />
+            <Logo alt="" size={32} lazy />
             Scrivano
           </p>
           <p className="mt-3 max-w-md text-muted">{f.tagline}</p>

@@ -1,6 +1,5 @@
 "use client";
 
-import { AnimatePresence, m, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import type { Locale } from "@/i18n/config";
 import { fmt, type Dictionary } from "@/i18n";
@@ -30,21 +29,28 @@ export function Demo({
   t: Dictionary["demo"];
   shots: Dictionary["shots"];
 }) {
-  const [active, setActive] = useState(0);
+  // `previous` stays underneath while the new screenshot fades in (CSS animation).
+  const [view, setView] = useState<{ active: number; previous: number | null }>({
+    active: 0,
+    previous: null,
+  });
+  const { active, previous } = view;
   const [playing, setPlaying] = useState(false);
-  const reduce = useReducedMotion();
   const baseId = useId();
   const tabs = useRef<(HTMLButtonElement | null)[]>([]);
   const total = t.steps.length;
 
   useEffect(() => {
     if (!playing) return;
-    const timer = window.setInterval(() => setActive((i) => (i + 1) % total), AUTOPLAY_MS);
+    const timer = window.setInterval(
+      () => setView((v) => ({ active: (v.active + 1) % total, previous: v.active })),
+      AUTOPLAY_MS,
+    );
     return () => window.clearInterval(timer);
   }, [playing, total]);
 
   const select = useCallback((index: number, focus = false) => {
-    setActive(index);
+    setView((v) => (v.active === index ? v : { active: index, previous: v.active }));
     if (focus) tabs.current[index]?.focus();
   }, []);
 
@@ -66,6 +72,7 @@ export function Demo({
 
   const step = t.steps[active];
   const shot = STEP_SHOTS[active];
+  const previousShot = previous === null ? null : STEP_SHOTS[previous];
 
   return (
     <div className="grid gap-8 lg:grid-cols-[minmax(0,5fr)_minmax(0,8fr)] lg:items-start">
@@ -135,23 +142,24 @@ export function Demo({
             {t.badge}
           </span>
           <div className="relative aspect-[16/10]">
-            <AnimatePresence initial={false} mode="popLayout">
-              <m.div
-                key={shot}
-                className="absolute inset-0"
-                initial={reduce ? { opacity: 1 } : { opacity: 0, scale: 0.985 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={reduce ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0 }}
-                transition={{ duration: reduce ? 0 : 0.35, ease: "easeOut" }}
-              >
+            {previousShot && previousShot !== shot && (
+              <div key={`prev-${previousShot}`} className="absolute inset-0" aria-hidden="true">
                 <ThemedShot
                   locale={locale}
-                  id={shot}
-                  alt={shots[shot].alt}
+                  id={previousShot}
+                  alt=""
                   sizes="(min-width: 1024px) 680px, 100vw"
                 />
-              </m.div>
-            </AnimatePresence>
+              </div>
+            )}
+            <div key={shot} className={`absolute inset-0 ${previous === null ? "" : "shot-in"}`}>
+              <ThemedShot
+                locale={locale}
+                id={shot}
+                alt={shots[shot].alt}
+                sizes="(min-width: 1024px) 680px, 100vw"
+              />
+            </div>
           </div>
         </div>
         <div className="mt-5" aria-live={playing ? "off" : "polite"}>

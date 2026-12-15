@@ -1,14 +1,17 @@
 "use client";
 
-import * as Dialog from "@radix-ui/react-dialog";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import type { Locale } from "@/i18n/config";
 import { fmt, type Dictionary } from "@/i18n";
 import { SHOT_IDS, type Theme } from "@/lib/shots";
 import { Icon } from "./icons";
 import { Shot } from "./Shot";
 
-/** Screenshot grid (light/dark) with an accessible lightbox (Radix Dialog). */
+/**
+ * Screenshot grid (light/dark) with a lightbox on a native modal <dialog>: the browser
+ * makes the rest of the page inert, traps focus in the top layer and closes on Escape;
+ * focus goes back to the thumbnail that opened it.
+ */
 export function Gallery({
   locale,
   t,
@@ -19,19 +22,35 @@ export function Gallery({
   shots: Dictionary["shots"];
 }) {
   const [theme, setTheme] = useState<Theme>("light");
-  const [open, setOpen] = useState<number | null>(null);
+  // `index` survives closing so the content stays rendered during the exit transition.
+  const [index, setIndex] = useState<number | null>(null);
+  const [open, setOpen] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
   // The thumbnail that opened the lightbox gets focus back when it closes.
   const opener = useRef<HTMLButtonElement | null>(null);
+  const baseId = useId();
   const total = SHOT_IDS.length;
+
+  useEffect(() => {
+    const el = dialog.current;
+    if (!el) return;
+    if (open && !el.open) el.showModal();
+    else if (!open && el.open) el.close();
+  }, [open]);
+
+  function onClose() {
+    setOpen(false);
+    opener.current?.focus();
+  }
 
   // Start with the screenshots that match the site theme the visitor sees.
   useEffect(() => {
     if (document.documentElement.dataset.theme === "dark") setTheme("dark");
   }, []);
-  const current = open === null ? null : SHOT_IDS[open];
+  const current = index === null ? null : SHOT_IDS[index];
 
   const go = (delta: number) =>
-    setOpen((i) => (i === null ? i : (i + delta + total) % total));
+    setIndex((i) => (i === null ? i : (i + delta + total) % total));
 
   function onKeyDown(event: KeyboardEvent) {
     if (event.key === "ArrowRight") {
@@ -68,7 +87,8 @@ export function Gallery({
               type="button"
               onClick={(e) => {
                 opener.current = e.currentTarget;
-                setOpen(i);
+                setIndex(i);
+                setOpen(true);
               }}
               aria-label={fmt(t.open, { caption: shots[id].caption })}
               className="group block w-full text-left"
@@ -91,70 +111,68 @@ export function Gallery({
         ))}
       </ul>
 
-      <Dialog.Root open={open !== null} onOpenChange={(o) => !o && setOpen(null)}>
-        <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-50 bg-greenblack/85 backdrop-blur-sm" />
-          <Dialog.Content
-            onKeyDown={onKeyDown}
-            onCloseAutoFocus={(e) => {
-              e.preventDefault();
-              opener.current?.focus();
-            }}
-            className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-4 p-4 sm:p-8"
-          >
-            {current && (
-              <>
-                <div className="flex w-full max-w-6xl items-center justify-between gap-4 text-warm">
-                  <div>
-                    <Dialog.Title className="font-display text-lg font-bold">
-                      {shots[current].caption}
-                    </Dialog.Title>
-                    <Dialog.Description className="font-mono text-sm text-mist">
-                      {fmt(t.counter, { n: (open ?? 0) + 1, total })}
-                    </Dialog.Description>
-                  </div>
-                  <Dialog.Close
-                    aria-label={t.close}
-                    className="inline-flex size-11 items-center justify-center rounded-full bg-charcoal text-warm hover:bg-forest"
-                  >
-                    <Icon name="close" />
-                  </Dialog.Close>
-                </div>
-                <div className="relative w-full max-w-6xl">
-                  <Shot
-                    key={`${current}-${theme}`}
-                    locale={locale}
-                    theme={theme}
-                    id={current}
-                    alt={shots[current].alt}
-                    sizes="(min-width: 1200px) 1152px, 100vw"
-                    eager
-                    imgClassName="block h-auto max-h-[75vh] w-full rounded-xl object-contain"
-                  />
-                </div>
-                <div className="flex gap-3">
-                  <button
-                    type="button"
-                    onClick={() => go(-1)}
-                    aria-label={t.prev}
-                    className="inline-flex size-11 items-center justify-center rounded-full bg-charcoal text-warm hover:bg-forest"
-                  >
-                    <Icon name="left" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => go(1)}
-                    aria-label={t.next}
-                    className="inline-flex size-11 items-center justify-center rounded-full bg-charcoal text-warm hover:bg-forest"
-                  >
-                    <Icon name="right" />
-                  </button>
-                </div>
-              </>
-            )}
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
+      <dialog
+        ref={dialog}
+        data-theme="dark"
+        aria-labelledby={`${baseId}-title`}
+        aria-describedby={`${baseId}-counter`}
+        onKeyDown={onKeyDown}
+        onClose={onClose}
+        className="lightbox fixed inset-0 m-0 size-full max-h-none max-w-none flex-col items-center justify-center gap-4 overscroll-contain border-0 bg-transparent p-4 text-warm open:flex sm:p-8"
+      >
+        {current && index !== null && (
+          <>
+            <div className="flex w-full max-w-6xl items-center justify-between gap-4">
+              <div>
+                <h2 id={`${baseId}-title`} className="font-display text-lg font-bold">
+                  {shots[current].caption}
+                </h2>
+                <p id={`${baseId}-counter`} className="font-mono text-sm text-mist">
+                  {fmt(t.counter, { n: index + 1, total })}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => dialog.current?.close()}
+                aria-label={t.close}
+                className="inline-flex size-11 items-center justify-center rounded-full bg-charcoal text-warm hover:bg-forest"
+              >
+                <Icon name="close" />
+              </button>
+            </div>
+            <div className="relative w-full max-w-6xl">
+              <Shot
+                key={`${current}-${theme}`}
+                locale={locale}
+                theme={theme}
+                id={current}
+                alt={shots[current].alt}
+                sizes="(min-width: 1200px) 1152px, 100vw"
+                eager
+                imgClassName="block h-auto max-h-[75dvh] w-full rounded-xl object-contain"
+              />
+            </div>
+            <div className="flex gap-3">
+              <button
+                type="button"
+                onClick={() => go(-1)}
+                aria-label={t.prev}
+                className="inline-flex size-11 items-center justify-center rounded-full bg-charcoal text-warm hover:bg-forest"
+              >
+                <Icon name="left" />
+              </button>
+              <button
+                type="button"
+                onClick={() => go(1)}
+                aria-label={t.next}
+                className="inline-flex size-11 items-center justify-center rounded-full bg-charcoal text-warm hover:bg-forest"
+              >
+                <Icon name="right" />
+              </button>
+            </div>
+          </>
+        )}
+      </dialog>
     </>
   );
 }
