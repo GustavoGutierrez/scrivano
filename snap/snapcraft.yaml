@@ -351,11 +351,10 @@ apps:
   # Native messaging host for the Scrivano browser extension (Google Meet). Chrome starts
   # it as /snap/bin/scrivano.bridge (path written in the host manifest). It only relays
   # stdin/stdout to the app's socket in the snap's private $XDG_RUNTIME_DIR
-  # (/run/user/<uid>/snap.scrivano, shared by every app of this snap), so it needs no
-  # plugs and confinement stays strict.
+  # (/run/user/<uid>/snap.scrivano, shared by every app of this snap), so it declares no
+  # plugs (the store rejects an empty `plugs: []`) and confinement stays strict.
   bridge:
     command: scrivano-bridge
-    plugs: []
 
 # Cursor and icon themes (e.g. the pointing-hand cursor) come from the shared
 # gtk-common-themes snap; a strict snap cannot see the host's /usr/share/icons.
