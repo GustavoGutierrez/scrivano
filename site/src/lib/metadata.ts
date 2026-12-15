@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { ogLocale, type Locale } from "@/i18n/config";
 import { getDictionary } from "@/i18n";
-import { ORIGIN, SITE_URL, withBase } from "./site";
+import { EXTENSION_PRIVACY_PATH, ORIGIN, SITE_URL, withBase } from "./site";
 
 export const localeUrl = (locale: Locale) => `${SITE_URL}/${locale}/`;
 
@@ -56,5 +56,37 @@ export function localeMetadata(locale: Locale): Metadata {
     },
     icons,
     formatDetection: { telephone: false },
+  };
+}
+
+export const extensionPrivacyUrl = (locale: Locale) =>
+  `${SITE_URL}/${locale}${EXTENSION_PRIVACY_PATH}`;
+
+/** hreflang alternates of the extension privacy policy (x-default: the default locale). */
+export const extensionPrivacyAlternates = {
+  es: extensionPrivacyUrl("es"),
+  en: extensionPrivacyUrl("en"),
+  "x-default": extensionPrivacyUrl("es"),
+};
+
+/** Metadata of the "Scrivano for Google Meet" privacy policy page (linked from the Chrome Web Store). */
+export function extensionPrivacyMetadata(locale: Locale): Metadata {
+  const t = getDictionary(locale).extensionPrivacy;
+  const other: Locale = locale === "es" ? "en" : "es";
+  return {
+    title: t.meta.title,
+    description: t.meta.description,
+    alternates: { canonical: extensionPrivacyUrl(locale), languages: extensionPrivacyAlternates },
+    robots: { index: true, follow: true },
+    openGraph: {
+      type: "article",
+      url: extensionPrivacyUrl(locale),
+      siteName: "Scrivano",
+      title: t.meta.title,
+      description: t.meta.description,
+      locale: ogLocale[locale],
+      alternateLocale: [ogLocale[other]],
+    },
+    twitter: { card: "summary", title: t.meta.title, description: t.meta.description },
   };
 }

@@ -15,8 +15,19 @@ export const LINKS = {
   kofi: "https://ko-fi.com/gustavogutierrezmercado",
 } as const;
 
+/** External URLs used only by secondary pages (the extension privacy policy). */
+export const SUPPORT_LINKS = {
+  issues: "https://github.com/GustavoGutierrez/scrivano/issues",
+} as const;
+
 /** The only external URLs allowed anywhere on the site (checked by the e2e tests). */
-export const ALLOWED_EXTERNAL_URLS: readonly string[] = Object.values(LINKS);
+export const ALLOWED_EXTERNAL_URLS: readonly string[] = [
+  ...Object.values(LINKS),
+  ...Object.values(SUPPORT_LINKS),
+];
+
+/** Path (inside a locale) of the privacy policy of the "Scrivano for Google Meet" extension. */
+export const EXTENSION_PRIVACY_PATH = "/extension/privacy/";
 
 export const INSTALL_COMMAND = "sudo snap install scrivano";
 export const CONNECT_COMMANDS = [

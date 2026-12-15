@@ -72,7 +72,7 @@ for (const { locale, h1, other, switchLabel } of LOCALES) {
       const external = hrefs.filter((h) => /^https?:\/\//.test(h));
       for (const href of external) expect(ALLOWED_EXTERNAL_URLS).toContain(href);
       // The Snap Store, GitHub and Releases links must all be present.
-      for (const url of ALLOWED_EXTERNAL_URLS) expect(external).toContain(url);
+      for (const url of Object.values(LINKS)) expect(external).toContain(url);
 
       for (const href of hrefs.filter((h) => h.startsWith("#"))) {
         expect(ids.has(href.slice(1)), `anchor ${href}`).toBe(true);
