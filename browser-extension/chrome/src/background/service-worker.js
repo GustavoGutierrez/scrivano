@@ -7,6 +7,7 @@ import { MEET_URL_PREFIX } from '../shared/meet-code.js';
 import {
   buildGetStatus,
   buildHello,
+  cleanFeatures,
   HOST_NAME,
   isValidOutgoing,
   offlineStatus,
@@ -60,6 +61,8 @@ function onHostMessage(message) {
       recording: Boolean(message.recording),
       auto_record_enabled: Boolean(message.auto_record_enabled),
       reason: message.reason || null,
+      // Optional messages the app accepts (absent in apps before 2.2.1).
+      features: cleanFeatures(message.features),
     });
   } else if (message.type === 'error') {
     log('host error', message.code, message.message);

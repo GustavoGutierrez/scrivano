@@ -14,7 +14,15 @@ export const LIMITS = Object.freeze({
   url: 512,
   name: 100,
   participants: 250,
+  activeSpeakers: 16,
+  features: 16,
+  feature: 32,
 });
+
+// Optional messages, sent only to an app whose last `status` listed them in `features`
+// (older apps reject unknown message types). Mirrors SUPPORTED_FEATURES in Rust.
+export const FEATURE_SELF_IDENTIFIED = 'self_identified';
+export const FEATURE_SPEAKERS_CHANGED = 'speakers_changed';
 
 const MAX_TIMESTAMP_MS = Number.MAX_SAFE_INTEGER;
 // Unicode "Cc" (what Rust's char::is_control rejects).
@@ -60,8 +68,8 @@ export function buildMeetingStarted({ meetCode, title, startedAt }) {
   });
 }
 
-/** Unique, cleaned names (at most LIMITS.participants). */
-export function cleanNames(names) {
+/** Unique, cleaned names (at most `max`, LIMITS.participants by default). */
+export function cleanNames(names, max = LIMITS.participants) {
   const seen = new Set();
   const out = [];
   for (const raw of Array.isArray(names) ? names : []) {
@@ -69,7 +77,7 @@ export function cleanNames(names) {
     if (name && !seen.has(name)) {
       seen.add(name);
       out.push(name);
-      if (out.length >= LIMITS.participants) break;
+      if (out.length >= max) break;
     }
   }
   return out;
@@ -91,6 +99,53 @@ export function buildSpeakerChanged(meetCode, name, at) {
   });
 }
 
+/** Everyone speaking now; an empty list means nobody. Needs FEATURE_SPEAKERS_CHANGED. */
+export function buildSpeakersChanged(meetCode, names, at) {
+  const ms = timestamp(at);
+  if (!isMeetCode(meetCode) || ms === null) return null;
+  return envelope('speakers_changed', {
+    meet_code: meetCode,
+    names: cleanNames(names, LIMITS.activeSpeakers),
+    at: ms,
+  });
+}
+
+/** Your own name in the call. Needs FEATURE_SELF_IDENTIFIED. */
+export function buildSelfIdentified(meetCode, name) {
+  const clean = cleanText(name, LIMITS.name);
+  if (!isMeetCode(meetCode) || !clean) return null;
+  return envelope('self_identified', { meet_code: meetCode, name: clean });
+}
+
+function advertises(features, feature) {
+  return Array.isArray(features) && features.includes(feature);
+}
+
+/**
+ * The message for a change of speakers: `speakers_changed` when the app advertised it,
+ * else the legacy `speaker_changed` with the first name (or nobody).
+ */
+export function speakerMessage(meetCode, names, at, features) {
+  if (advertises(features, FEATURE_SPEAKERS_CHANGED)) {
+    return buildSpeakersChanged(meetCode, names, at);
+  }
+  const first = cleanNames(names, 1)[0];
+  return buildSpeakerChanged(meetCode, first === undefined ? null : first, at);
+}
+
+/** `self_identified` when the app advertised it, else `null` (older apps reject it). */
+export function selfMessage(meetCode, name, features) {
+  return advertises(features, FEATURE_SELF_IDENTIFIED) ? buildSelfIdentified(meetCode, name) : null;
+}
+
+/** Feature names from an app status: short strings only, at most LIMITS.features. */
+export function cleanFeatures(features) {
+  if (!Array.isArray(features)) return [];
+  return features
+    .filter((f) => typeof f === 'string' && f.length > 0 && f.length <= LIMITS.feature)
+    .slice(0, LIMITS.features);
+}
+
 export function buildMeetingEnded(meetCode, at) {
   const ms = timestamp(at);
   if (!isMeetCode(meetCode) || ms === null) return null;
@@ -108,6 +163,8 @@ const FIELDS = {
   meeting_started: ['meet_code', 'title', 'url', 'started_at'],
   participants: ['meet_code', 'names'],
   speaker_changed: ['meet_code', 'name', 'at'],
+  speakers_changed: ['meet_code', 'names', 'at'],
+  self_identified: ['meet_code', 'name'],
   meeting_ended: ['meet_code', 'at'],
 };
 
@@ -149,6 +206,16 @@ export function isValidOutgoing(message) {
         isCleanString(message.name, LIMITS.name, true) &&
         timestamp(message.at) !== null
       );
+    case 'speakers_changed':
+      return (
+        isMeetCode(message.meet_code) &&
+        Array.isArray(message.names) &&
+        message.names.length <= LIMITS.activeSpeakers &&
+        message.names.every((n) => isCleanString(n, LIMITS.name, false)) &&
+        timestamp(message.at) !== null
+      );
+    case 'self_identified':
+      return isMeetCode(message.meet_code) && isCleanString(message.name, LIMITS.name, false);
     case 'meeting_ended':
       return isMeetCode(message.meet_code) && timestamp(message.at) !== null;
     default:
@@ -163,5 +230,6 @@ export function offlineStatus(reason) {
     recording: false,
     auto_record_enabled: false,
     reason,
+    features: [],
   };
 }
