@@ -80,6 +80,8 @@ pub enum Origin {
     Tray,
     /// A second launch of Scrivano.
     Instance,
+    /// The browser extension (a Meet call ended; only recordings it started).
+    Bridge,
 }
 
 /// How to wake the UI thread.
@@ -177,6 +179,12 @@ impl ControlHub {
     /// How to wake the UI (set once the egui context exists).
     pub fn set_waker(&self, waker: Waker) {
         *lock(&self.waker) = Some(waker);
+    }
+
+    /// Wakes the UI from another thread (the browser bridge asking for an automatic
+    /// start, which only the UI thread can open).
+    pub fn wake_ui(&self, wake: Wake) {
+        self.wake(wake);
     }
 
     fn wake(&self, wake: Wake) {

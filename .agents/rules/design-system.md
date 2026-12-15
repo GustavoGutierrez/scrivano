@@ -171,7 +171,7 @@ helper to `components.rs`, using theme constants only, and list it here.
 - Modules: `health.rs` ("Estado y ayuda": checks, permission guide, FAQ, sidebar health
   indicator), `onboarding.rs` (first-run assistant), `shell.rs` (frame, theme sync, dialogs, shortcuts, notices), `library.rs`
   (sidebar, virtualized list, row menus, selection, settings nav), `detail.rs` (header and
-  tabs), `audio_export.rs` ("Exportar → Audio (WAV)" items and the background export), `transcript.rs` (transcript tab), `player.rs` (bottom audio player), `trash.rs`
+  tabs), `audio_export.rs` ("Exportar → Audio (WAV)" items and the background export), `browser.rs` (Ajustes → Sistema "Integración con el navegador" card, automatic start for Meet calls, bridge health data), `transcript.rs` (transcript tab), `player.rs` (bottom audio player), `trash.rs`
   (Papelera and purge dialog), `window.rs` (window policy while recording: hide or
   minimize, show requests from the tray or a second launch, close dialog), `recording.rs`, `settings.rs`, `about.rs`, `viz.rs` (live waveform, spectrum and meters),
   `actions.rs` / `lifecycle.rs` (side effects), `components.rs`, `theme.rs`.

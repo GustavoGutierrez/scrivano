@@ -1,0 +1,530 @@
+//! Meeting state of the browser bridge, as a pure state machine: messages from the
+//! extension and capture start/end go in, [`Effect`]s come out. The listener executes the
+//! effects (database writes, automatic finish, waking the UI); tests check them directly.
+
+use scrivano_bridge_protocol::{ExtensionMessage, Status};
+
+use crate::coordinator::SessionId;
+use crate::meeting::MeetingRecord;
+
+/// Browser-to-app delay that is subtracted from speaker changes (the event happened a
+/// little before it arrived). Larger gaps are clock skew, not latency.
+pub const MAX_LATENCY_MS: u64 = 2_000;
+
+/// What the person chose in Ajustes → Sistema → "Integración con el navegador".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BridgeSettings {
+    pub enabled: bool,
+    pub auto_record: bool,
+}
+
+/// The recording that is running, as the bridge sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureInfo {
+    pub hub_session: SessionId,
+    /// Capture session id (key of the meeting rows).
+    pub session_id: String,
+    /// Meet code the bridge started this recording for (automatic start), if any.
+    pub auto_for: Option<String>,
+}
+
+/// Clock of the running recording (from the control hub).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ClockReading {
+    /// Useful recorded seconds (pauses excluded).
+    pub useful_secs: f64,
+    /// The clock is advancing (recording, not paused or starting).
+    pub running: bool,
+    /// A recording is open (starting, recording, paused or saving).
+    pub recording: bool,
+}
+
+/// Meeting the person is in, according to the extension.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurrentMeeting {
+    pub meet_code: String,
+    pub title: Option<String>,
+    pub url: String,
+    pub started_at_ms: u64,
+    pub participants: Vec<String>,
+}
+
+/// An automatic start the UI should perform.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoStart {
+    pub meet_code: String,
+    pub title: Option<String>,
+}
+
+/// Side effect requested by the state machine.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Effect {
+    UpsertMeeting(MeetingRecord),
+    SetParticipants {
+        session_id: String,
+        names: Vec<String>,
+    },
+    SpeakerEvent {
+        session_id: String,
+        offset_sec: f64,
+        name: Option<String>,
+    },
+    MeetingEnded {
+        session_id: String,
+        at_ms: u64,
+    },
+    /// Wake the UI: an automatic start is waiting in [`BridgeCore::take_auto_start`].
+    RequestAutoStart,
+    /// Finish this recording (it was started automatically for the meeting that ended).
+    AutoStop(SessionId),
+}
+
+/// See the module documentation.
+#[derive(Debug, Default)]
+pub struct BridgeCore {
+    pub settings: BridgeSettings,
+    meeting: Option<CurrentMeeting>,
+    capture: Option<CaptureInfo>,
+    pending_auto_start: Option<AutoStart>,
+}
+
+fn record_for(capture: &CaptureInfo, meeting: &CurrentMeeting) -> MeetingRecord {
+    MeetingRecord {
+        session_id: capture.session_id.clone(),
+        meet_code: meeting.meet_code.clone(),
+        title: meeting.title.clone(),
+        url: Some(meeting.url.clone()),
+        started_at_ms: Some(crate::bridge::ms_to_i64(meeting.started_at_ms)),
+        ended_at_ms: None,
+        participants: meeting.participants.clone(),
+    }
+}
+
+/// Position of a speaker change in the recording: the useful time now, minus how long
+/// the event took to arrive (bounded) while the clock runs.
+pub fn speaker_offset(clock: ClockReading, now_ms: u64, at_ms: u64) -> f64 {
+    if !clock.running {
+        return clock.useful_secs.max(0.0);
+    }
+    let latency = now_ms.saturating_sub(at_ms).min(MAX_LATENCY_MS) as f64 / 1000.0;
+    (clock.useful_secs - latency).max(0.0)
+}
+
+impl BridgeCore {
+    pub fn new(settings: BridgeSettings) -> Self {
+        BridgeCore {
+            settings,
+            ..Default::default()
+        }
+    }
+
+    pub fn meeting(&self) -> Option<&CurrentMeeting> {
+        self.meeting.as_ref()
+    }
+
+    pub fn capture(&self) -> Option<&CaptureInfo> {
+        self.capture.as_ref()
+    }
+
+    /// The meeting is being recorded (its data is stored with the capture).
+    fn attached(&self) -> Option<(&CaptureInfo, &CurrentMeeting)> {
+        Some((self.capture.as_ref()?, self.meeting.as_ref()?))
+    }
+
+    /// Applies one validated message from the extension.
+    pub fn handle(
+        &mut self,
+        message: ExtensionMessage,
+        now_ms: u64,
+        clock: ClockReading,
+    ) -> Vec<Effect> {
+        if !self.settings.enabled {
+            return Vec::new();
+        }
+        match message {
+            ExtensionMessage::Hello { .. } | ExtensionMessage::GetStatus {} => Vec::new(),
+            ExtensionMessage::MeetingStarted {
+                meet_code,
+                title,
+                url,
+                started_at,
+            } => {
+                let same = self
+                    .meeting
+                    .as_ref()
+                    .is_some_and(|m| m.meet_code == meet_code);
+                let participants = match (&self.meeting, same) {
+                    (Some(m), true) => m.participants.clone(),
+                    _ => Vec::new(),
+                };
+                self.meeting = Some(CurrentMeeting {
+                    meet_code: meet_code.clone(),
+                    title: title.clone(),
+                    url,
+                    started_at_ms: started_at,
+                    participants,
+                });
+                let mut effects = Vec::new();
+                if let Some((capture, meeting)) = self.attached() {
+                    effects.push(Effect::UpsertMeeting(record_for(capture, meeting)));
+                } else if self.settings.auto_record && !clock.recording && !same {
+                    self.pending_auto_start = Some(AutoStart { meet_code, title });
+                    effects.push(Effect::RequestAutoStart);
+                }
+                effects
+            }
+            ExtensionMessage::Participants { meet_code, names } => {
+                let Some(meeting) = self.meeting.as_mut().filter(|m| m.meet_code == meet_code)
+                else {
+                    return Vec::new();
+                };
+                meeting.participants = names.clone();
+                match &self.capture {
+                    Some(capture) => vec![Effect::SetParticipants {
+                        session_id: capture.session_id.clone(),
+                        names,
+                    }],
+                    None => Vec::new(),
+                }
+            }
+            ExtensionMessage::SpeakerChanged {
+                meet_code,
+                name,
+                at,
+            } => match self.attached() {
+                Some((capture, meeting)) if meeting.meet_code == meet_code => {
+                    vec![Effect::SpeakerEvent {
+                        session_id: capture.session_id.clone(),
+                        offset_sec: speaker_offset(clock, now_ms, at),
+                        name,
+                    }]
+                }
+                _ => Vec::new(),
+            },
+            ExtensionMessage::MeetingEnded { meet_code, at } => {
+                if self
+                    .meeting
+                    .as_ref()
+                    .is_none_or(|m| m.meet_code != meet_code)
+                {
+                    return Vec::new();
+                }
+                self.meeting = None;
+                if self
+                    .pending_auto_start
+                    .as_ref()
+                    .is_some_and(|p| p.meet_code == meet_code)
+                {
+                    self.pending_auto_start = None;
+                }
+                let mut effects = Vec::new();
+                if let Some(capture) = self.capture.as_mut() {
+                    effects.push(Effect::MeetingEnded {
+                        session_id: capture.session_id.clone(),
+                        at_ms: at,
+                    });
+                    // Only a recording the bridge started is finished by the bridge.
+                    if capture.auto_for.as_deref() == Some(meet_code.as_str()) {
+                        capture.auto_for = None;
+                        effects.push(Effect::AutoStop(capture.hub_session));
+                    }
+                }
+                effects
+            }
+        }
+    }
+
+    /// A recording started (from any origin). A current meeting is attached to it.
+    pub fn capture_started(&mut self, capture: CaptureInfo) -> Vec<Effect> {
+        self.capture = Some(capture);
+        if !self.settings.enabled {
+            return Vec::new();
+        }
+        match self.attached() {
+            Some((capture, meeting)) => vec![Effect::UpsertMeeting(record_for(capture, meeting))],
+            None => Vec::new(),
+        }
+    }
+
+    /// The recording `hub_session` was finished, discarded or failed.
+    pub fn capture_ended(&mut self, hub_session: SessionId) {
+        if self
+            .capture
+            .as_ref()
+            .is_some_and(|c| c.hub_session == hub_session)
+        {
+            self.capture = None;
+        }
+    }
+
+    /// The automatic start waiting for the UI (taken once).
+    pub fn take_auto_start(&mut self) -> Option<AutoStart> {
+        if !(self.settings.enabled && self.settings.auto_record) {
+            self.pending_auto_start = None;
+            return None;
+        }
+        // The meeting may have ended before the UI ran.
+        let pending = self.pending_auto_start.take()?;
+        self.meeting
+            .as_ref()
+            .is_some_and(|m| m.meet_code == pending.meet_code)
+            .then_some(pending)
+    }
+
+    /// Settings changed. Turning integration off forgets the meeting.
+    pub fn set_settings(&mut self, settings: BridgeSettings) {
+        self.settings = settings;
+        if !settings.enabled {
+            self.meeting = None;
+            self.pending_auto_start = None;
+        }
+        if !settings.auto_record {
+            self.pending_auto_start = None;
+        }
+    }
+
+    /// What the extension shows.
+    pub fn status(&self, clock: ClockReading) -> Status {
+        Status {
+            app_running: true,
+            recording: clock.recording,
+            auto_record_enabled: self.settings.enabled && self.settings.auto_record,
+            reason: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CODE: &str = "abc-defg-hij";
+    const NOW: u64 = 1_765_800_000_000;
+
+    fn started(code: &str) -> ExtensionMessage {
+        ExtensionMessage::MeetingStarted {
+            meet_code: code.into(),
+            title: Some("Sync".into()),
+            url: format!("https://meet.google.com/{code}"),
+            started_at: NOW,
+        }
+    }
+
+    fn speaker(name: Option<&str>, at: u64) -> ExtensionMessage {
+        ExtensionMessage::SpeakerChanged {
+            meet_code: CODE.into(),
+            name: name.map(str::to_string),
+            at,
+        }
+    }
+
+    fn ended() -> ExtensionMessage {
+        ExtensionMessage::MeetingEnded {
+            meet_code: CODE.into(),
+            at: NOW + 1,
+        }
+    }
+
+    fn idle() -> ClockReading {
+        ClockReading::default()
+    }
+
+    fn running(secs: f64) -> ClockReading {
+        ClockReading {
+            useful_secs: secs,
+            running: true,
+            recording: true,
+        }
+    }
+
+    fn capture(id: u64, auto_for: Option<&str>) -> CaptureInfo {
+        CaptureInfo {
+            hub_session: SessionId(id),
+            session_id: format!("s{id}"),
+            auto_for: auto_for.map(str::to_string),
+        }
+    }
+
+    fn enabled(auto_record: bool) -> BridgeCore {
+        BridgeCore::new(BridgeSettings {
+            enabled: true,
+            auto_record,
+        })
+    }
+
+    #[test]
+    fn disabled_integration_is_inert() {
+        let mut core = BridgeCore::new(BridgeSettings {
+            enabled: false,
+            auto_record: true,
+        });
+        assert!(core.handle(started(CODE), NOW, idle()).is_empty());
+        assert!(core.capture_started(capture(1, None)).is_empty());
+        assert!(core
+            .handle(speaker(Some("Ana"), NOW), NOW, running(3.0))
+            .is_empty());
+        assert!(core.handle(ended(), NOW, running(4.0)).is_empty());
+        assert_eq!(core.take_auto_start(), None);
+        assert!(core.meeting().is_none());
+    }
+
+    #[test]
+    fn meeting_without_recording_stores_nothing() {
+        let mut core = enabled(false);
+        assert!(core.handle(started(CODE), NOW, idle()).is_empty());
+        let participants = ExtensionMessage::Participants {
+            meet_code: CODE.into(),
+            names: vec!["Ana".into()],
+        };
+        assert!(core.handle(participants, NOW, idle()).is_empty());
+        assert!(core
+            .handle(speaker(Some("Ana"), NOW), NOW, idle())
+            .is_empty());
+        assert_eq!(core.take_auto_start(), None, "auto-record is off");
+        assert_eq!(core.meeting().expect("current").participants, vec!["Ana"]);
+    }
+
+    #[test]
+    fn manual_recording_attaches_and_is_never_stopped() {
+        let mut core = enabled(true);
+        core.handle(
+            ExtensionMessage::Participants {
+                meet_code: CODE.into(),
+                names: vec!["early".into()],
+            },
+            NOW,
+            idle(),
+        );
+        // Already recording when the call starts: no auto-start, the meeting attaches.
+        core.capture_started(capture(1, None));
+        let effects = core.handle(started(CODE), NOW, running(10.0));
+        assert!(
+            matches!(&effects[..], [Effect::UpsertMeeting(r)] if r.session_id == "s1" && r.meet_code == CODE)
+        );
+        let effects = core.handle(speaker(Some("Ana"), NOW - 500), NOW, running(10.0));
+        assert_eq!(
+            effects,
+            vec![Effect::SpeakerEvent {
+                session_id: "s1".into(),
+                offset_sec: 9.5,
+                name: Some("Ana".into())
+            }]
+        );
+        let effects = core.handle(ended(), NOW, running(20.0));
+        assert_eq!(
+            effects,
+            vec![Effect::MeetingEnded {
+                session_id: "s1".into(),
+                at_ms: NOW + 1
+            }],
+            "a manual recording is never finished by the bridge"
+        );
+    }
+
+    #[test]
+    fn auto_start_then_auto_stop_only_for_that_meeting() {
+        let mut core = enabled(true);
+        assert_eq!(
+            core.handle(started(CODE), NOW, idle()),
+            vec![Effect::RequestAutoStart]
+        );
+        let auto = core.take_auto_start().expect("pending");
+        assert_eq!(auto.meet_code, CODE);
+        assert_eq!(auto.title.as_deref(), Some("Sync"));
+        assert_eq!(core.take_auto_start(), None, "taken once");
+        let effects = core.capture_started(capture(7, Some(CODE)));
+        assert!(matches!(&effects[..], [Effect::UpsertMeeting(r)] if r.session_id == "s7"));
+        // Another meeting's end does nothing.
+        let other_end = ExtensionMessage::MeetingEnded {
+            meet_code: "zzz-zzzz-zzz".into(),
+            at: NOW,
+        };
+        assert!(core.handle(other_end, NOW, running(5.0)).is_empty());
+        let effects = core.handle(ended(), NOW, running(30.0));
+        assert_eq!(
+            effects,
+            vec![
+                Effect::MeetingEnded {
+                    session_id: "s7".into(),
+                    at_ms: NOW + 1
+                },
+                Effect::AutoStop(SessionId(7))
+            ]
+        );
+        assert!(
+            core.handle(ended(), NOW, running(30.0)).is_empty(),
+            "only once"
+        );
+    }
+
+    #[test]
+    fn auto_start_is_dropped_when_the_meeting_ends_first_or_setting_turns_off() {
+        let mut core = enabled(true);
+        core.handle(started(CODE), NOW, idle());
+        core.handle(ended(), NOW, idle());
+        assert_eq!(core.take_auto_start(), None);
+        core.handle(started(CODE), NOW, idle());
+        core.set_settings(BridgeSettings {
+            enabled: true,
+            auto_record: false,
+        });
+        assert_eq!(core.take_auto_start(), None);
+        // A repeated start of the same meeting (page reload) does not ask again.
+        let mut core = enabled(true);
+        core.handle(started(CODE), NOW, idle());
+        core.take_auto_start();
+        assert!(core.handle(started(CODE), NOW, idle()).is_empty());
+    }
+
+    #[test]
+    fn recording_in_progress_blocks_auto_start() {
+        let mut core = enabled(true);
+        assert!(core
+            .handle(
+                started(CODE),
+                NOW,
+                ClockReading {
+                    recording: true,
+                    ..idle()
+                }
+            )
+            .is_empty());
+    }
+
+    #[test]
+    fn capture_end_detaches() {
+        let mut core = enabled(false);
+        core.handle(started(CODE), NOW, idle());
+        core.capture_started(capture(1, None));
+        core.capture_ended(SessionId(2));
+        assert!(core.capture().is_some(), "another session's end is ignored");
+        core.capture_ended(SessionId(1));
+        assert!(core
+            .handle(speaker(Some("Ana"), NOW), NOW, idle())
+            .is_empty());
+    }
+
+    #[test]
+    fn speaker_offsets_subtract_bounded_latency() {
+        assert_eq!(speaker_offset(running(10.0), NOW, NOW - 300), 9.7);
+        assert_eq!(speaker_offset(running(10.0), NOW, NOW - 60_000), 8.0);
+        assert_eq!(speaker_offset(running(10.0), NOW, NOW + 5_000), 10.0);
+        assert_eq!(speaker_offset(running(0.5), NOW, NOW - 2_000), 0.0);
+        let paused = ClockReading {
+            useful_secs: 42.0,
+            running: false,
+            recording: true,
+        };
+        assert_eq!(speaker_offset(paused, NOW, NOW - 1_000), 42.0);
+    }
+
+    #[test]
+    fn status_reflects_settings_and_clock() {
+        let core = enabled(true);
+        let status = core.status(running(1.0));
+        assert!(status.app_running && status.recording && status.auto_record_enabled);
+        assert_eq!(status.reason, None);
+        let core = enabled(false);
+        assert!(!core.status(idle()).auto_record_enabled);
+    }
+}

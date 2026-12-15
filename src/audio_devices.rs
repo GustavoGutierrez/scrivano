@@ -509,6 +509,12 @@ pub struct AppSettings {
     pub chatgpt_welcome_seen: bool,
     /// Keyboard shortcuts changed by the person (`action id` → `"Ctrl+Shift+R"`).
     pub shortcuts: std::collections::BTreeMap<String, String>,
+    /// "Integración con el navegador" (Ajustes → Sistema): listen for the Scrivano
+    /// browser extension (Google Meet). Off by default; Scrivano never depends on it.
+    pub browser_integration: bool,
+    /// Start and finish recordings automatically for Meet calls (needs
+    /// `browser_integration`). Off by default.
+    pub meet_auto_record: bool,
     /// Keys written by newer versions: kept untouched when saving.
     #[serde(flatten)]
     pub extra: toml::Table,
@@ -591,6 +597,8 @@ impl Default for AppSettings {
             chatgpt_host_id: String::new(),
             chatgpt_welcome_seen: false,
             shortcuts: std::collections::BTreeMap::new(),
+            browser_integration: false,
+            meet_auto_record: false,
             extra: toml::Table::new(),
         }
     }
@@ -749,6 +757,26 @@ mod tests {
         let back = AppSettings::load_from(&path);
         assert_eq!(back.ai_provider(), AiProvider::OpenAiCompatible);
         assert_eq!(back.openai_host, "127.0.0.1");
+    }
+
+    #[test]
+    fn browser_integration_is_off_by_default_and_for_older_files() {
+        let defaults = AppSettings::default();
+        assert!(!defaults.browser_integration);
+        assert!(!defaults.meet_auto_record);
+        let tmp = tempfile::tempdir().expect("tmp");
+        let path = tmp.path().join("settings.toml");
+        std::fs::write(&path, "ollama_enabled = false\n").expect("write");
+        let old = AppSettings::load_from(&path);
+        assert!(!old.browser_integration && !old.meet_auto_record);
+        let on = AppSettings {
+            browser_integration: true,
+            meet_auto_record: true,
+            ..AppSettings::default()
+        };
+        on.save_to(&path).expect("save");
+        let back = AppSettings::load_from(&path);
+        assert!(back.browser_integration && back.meet_auto_record);
     }
 
     #[test]

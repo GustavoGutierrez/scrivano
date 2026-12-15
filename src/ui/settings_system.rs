@@ -31,6 +31,8 @@ impl App {
         ui.add_space(SPACE_16);
         self.tray_settings_card(ui, &mut draft.settings);
         ui.add_space(SPACE_16);
+        self.browser_integration_card(ui, &mut draft.settings);
+        ui.add_space(SPACE_16);
         self.shortcuts_card(ui, &mut draft.settings);
         ui.add_space(SPACE_16);
         self.folder_card(ui, &mut draft.settings);

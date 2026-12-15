@@ -102,6 +102,10 @@ pub(super) fn fix_presentation(fix: FixAction) -> (&'static str, &'static str) {
             icons::GEAR,
             tr!(es: "Abrir ajustes de IA", en: "Open AI settings"),
         ),
+        FixAction::OpenBrowserIntegration => (
+            icons::GEAR,
+            tr!(es: "Abrir ajustes del navegador", en: "Open browser settings"),
+        ),
     }
 }
 
@@ -155,6 +159,7 @@ impl App {
             ollama_host,
             ollama_port,
             ai: self.ai_target(),
+            bridge: self.bridge_health(),
         }
     }
 
@@ -350,6 +355,7 @@ impl App {
             FixAction::ChooseDevices => self.open_settings(SettingsSection::Audio),
             FixAction::OpenOllamaDownload => open_url_in_background(OLLAMA_DOWNLOAD_URL),
             FixAction::OpenAiSettings => self.open_settings(SettingsSection::Ollama),
+            FixAction::OpenBrowserIntegration => self.open_settings(SettingsSection::System),
         }
     }
 

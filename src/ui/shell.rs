@@ -33,6 +33,7 @@ impl eframe::App for App {
         }
         self.poll_health(ctx);
         self.refresh_background_state(ctx);
+        self.poll_bridge();
         self.poll_capture(ctx);
         self.poll_audio_test(ctx);
         self.poll_audio_export(ctx);

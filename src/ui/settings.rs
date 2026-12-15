@@ -454,6 +454,7 @@ impl App {
         self.consent_gate
             .set_always(self.settings.remote_send_without_asking.clone());
         self.hub.set_tray_mode(self.settings.tray_icon_mode);
+        self.sync_bridge_settings();
         self.keymap = crate::shortcuts::Keymap::from_settings(&self.settings.shortcuts);
         self.ollama_port_text = self.settings.ollama_port.to_string();
         self.ollama_enabled = self.settings.ollama_enabled && self.ollama_available;

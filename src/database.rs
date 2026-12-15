@@ -591,6 +591,9 @@ impl Database {
         self.conn
             .execute("INSERT OR IGNORE INTO user_settings (id) VALUES (1)", [])?;
 
+        // Meeting metadata from the browser extension (optional; new recordings only).
+        crate::meeting::migrate(&self.conn)?;
+
         Ok(())
     }
 
@@ -811,6 +814,8 @@ impl Database {
                 }
             }
         }
+        // Meeting metadata (participant names) goes with the recording.
+        crate::meeting::delete_for_recording(&tx, id)?;
         // Explicit deletes: legacy tables were created without ON DELETE CASCADE.
         for table in [
             "transcript_segments",
