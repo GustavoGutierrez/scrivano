@@ -377,13 +377,6 @@
   }
 }
 
-/* Long sections below the fold skip rendering until they approach the viewport.
-   `auto` remembers the real size once rendered, so anchors and the scrollbar stay put. */
-.defer-render {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 900px;
-}
-
 /* Theme toggle: the icon and accessible name describe the next state and come from
    `data-theme-next` (set before paint), so they are right before hydration too. */
 .theme-next {
