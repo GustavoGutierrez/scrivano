@@ -17,6 +17,7 @@ const HINTS = {
   host_missing: 'HINT_HOST_MISSING',
   app_not_running: 'HINT_APP_NOT_RUNNING',
   host_disconnected: 'HINT_APP_NOT_RUNNING',
+  terms_not_accepted: 'HINT_TERMS_NOT_ACCEPTED',
 };
 
 function render(status, domHealth) {
@@ -40,7 +41,8 @@ function render(status, domHealth) {
     setValue('speakers', t('VALUE_UNAVAILABLE'), 'warning');
   }
   const hint = document.getElementById('hint');
-  const key = !running && status && HINTS[status.reason];
+  // Running apps report a reason only when they refuse to record (terms not accepted).
+  const key = status && HINTS[status.reason];
   hint.hidden = !key;
   hint.textContent = key ? t(key) : '';
 }

@@ -66,7 +66,7 @@ test('every __MSG_ and data-i18n key exists', () => {
     readFileSync(join(ROOT, 'src/content/main.js'), 'utf8'),
   ].join('\n');
   const keys = new Set();
-  for (const m of sources.matchAll(/__MSG_([A-Z_]+)__|data-i18n="([A-Z_]+)"|'((?:HINT|VALUE|NOTICE|POPUP)_[A-Z_]+)'/g)) {
+  for (const m of sources.matchAll(/__MSG_([A-Z_]+)__|data-i18n="([A-Z_]+)"|'((?:HINT|VALUE|NOTICE|POPUP|MOMENT|PILL|RESPONSIBILITY)_[A-Z_]+)'/g)) {
     keys.add(m[1] || m[2] || m[3]);
   }
   for (const key of keys) assert.ok(en[key], `missing ${key}`);
@@ -84,7 +84,81 @@ test('no remote code or network calls in the package', () => {
   walk(join(ROOT, 'src'));
   for (const file of files) {
     const text = readFileSync(file, 'utf8');
-    assert.doesNotMatch(text, /\bfetch\(|XMLHttpRequest|WebSocket|EventSource|https?:\/\/(?!meet\.google\.com)/, file);
+    assert.doesNotMatch(text, /\bfetch\(|XMLHttpRequest|WebSocket|EventSource|https?:\/\/(?!meet\.google\.com|www\.w3\.org\/2000\/svg')/, file);
     assert.doesNotMatch(text, /\beval\(|new Function\(|innerHTML|insertAdjacentHTML/, file);
   }
+});
+
+test('the "Notify in chat" texts exist in both locales', () => {
+  const keys = ['NOTICE_CHAT_BUTTON', 'NOTICE_CHAT_MESSAGE', 'NOTICE_CHAT_READY', 'NOTICE_CHAT_COPIED', 'NOTICE_CHAT_FAILED'];
+  for (const locale of ['en', 'es']) {
+    const messages = JSON.parse(readFileSync(join(ROOT, `_locales/${locale}/messages.json`), 'utf8'));
+    for (const key of keys) assert.ok(messages[key] && messages[key].message.trim(), `${locale}: ${key}`);
+  }
+});
+
+test('the late-joiner and "notice sent" texts exist with their placeholders', () => {
+  const placeholders = {
+    NOTICE_LATE_JOINER_ONE: ['names'],
+    NOTICE_LATE_JOINERS_MANY: ['names'],
+    NOTICE_NAMES_AND: ['first', 'last'],
+    NOTICE_NAMES_MORE: ['names', 'count'],
+  };
+  for (const locale of ['en', 'es']) {
+    const messages = JSON.parse(readFileSync(join(ROOT, `_locales/${locale}/messages.json`), 'utf8'));
+    for (const [key, names] of Object.entries(placeholders)) {
+      const entry = messages[key];
+      assert.ok(entry && entry.message.trim(), `${locale}: ${key}`);
+      assert.deepEqual(Object.keys(entry.placeholders || {}).sort(), [...names].sort(), `${locale}: ${key}`);
+      for (const name of names) {
+        assert.ok(entry.message.includes(`$${name.toUpperCase()}$`), `${locale}: ${key} uses $${name}$`);
+      }
+    }
+  }
+});
+
+test('the Scrivano panel texts exist in both locales with their placeholders', () => {
+  const placeholders = {
+    PILL_REGION: [],
+    PILL_RECORDING: [],
+    PILL_RECORDING_FOR: ['time'],
+    PILL_EXPAND: [],
+    PILL_COLLAPSE: [],
+    MOMENT_MARK: [],
+    MOMENT_DECISION: [],
+    MOMENT_TASK: [],
+    MOMENT_IMPORTANT: [],
+    MOMENT_FAILED: [],
+    MOMENT_MARKED: ['kind'],
+    MOMENT_SHORTCUT: ['keys'],
+    NOTICE_PENDING: [],
+    NOTICE_SENT_AT: ['time'],
+    NOTICE_DISMISS: [],
+    POPUP_RESPONSIBILITY_SHORT: [],
+    POPUP_RESPONSIBILITY_MORE: [],
+    RESPONSIBILITY_FULL: [],
+  };
+  for (const locale of ['en', 'es']) {
+    const messages = JSON.parse(readFileSync(join(ROOT, `_locales/${locale}/messages.json`), 'utf8'));
+    for (const [key, names] of Object.entries(placeholders)) {
+      const entry = messages[key];
+      assert.ok(entry && entry.message.trim(), `${locale}: ${key}`);
+      assert.deepEqual(Object.keys(entry.placeholders || {}).sort(), [...names].sort(), `${locale}: ${key}`);
+      for (const name of names) {
+        assert.ok(entry.message.includes(`$${name.toUpperCase()}$`), `${locale}: ${key} uses $${name}$`);
+      }
+    }
+    for (const gone of ['NOTICE_RECORDING', 'MOMENT_MORE', 'MOMENT_LESS']) {
+      assert.equal(messages[gone], undefined, `${locale}: ${gone} is no longer used`);
+    }
+  }
+});
+
+test('the responsibility text is the canonical one', () => {
+  const es = JSON.parse(readFileSync(join(ROOT, '_locales/es/messages.json'), 'utf8'));
+  const en = JSON.parse(readFileSync(join(ROOT, '_locales/en/messages.json'), 'utf8'));
+  assert.match(es.RESPONSIBILITY_FULL.message, /^Quien usa Scrivano es responsable de informar a todos los participantes/);
+  assert.match(es.RESPONSIBILITY_FULL.message, /ni de sus consecuencias legales\.$/);
+  assert.match(en.RESPONSIBILITY_FULL.message, /^If you use Scrivano, you are responsible for telling every participant/);
+  assert.match(en.RESPONSIBILITY_FULL.message, /or for their legal consequences\.$/);
 });

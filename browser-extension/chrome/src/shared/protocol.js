@@ -23,6 +23,12 @@ export const LIMITS = Object.freeze({
 // (older apps reject unknown message types). Mirrors SUPPORTED_FEATURES in Rust.
 export const FEATURE_SELF_IDENTIFIED = 'self_identified';
 export const FEATURE_SPEAKERS_CHANGED = 'speakers_changed';
+export const FEATURE_CONSENT_NOTICE_SENT = 'consent_notice_sent';
+export const FEATURE_MOMENT_MARKED = 'moment_marked';
+export const FEATURE_PRESENTATION_CHANGED = 'presentation_changed';
+
+/** Kinds of a marked moment (MomentKind in Rust). */
+export const MOMENT_KINDS = Object.freeze(['none', 'decision', 'task', 'important']);
 
 const MAX_TIMESTAMP_MS = Number.MAX_SAFE_INTEGER;
 // Unicode "Cc" (what Rust's char::is_control rejects).
@@ -117,6 +123,43 @@ export function buildSelfIdentified(meetCode, name) {
   return envelope('self_identified', { meet_code: meetCode, name: clean });
 }
 
+/**
+ * The recording notice was sent in the meeting chat at `sentAt`, with `names` (the other
+ * participants, not you) in the call. Needs FEATURE_CONSENT_NOTICE_SENT.
+ */
+export function buildConsentNoticeSent(meetCode, names, sentAt) {
+  const ms = timestamp(sentAt);
+  if (!isMeetCode(meetCode) || ms === null) return null;
+  return envelope('consent_notice_sent', {
+    meet_code: meetCode,
+    sent_at: ms,
+    participants: cleanNames(names),
+  });
+}
+
+/** The person marked this moment at `atMs`, with a kind. Needs FEATURE_MOMENT_MARKED. */
+export function buildMomentMarked(meetCode, atMs, kind) {
+  const ms = timestamp(atMs);
+  if (!isMeetCode(meetCode) || ms === null || !MOMENT_KINDS.includes(kind)) return null;
+  return envelope('moment_marked', { meet_code: meetCode, at_ms: ms, kind });
+}
+
+/**
+ * Screen sharing changed at `atMs`: `presenting` with `presenter` (`null` when the name
+ * could not be read), or nobody presents (never with a name). Needs
+ * FEATURE_PRESENTATION_CHANGED.
+ */
+export function buildPresentationChanged(meetCode, atMs, presenting, presenter) {
+  const ms = timestamp(atMs);
+  if (!isMeetCode(meetCode) || ms === null || typeof presenting !== 'boolean') return null;
+  return envelope('presentation_changed', {
+    meet_code: meetCode,
+    at_ms: ms,
+    presenting,
+    presenter: presenting ? cleanText(presenter, LIMITS.name) : null,
+  });
+}
+
 function advertises(features, feature) {
   return Array.isArray(features) && features.includes(feature);
 }
@@ -136,6 +179,30 @@ export function speakerMessage(meetCode, names, at, features) {
 /** `self_identified` when the app advertised it, else `null` (older apps reject it). */
 export function selfMessage(meetCode, name, features) {
   return advertises(features, FEATURE_SELF_IDENTIFIED) ? buildSelfIdentified(meetCode, name) : null;
+}
+
+/** `consent_notice_sent` when the app advertised it, else `null` (older apps reject it). */
+export function consentNoticeMessage(meetCode, names, sentAt, features) {
+  return advertises(features, FEATURE_CONSENT_NOTICE_SENT)
+    ? buildConsentNoticeSent(meetCode, names, sentAt)
+    : null;
+}
+
+/** `moment_marked` when the app advertised it, else `null` (older apps reject it). */
+export function momentMessage(meetCode, atMs, kind, features) {
+  return advertises(features, FEATURE_MOMENT_MARKED) ? buildMomentMarked(meetCode, atMs, kind) : null;
+}
+
+/** `presentation_changed` when the app advertised it, else `null`. */
+export function presentationMessage(meetCode, atMs, presenting, presenter, features) {
+  return advertises(features, FEATURE_PRESENTATION_CHANGED)
+    ? buildPresentationChanged(meetCode, atMs, presenting, presenter)
+    : null;
+}
+
+/** `recording_since_ms` of an app status: a valid timestamp, else `null` (older apps). */
+export function cleanSince(value) {
+  return timestamp(value);
 }
 
 /** Feature names from an app status: short strings only, at most LIMITS.features. */
@@ -166,6 +233,9 @@ const FIELDS = {
   speakers_changed: ['meet_code', 'names', 'at'],
   self_identified: ['meet_code', 'name'],
   meeting_ended: ['meet_code', 'at'],
+  consent_notice_sent: ['meet_code', 'sent_at', 'participants'],
+  moment_marked: ['meet_code', 'at_ms', 'kind'],
+  presentation_changed: ['meet_code', 'at_ms', 'presenting', 'presenter'],
 };
 
 /**
@@ -218,6 +288,28 @@ export function isValidOutgoing(message) {
       return isMeetCode(message.meet_code) && isCleanString(message.name, LIMITS.name, false);
     case 'meeting_ended':
       return isMeetCode(message.meet_code) && timestamp(message.at) !== null;
+    case 'consent_notice_sent':
+      return (
+        isMeetCode(message.meet_code) &&
+        timestamp(message.sent_at) !== null &&
+        Array.isArray(message.participants) &&
+        message.participants.length <= LIMITS.participants &&
+        message.participants.every((n) => isCleanString(n, LIMITS.name, false))
+      );
+    case 'moment_marked':
+      return (
+        isMeetCode(message.meet_code) &&
+        timestamp(message.at_ms) !== null &&
+        MOMENT_KINDS.includes(message.kind)
+      );
+    case 'presentation_changed':
+      return (
+        isMeetCode(message.meet_code) &&
+        timestamp(message.at_ms) !== null &&
+        typeof message.presenting === 'boolean' &&
+        isCleanString(message.presenter, LIMITS.name, true) &&
+        (message.presenting || message.presenter === null || message.presenter === undefined)
+      );
     default:
       return false;
   }

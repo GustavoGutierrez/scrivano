@@ -8,6 +8,7 @@ import {
   buildGetStatus,
   buildHello,
   cleanFeatures,
+  cleanSince,
   HOST_NAME,
   isValidOutgoing,
   offlineStatus,
@@ -63,6 +64,8 @@ function onHostMessage(message) {
       reason: message.reason || null,
       // Optional messages the app accepts (absent in apps before 2.2.1).
       features: cleanFeatures(message.features),
+      // When the recording clock started (pauses excluded; absent in older apps).
+      recording_since_ms: cleanSince(message.recording_since_ms),
     });
   } else if (message.type === 'error') {
     log('host error', message.code, message.message);

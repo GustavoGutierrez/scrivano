@@ -82,3 +82,33 @@ dd.warning::before { content: "\25B2  "; color: var(--warning); }
   color: var(--text-secondary);
   font-size: 13px;
 }
+
+/* Responsibility note: short and always visible; the full text expands. */
+.responsibility {
+  margin: 12px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.responsibility summary {
+  cursor: pointer;
+  color: var(--text);
+}
+
+.responsibility summary:focus-visible {
+  outline: 2px solid var(--ok);
+  outline-offset: 2px;
+}
+
+.responsibility .more {
+  display: block;
+  margin-top: 4px;
+  color: var(--text-secondary);
+  text-decoration: underline;
+}
+
+.responsibility p {
+  margin: 8px 0 0;
+  color: var(--text-secondary);
+}

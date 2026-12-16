@@ -157,12 +157,19 @@ Extension → app:
 | `participants` | `meet_code`, `names[]` | ≤ 250 names, each 1–100 chars after trimming |
 | `speaker_changed` | `meet_code`, `name?` (null = nobody), `at` | name 1–100 chars |
 | `meeting_ended` | `meet_code`, `at` | — |
+| `speakers_changed`¹ | `meet_code`, `names[]`, `at` | ≤ 16 names (see 11b) |
+| `self_identified`¹ | `meet_code`, `name` | name 1–100 chars (see 11b) |
+| `consent_notice_sent`¹ | `meet_code`, `sent_at`, `participants[]` | like `participants`; time as above (see 11c) |
+| `moment_marked`¹ | `meet_code`, `at_ms`, `kind` | kind `none` \| `decision` \| `task` \| `important`; time as above (see 11d) |
+| `presentation_changed`¹ | `meet_code`, `at_ms`, `presenting`, `presenter?` | presenter 1–100 chars, only when `presenting` (see 11d) |
+
+¹ Optional: sent only when the app's `status.features` lists the type.
 
 App → extension:
 
 | `type` | Fields |
 |---|---|
-| `status` | `app_running`, `recording`, `auto_record_enabled`, `reason?` (`"app_not_running"`) |
+| `status` | `app_running`, `recording`, `auto_record_enabled`, `reason?` (`"app_not_running"` \| `"terms_not_accepted"`), `features?` (optional message types the app accepts), `recording_since_ms?` (epoch ms the recording clock started from, pauses excluded; only while it runs) |
 | `error` | `code` (`unsupported_version`, `invalid_message`, `too_large`, `rate_limited`, `internal`), `message` |
 
 Example:
@@ -408,6 +415,72 @@ in an open Meet tab tears itself down once (timers, observer, notice) instead of
 Not verified automatically: the quality of Whisper's token timestamps on real meetings
 (they are marked experimental in whisper.cpp), and Meet's multi-speaker markup beyond the
 call checked on 2026-12-15.
+
+## 11c. Follow-up: proof that the recording notice was sent, and late joiners
+
+Colombian habeas data asks that everyone recorded is told. The consent notice's "Notify in
+chat" fills Meet's chat box (the person presses Send; the extension never sends).
+
+**Proof of sending.** After filling the box the extension watches the chat (up to 2 min)
+for a new message containing the exact notice text. An emptied chat box is not a send (it
+would record proof of a notice nobody saw). On a detected send only, the notice reads "Notice sent in the chat." and the
+extension sends `consent_notice_sent {meet_code, sent_at, participants[]}` (the other
+participants at that moment, never the person's own name; bounded like `participants`).
+It is optional: advertised as `consent_notice_sent` in `status.features`, still
+`protocol_version: 1`, never sent to apps that do not list it. The host relays it through
+the shared crate; the app's listener rate-limits it with the participant updates.
+
+**Storage.** While that meeting is being recorded the app appends a row to
+`meeting_consent_notices (id, session_id, sent_at_ms, participants JSON, created_at)`
+(index on `session_id, sent_at_ms`; created by the idempotent `meeting::migrate`; at most
+200 rows per capture session; deleted with the session or the permanent delete of the
+recording). A recording can have several notices. The meeting card of the recording lists
+each one ("Aviso de grabación enviado en el chat · 10:03 · 5 participantes", names on
+hover). The JSON export has no meeting metadata, so the notices are not exported.
+
+**Late joiners.** The participants present when the notice was sent (or dismissed) are the
+baseline. While recording, newcomers are collected and, after 15 s without new joins, the
+notice returns (even if dismissed) naming them. People who leave and rejoin are not new;
+the baseline resets with each recording and meeting.
+
+Not verified in a live call: the chat message selectors and both send signals.
+
+## 11d. Follow-up: whisper vocabulary, marked moments, presentation chapters, one panel
+
+**Whisper vocabulary.** The initial prompt is the person's glossary first, then the
+meeting's participant names (your own name included), then the meaningful words of the
+meeting title (no stop words, numbers or words under 3 letters), deduplicated without case
+and within the glossary's 600-character cap; the glossary is never dropped. Without meeting
+data the prompt is exactly the glossary prompt.
+
+**Marked moments.** `recording_moments (id, session_id, recording_id, offset_sec, kind,
+label, source, created_at, legacy_highlight_id UNIQUE)`, created by the idempotent
+`moments::migrate`, which copies the old `highlights` once. The app's "Mark" (button, tray,
+Ctrl+Shift+M) is saved as kind `none`, source `app`; `moment_marked` from Meet (feature
+`moment_marked`) is stored while that meeting is recorded, source `meet`, at the
+recording offset of `at_ms` (latency bounded to 2 s, frozen while paused). The kind can be
+changed and moments deleted in the recording's "Moments and chapters" card. Markers sit
+above their segment in the transcript (click to play). They reach the AI notes (as
+«marcas» on the segment where they happen) and Markdown/JSON exports (JSON key `moments`,
+which replaces `highlights`). Deleted with the capture session or the recording. At most
+500 per session.
+
+**Presentation chapters.** `meeting_presentation_events (id, session_id, offset_sec,
+presenting, presenter, created_at)` (at most 2000 per session). `chapters::chapters` (pure)
+turns them into chapters: a start opens one, a stop or another presenter closes it, an
+unknown presenter adopts a late name, chapters under 1 s are dropped, an open one ends with
+the recording. Shown as dividers in the transcript and listed in the card; they reach the
+AI notes and exports. The Meet selectors for presentations are **not verified in a live
+call**; they fail soft (nobody presents). There are no join/leave chapters: participants
+are stored as a set without times.
+
+**Terms of Use.** Scrivano records nothing until the current terms (`terms::TERMS_VERSION`)
+are accepted (first-run assistant or a one-time screen). Until then `status.reason` is
+`terms_not_accepted`, `auto_record_enabled` is false and automatic starts are ignored.
+
+**One panel in Meet.** The consent notice and the mark control are one draggable Scrivano
+panel (`scrivano-pill.js`); only its position is stored (`chrome.storage.local`). Marking
+also works with Ctrl+Alt+B outside text fields.
 
 ## 12. Open Questions
 

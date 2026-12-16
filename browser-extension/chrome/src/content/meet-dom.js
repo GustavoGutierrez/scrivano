@@ -42,6 +42,54 @@ export const SPEAKING_SELECTORS = [
 /** Meeting title. */
 export const TITLE_SELECTORS = ['[data-meeting-title]', '[data-meeting-name]'];
 
+/**
+ * Chat message box, most specific first. NOT verified in a live call yet. The last
+ * candidate (any textarea in the chat side panel) is the fallback; a bare `textarea` is
+ * never used, so unrelated text fields are not touched.
+ */
+export const CHAT_INPUT_SELECTORS = [
+  'textarea[jsname="YPqjbf"]',
+  'textarea[aria-label="Send a message"]',
+  'textarea[aria-label="Send a message to everyone"]',
+  'textarea[aria-label="Enviar un mensaje"]',
+  'textarea[aria-label="Enviar un mensaje a todos"]',
+  '[data-panel-id="2"] textarea',
+];
+
+/** Button that opens the chat side panel. NOT verified in a live call yet. */
+export const CHAT_TOGGLE_SELECTORS = [
+  'button[aria-label="Chat with everyone"]',
+  'button[aria-label="Chatear con todos"]',
+  'button[jsname="A5il2e"]',
+  'button[data-panel-id="2"]',
+];
+
+/**
+ * Messages in the chat side panel (one element per message, sender and time included in
+ * its text). NOT verified in a live call yet: used only to confirm that the recording
+ * notice was sent (see `watchChatSent` in chat-notice.js).
+ */
+export const CHAT_MESSAGE_SELECTORS = [
+  'div[jsname="dTKtvb"]',
+  '[data-message-text]',
+  '[data-message-id]',
+  '[data-panel-id="2"] [role="listitem"]',
+];
+
+/**
+ * Screen sharing. NOT verified in a live call yet. A presentation tile's name ends with
+ * "(Presentation)" / "(Presentación)" (the presenter's name before it); while you present
+ * Meet shows a "You are presenting" / "Estás presentando" message. Fails soft: nothing
+ * recognised reads as nobody presenting.
+ */
+export const PRESENTATION_NAME_RE = /^(.*?)\s*\((?:presentation|presenting|presentaci[oó]n|presentando)\)\s*$/i;
+
+/** Where the "You are presenting" message may appear. NOT verified in a live call yet. */
+export const SELF_PRESENTING_SELECTORS = ['[data-self-presenting]', '[role="status"]', '[aria-live="polite"]'];
+
+/** Texts of that message. NOT verified in a live call yet. */
+export const SELF_PRESENTING_TEXTS = [/\byou(?:'re| are) presenting\b/i, /\best[aá]s presentando\b/i];
+
 /** Labels Meet uses for your own tile (never reported as a participant). */
 export const SELF_LABELS = ['You', 'Tú', 'Tu', 'Vos', '(You)', '(Tú)'];
 
@@ -59,6 +107,14 @@ function safeQueryAll(root, selector) {
   } catch {
     return [];
   }
+}
+
+function firstMatch(root, selectors) {
+  for (const selector of selectors) {
+    const found = safeQuery(root, selector);
+    if (found) return found;
+  }
+  return null;
 }
 
 function firstMatchAll(root, selectors) {
@@ -184,4 +240,61 @@ export function selectorHealth(doc, selfNames) {
     participants: readParticipants(doc, selfNames) !== null,
     speaker: readActiveSpeakers(doc, selfNames) !== undefined,
   };
+}
+
+/** Meet's chat message box, or `null` when the chat panel is closed or not found. */
+export function findChatInput(doc) {
+  return firstMatch(doc, CHAT_INPUT_SELECTORS);
+}
+
+/** The button that opens the chat panel, or `null`. */
+export function findChatToggle(doc) {
+  return firstMatch(doc, CHAT_TOGGLE_SELECTORS);
+}
+
+/** Text of every chat message on the page (whitespace collapsed), `[]` when none. */
+export function readChatMessages(doc) {
+  return firstMatchAll(doc, CHAT_MESSAGE_SELECTORS)
+    .map((element) => (element.textContent || '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+}
+
+const NOT_PRESENTING = Object.freeze({ presenting: false, presenter: null });
+
+function ownName(selfNames) {
+  const [first] = selfNames ? [...selfNames] : [];
+  return first || null;
+}
+
+function readPresentationUnsafe(doc, selfNames) {
+  for (const tile of firstMatchAll(doc, TILE_SELECTORS)) {
+    const match = PRESENTATION_NAME_RE.exec(tileName(tile) || '');
+    if (!match) continue;
+    const name = match[1].trim();
+    const mine = !name || SELF_LABELS.includes(name) || Boolean(selfNames && selfNames.has(name));
+    return { presenting: true, presenter: mine ? ownName(selfNames) : name };
+  }
+  for (const selector of SELF_PRESENTING_SELECTORS) {
+    for (const element of safeQueryAll(doc, selector)) {
+      const text = (element.textContent || '').replace(/\s+/g, ' ');
+      if (SELF_PRESENTING_TEXTS.some((re) => re.test(text))) {
+        return { presenting: true, presenter: ownName(selfNames) };
+      }
+    }
+  }
+  return NOT_PRESENTING;
+}
+
+/**
+ * Who is presenting now: `{ presenting, presenter }`, `presenter` `null` when the name
+ * cannot be read (or it is you and your name is unknown). Never throws: anything
+ * unexpected reads as nobody presenting, so presentation detection can never break
+ * the rest of the extension.
+ */
+export function readPresentation(doc, selfNames) {
+  try {
+    return { ...readPresentationUnsafe(doc, selfNames) };
+  } catch {
+    return { ...NOT_PRESENTING };
+  }
 }

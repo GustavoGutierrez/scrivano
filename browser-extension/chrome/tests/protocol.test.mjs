@@ -7,10 +7,14 @@ import {
   buildMeetingEnded,
   buildMeetingStarted,
   buildParticipants,
+  buildConsentNoticeSent,
   buildSelfIdentified,
+  consentNoticeMessage,
+  FEATURE_CONSENT_NOTICE_SENT,
   buildSpeakerChanged,
   buildSpeakersChanged,
   cleanFeatures,
+  cleanSince,
   cleanNames,
   FEATURE_SELF_IDENTIFIED,
   FEATURE_SPEAKERS_CHANGED,
@@ -166,4 +170,44 @@ test('features from the host are sanitised', () => {
   assert.deepEqual(cleanFeatures(undefined), []);
   assert.deepEqual(cleanFeatures('speakers_changed'), []);
   assert.equal(cleanFeatures(Array.from({ length: 50 }, (_, i) => `f${i}`)).length, 16);
+});
+
+test('the consent notice proof has its own optional message', () => {
+  const sent = buildConsentNoticeSent(CODE, [' Ana ', 'Luis', 'Ana', ''], NOW);
+  assert.deepEqual(sent, {
+    protocol_version: 1,
+    type: 'consent_notice_sent',
+    meet_code: CODE,
+    sent_at: NOW,
+    participants: ['Ana', 'Luis'],
+  });
+  assert.ok(isValidOutgoing(sent));
+  assert.ok(isValidOutgoing(buildConsentNoticeSent(CODE, [], NOW)), 'alone in the call');
+  const many = Array.from({ length: LIMITS.participants + 5 }, (_, i) => `P${i}`);
+  assert.equal(buildConsentNoticeSent(CODE, many, NOW).participants.length, LIMITS.participants);
+  assert.equal(buildConsentNoticeSent('bad', [], NOW), null);
+  assert.equal(buildConsentNoticeSent(CODE, [], 0), null);
+  for (const bad of [
+    { ...sent, participants: many },
+    { ...sent, participants: ['Ana\n'] },
+    { ...sent, participants: 'Ana' },
+    { ...sent, sent_at: '1' },
+    { ...sent, extra: 1 },
+    { ...sent, meet_code: 'nope' },
+  ]) {
+    assert.equal(isValidOutgoing(bad), false, JSON.stringify(bad));
+  }
+  // Only for an app that advertised it.
+  assert.equal(FEATURE_CONSENT_NOTICE_SENT, 'consent_notice_sent');
+  assert.deepEqual(consentNoticeMessage(CODE, ['Ana'], NOW, [FEATURE_CONSENT_NOTICE_SENT]), buildConsentNoticeSent(CODE, ['Ana'], NOW));
+  for (const old of [[], undefined, [FEATURE_SELF_IDENTIFIED, FEATURE_SPEAKERS_CHANGED]]) {
+    assert.equal(consentNoticeMessage(CODE, ['Ana'], NOW, old), null);
+  }
+});
+
+test('the recording origin of a status is a safe positive timestamp or null', () => {
+  assert.equal(cleanSince(1_765_800_000_000), 1_765_800_000_000);
+  for (const bad of [undefined, null, 0, -1, 1.5, '1765800000000', Number.MAX_SAFE_INTEGER + 2, NaN]) {
+    assert.equal(cleanSince(bad), null, String(bad));
+  }
 });
