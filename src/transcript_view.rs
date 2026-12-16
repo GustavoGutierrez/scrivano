@@ -64,6 +64,23 @@ pub fn active_segment(starts: &[f64], position: f64) -> Option<usize> {
     started.checked_sub(1)
 }
 
+/// Row of the transcript each timeline item (marked moment, chapter start) is drawn
+/// above: the segment playing at its time, or the first segment for items before the
+/// transcript starts. `starts` must be sorted ascending; `None` for every item when
+/// there are no segments or the time is not finite.
+pub fn anchor_rows(starts: &[f64], times: &[f64]) -> Vec<Option<usize>> {
+    times
+        .iter()
+        .map(|t| {
+            if starts.is_empty() || !t.is_finite() {
+                None
+            } else {
+                Some(active_segment(starts, *t).unwrap_or(0))
+            }
+        })
+        .collect()
+}
+
 /// Lowercase + accent folding of one character (lowercasing may yield several chars).
 fn fold(c: char) -> impl Iterator<Item = char> {
     c.to_lowercase().map(fold_char)
@@ -71,6 +88,17 @@ fn fold(c: char) -> impl Iterator<Item = char> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn timeline_items_sit_above_the_segment_where_they_happen() {
+        let starts = [0.0, 10.0, 20.0];
+        assert_eq!(
+            anchor_rows(&starts, &[-1.0, 0.0, 12.0, 20.0, 99.0, f64::NAN]),
+            vec![Some(0), Some(0), Some(1), Some(2), Some(2), None]
+        );
+        assert_eq!(anchor_rows(&[], &[1.0]), vec![None]);
+        assert!(anchor_rows(&starts, &[]).is_empty());
+    }
+
     use super::*;
 
     #[test]

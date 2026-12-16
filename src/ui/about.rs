@@ -6,8 +6,9 @@ use egui_phosphor::regular as icons;
 use super::components::{self, IconTextStyle};
 use super::theme::*;
 
-/// Version, short description, main features, technology and author.
-pub(super) fn render_about_card(ui: &mut egui::Ui) {
+/// Version, short description, main features, technology, author, and the accepted
+/// Terms of Use (`terms_accepted`: "Términos aceptados el …", `None` when not accepted).
+pub(super) fn render_about_card(ui: &mut egui::Ui, terms_accepted: Option<&str>) {
     components::card_frame(ui).show(ui, |ui| {
         ui.set_width(ui.available_width());
         components::card_title(ui, icons::INFO, tr!(es: "Acerca de", en: "About"));
@@ -95,5 +96,27 @@ pub(super) fn render_about_card(ui: &mut egui::Ui) {
                 en: "Made by Gustavo Gutiérrez · Bogotá, Colombia"
             ),
         ));
+        ui.add_space(SPACE_12);
+        components::callout(
+            ui,
+            components::NoticeKind::Info,
+            crate::terms::responsibility_text(),
+        );
+        ui.add_space(SPACE_8);
+        let p = palette(ui);
+        let status = terms_accepted.map(str::to_string).unwrap_or_else(|| {
+            tr!(
+                es: "Términos de uso sin aceptar",
+                en: "Terms of Use not accepted yet"
+            )
+            .to_string()
+        });
+        components::icon_text(
+            ui,
+            icons::SEAL_CHECK,
+            &status,
+            IconTextStyle::meta(p.text_secondary),
+        );
+        super::terms::legal_links(ui);
     });
 }

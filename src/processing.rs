@@ -281,10 +281,14 @@ fn register_recording(
     for event in events {
         db.insert_recording_event(&event_row(&details.session_id, recording_id, event))?;
         if event.kind == EventKind::Marker {
-            db.insert_highlight(
+            crate::moments::insert_for_recording(
+                db.conn(),
                 recording_id,
+                Some(&details.session_id),
                 samples_to_secs(event.position),
+                crate::moments::MomentKind::None,
                 event.note.as_deref(),
+                crate::moments::MomentSource::App,
             )?;
         }
     }
@@ -629,13 +633,10 @@ mod tests {
                 .len(),
             2
         );
-        let highlights = db
-            .get_highlights_by_recording(saved.recording_id)
-            .expect("marks");
-        assert!(
-            (highlights[0].timestamp_sec - 0.5).abs() < 1e-9,
-            "useful time"
-        );
+        let moments = crate::moments::of_recording(db.conn(), saved.recording_id).expect("marks");
+        assert_eq!(moments.len(), 1);
+        assert!((moments[0].offset_sec - 0.5).abs() < 1e-9, "useful time");
+        assert_eq!(moments[0].source, crate::moments::MomentSource::App);
         assert!(crate::capture::manifest::is_finished(&session_dir));
         let tracks = tracks_of_recording(&db, saved.recording_id).expect("tracks");
         assert_eq!(tracks.len(), 2);

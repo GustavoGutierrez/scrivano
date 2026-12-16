@@ -11,7 +11,9 @@ use super::theme::*;
 use super::{App, SegmentEdit};
 use crate::database::{RecordingEntry, TranscriptSegment};
 use crate::notebook::voices::{self, VoiceNames};
-use crate::transcript_view::{active_segment, format_offset, match_ranges, segment_matches};
+use crate::transcript_view::{
+    active_segment, anchor_rows, format_offset, match_ranges, segment_matches,
+};
 
 /// Buttons the tool column of a segment has room for (voice, edit, copy).
 const SEGMENT_TOOL_SLOTS: f32 = 3.0;
@@ -238,10 +240,58 @@ impl App {
         self.last_active_segment = active.map(|index| (entry.id, index));
         let can_listen = self.player_mode() == PlayerMode::Full;
         let query = self.transcript_query.clone();
+        // Chapters and marked moments sit above the segment where they happen (hidden
+        // while searching: the rows around them are filtered out).
+        let timeline = if query.trim().is_empty() {
+            self.recording_timeline(entry)
+        } else {
+            super::moments::RecordingTimeline::default()
+        };
+        let starts: Vec<f64> = segments.iter().map(|s| s.start_sec).collect();
+        let chapter_rows = anchor_rows(
+            &starts,
+            &timeline
+                .chapters
+                .iter()
+                .map(|c| c.start_sec)
+                .collect::<Vec<_>>(),
+        );
+        let moment_rows = anchor_rows(
+            &starts,
+            &timeline
+                .moments
+                .iter()
+                .map(|m| m.offset_sec)
+                .collect::<Vec<_>>(),
+        );
 
         for (index, segment) in segments.iter().enumerate() {
             if !segment_matches(segment.display_text(), &query) {
                 continue;
+            }
+            for (chapter, _) in timeline
+                .chapters
+                .iter()
+                .zip(&chapter_rows)
+                .filter(|(_, row)| **row == Some(index))
+            {
+                ui.push_id(("chapter", chapter.start_sec.to_bits()), |ui| {
+                    if super::moments::chapter_divider(ui, chapter, can_listen) {
+                        actions.push(TranscriptAction::PlayFrom(chapter.start_sec));
+                    }
+                });
+            }
+            for (moment, _) in timeline
+                .moments
+                .iter()
+                .zip(&moment_rows)
+                .filter(|(_, row)| **row == Some(index))
+            {
+                ui.push_id(("moment_marker", moment.id), |ui| {
+                    if super::moments::moment_marker(ui, moment, can_listen) {
+                        actions.push(TranscriptAction::PlayFrom(moment.offset_sec));
+                    }
+                });
             }
             let is_active = active == Some(index);
             let is_focused = focused == Some(segment.id);

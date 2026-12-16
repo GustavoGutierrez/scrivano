@@ -36,7 +36,7 @@ use crate::settings_store::AiProvider;
 use crate::speech::{SpeechJob, SpeechRecognizer, IDLE_UNLOAD};
 use crate::speech_regions::{self, Window};
 use crate::transcript_view::format_offset;
-use crate::transcription::{glossary_prompt, snap_starts_to_speech, TranscriptionLanguage};
+use crate::transcription::{snap_starts_to_speech, vocabulary_prompt, TranscriptionLanguage};
 
 /// Artifacts created automatically once a transcript exists (the others on request).
 pub const AUTO_KINDS: [ArtifactKind; 3] = [
@@ -617,6 +617,7 @@ fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), 
         })?;
     let tracks = tracks_of_recording(db, recording_id).map_err(db_error)?;
     let voices = MeetingVoices::of_recording(db, recording_id);
+    let prompt = voices.prompt(&env.config.glossary);
     let mut found: Vec<TrackSegment> = Vec::new();
     let mut legacy: Vec<crate::transcription::TranscriptSegment> = Vec::new();
     let progress = |step: usize, steps: usize, pct: i32| {
@@ -642,7 +643,9 @@ fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), 
         let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         let input = WhisperInput { samples, peak };
         if let Some(audio) = whisper_samples(input, crate::voice_activity::detect_voice) {
-            legacy = whisper(&ctx, &audio, language, env, &|pct| progress(0, 1, pct))?;
+            legacy = whisper(&ctx, &audio, language, prompt.as_deref(), env, &|pct| {
+                progress(0, 1, pct)
+            })?;
         }
     } else {
         let steps = tracks.len();
@@ -664,7 +667,9 @@ fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), 
             let Some(audio) = whisper_samples(input, crate::voice_activity::detect_voice) else {
                 continue;
             };
-            let segments = whisper(&ctx, &audio, language, env, &|pct| progress(i, steps, pct))?;
+            let segments = whisper(&ctx, &audio, language, prompt.as_deref(), env, &|pct| {
+                progress(i, steps, pct)
+            })?;
             found.extend(
                 segments
                     .into_iter()
@@ -711,6 +716,10 @@ fn transcribe(db: &Database, recording_id: i64, env: &JobEnv<'_>) -> Result<(), 
 struct MeetingVoices {
     timeline: Vec<crate::meeting::SpeakerEvent>,
     self_name: Option<String>,
+    /// Listed participants of the meeting (Whisper vocabulary).
+    participants: Vec<String>,
+    /// Meeting title (Whisper vocabulary).
+    title: Option<String>,
 }
 
 impl MeetingVoices {
@@ -720,17 +729,36 @@ impl MeetingVoices {
                 eprintln!("[worker] no se pudo leer la línea de turnos de la reunión: {e}");
                 Vec::new()
             });
-        let self_name = crate::meeting::meeting_of_recording(db.conn(), recording_id)
+        let meeting = crate::meeting::meeting_of_recording(db.conn(), recording_id)
             .unwrap_or_else(|e| {
                 eprintln!("[worker] no se pudo leer la reunión: {e}");
                 None
             })
-            .and_then(|m| m.self_name)
-            .filter(|n| !n.trim().is_empty());
+            .unwrap_or_default();
         MeetingVoices {
             timeline,
-            self_name,
+            self_name: meeting.self_name.filter(|n| !n.trim().is_empty()),
+            participants: meeting.participants,
+            title: meeting.title,
         }
+    }
+
+    /// Whisper's initial prompt: the glossary, then the meeting's names and title words
+    /// (see [`vocabulary_prompt`]). Without meeting data it is the glossary alone.
+    fn prompt(&self, glossary: &str) -> Option<String> {
+        vocabulary_prompt(glossary, &self.vocabulary_names(), self.title.as_deref())
+    }
+
+    /// Listed participants, then your own name, then anyone heard speaking who was not
+    /// listed, in that order (repeats are removed by [`vocabulary_prompt`]).
+    fn vocabulary_names(&self) -> Vec<String> {
+        let heard = self.timeline.iter().flat_map(|e| e.names.iter());
+        self.participants
+            .iter()
+            .chain(self.self_name.iter())
+            .chain(heard)
+            .cloned()
+            .collect()
     }
 
     /// One Whisper segment of `track` as transcript segments: system-track segments are
@@ -799,6 +827,7 @@ fn whisper(
     speech: &Arc<dyn SpeechRecognizer>,
     audio: &WhisperAudio,
     language: TranscriptionLanguage,
+    prompt: Option<&str>,
     env: &JobEnv<'_>,
     progress: &dyn Fn(i32),
 ) -> Result<Vec<crate::transcription::TranscriptSegment>, StageError> {
@@ -815,7 +844,6 @@ fn whisper(
         },
     );
     let _lease = gpu.acquire(GpuUser::Speech);
-    let prompt = glossary_prompt(&env.config.glossary);
     let count = audio.windows.len().max(1) as i32;
     let mut segments =
         speech_regions::transcribe_windows(&audio.samples, 16_000, &audio.windows, |i, window| {
@@ -823,7 +851,7 @@ fn whisper(
                 return Err(StageError::Cancelled);
             }
             let base = i as i32 * 100;
-            whisper_window(speech, window, language, prompt.as_deref(), env, &|pct| {
+            whisper_window(speech, window, language, prompt, env, &|pct| {
                 progress((base + pct) / count)
             })
         })?;
@@ -969,8 +997,50 @@ pub fn source_segments(segments: &[TranscriptSegment], names: &VoiceNames) -> Ve
             end_sec: s.end_sec,
             speaker: names.of_segment(s).map(str::to_string),
             text: s.display_text().trim().to_string(),
+            marks: Vec::new(),
         })
         .collect()
+}
+
+/// What the model reads next to the transcript besides the words: the moments the
+/// person marked and the chapters of screen sharing, as `(seconds, note)` (see
+/// [`crate::notebook::extract::attach_marks`]). Read errors give no notes: they are a
+/// bonus, never a reason to fail.
+fn timeline_notes(db: &Database, recording_id: i64) -> Vec<(f64, String)> {
+    let moments = crate::moments::of_recording(db.conn(), recording_id).unwrap_or_else(|e| {
+        eprintln!("[worker] no se pudieron leer los momentos marcados: {e}");
+        Vec::new()
+    });
+    let events = crate::meeting::presentation_events_of_recording(db.conn(), recording_id)
+        .unwrap_or_else(|e| {
+            eprintln!("[worker] no se pudieron leer las presentaciones: {e}");
+            Vec::new()
+        });
+    let until = db
+        .get_recording(recording_id)
+        .ok()
+        .flatten()
+        .map_or(0.0, |r| r.duration_secs);
+    let chapters = crate::chapters::chapters(&events, until);
+    chapter_and_moment_notes(&moments, &chapters)
+}
+
+/// Notes of [`timeline_notes`] in time order (chapters before moments at the same time).
+pub fn chapter_and_moment_notes(
+    moments: &[crate::moments::Moment],
+    chapters: &[crate::chapters::Chapter],
+) -> Vec<(f64, String)> {
+    let mut notes: Vec<(f64, String)> = chapters
+        .iter()
+        .map(|c| (c.start_sec, crate::chapters::ai_note(c)))
+        .chain(
+            moments
+                .iter()
+                .map(|m| (m.offset_sec, crate::moments::ai_note(m))),
+        )
+        .collect();
+    notes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    notes
 }
 
 fn load_source(db: &Database, recording_id: i64) -> Result<Vec<SourceSegment>, StageError> {
@@ -978,19 +1048,21 @@ fn load_source(db: &Database, recording_id: i64) -> Result<Vec<SourceSegment>, S
         .get_segments_by_recording(recording_id)
         .map_err(db_error)?;
     let names = voices::load(db.conn(), recording_id).map_err(db_error)?;
-    Ok(source_segments(&segments, &names))
+    let mut source = source_segments(&segments, &names);
+    crate::notebook::extract::attach_marks(&mut source, &timeline_notes(db, recording_id));
+    Ok(source)
 }
 
 /// Hash of what the model would read (text, voices) plus the job parameters.
 pub fn input_hash(source: &[SourceSegment], kind: &str, model: &str, version: i64) -> String {
     let mut parts: Vec<String> = vec![kind.to_string(), model.to_string(), version.to_string()];
     for s in source {
-        parts.push(format!(
-            "{}|{}|{}",
-            s.id,
-            s.speaker.as_deref().unwrap_or(""),
-            s.text
-        ));
+        let mut part = format!("{}|{}|{}", s.id, s.speaker.as_deref().unwrap_or(""), s.text);
+        // Marks change what the model reads; without them the hash is what it always was.
+        if !s.marks.is_empty() {
+            part.push_str(&format!("|{}", s.marks.join("\u{1f}")));
+        }
+        parts.push(part);
     }
     let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
     stable_hash(&refs)
@@ -1685,6 +1757,41 @@ mod tests {
     }
 
     #[test]
+    fn marked_moments_and_chapters_reach_the_model_next_to_their_text() {
+        let (_dir, db, rid) = setup();
+        let plain = load_source(&db, rid).expect("source");
+        assert!(
+            plain.iter().all(|s| s.marks.is_empty()),
+            "no marks, no change"
+        );
+        let before = input_hash(&plain, "tasks", "m", 1);
+        db.insert_recording_session("s-m", "/r/s").expect("session");
+        db.link_session_to_recording("s-m", rid).expect("link");
+        crate::moments::insert_for_session(
+            db.conn(),
+            "s-m",
+            4.0,
+            crate::moments::MomentKind::Decision,
+            crate::moments::MomentSource::Meet,
+        )
+        .expect("moment");
+        crate::meeting::insert_presentation_event(db.conn(), "s-m", 1.0, true, Some("Ana"))
+            .expect("start");
+        crate::meeting::insert_presentation_event(db.conn(), "s-m", 5.0, false, None)
+            .expect("stop");
+        let source = load_source(&db, rid).expect("source");
+        assert_eq!(
+            source[0].marks,
+            vec!["[00:01–00:05] Ana presenta su pantalla".to_string()]
+        );
+        assert_eq!(
+            source[1].marks,
+            vec!["[00:04 · decisión] marcado por la persona".to_string()]
+        );
+        assert_ne!(input_hash(&source, "tasks", "m", 1), before);
+    }
+
+    #[test]
     fn corrections_update_segments_and_chain_the_ai_stages() {
         let (dir, db, rid) = setup();
         let mut cfg = config(dir.path().join("r.db"));
@@ -2195,6 +2302,33 @@ mod tests {
         let voices = MeetingVoices::of_recording(&db, id);
         let labels = with_lang(Lang::En, || voices.labels(&segments));
         assert_eq!(labels, vec!["Laura", "Gustavo", "Ana", "Ana and Luis"]);
+    }
+
+    #[test]
+    fn whisper_vocabulary_adds_meeting_names_only_when_there_is_a_meeting() {
+        let (_dir, db, id) = setup();
+        let voices = MeetingVoices::of_recording(&db, id);
+        assert_eq!(voices.prompt("Postgres"), Some("Postgres.".into()));
+        assert_eq!(voices.prompt(""), None);
+        link_meeting(&db, id);
+        crate::meeting::upsert_meeting(
+            db.conn(),
+            &crate::meeting::MeetingRecord {
+                session_id: "s-meet".into(),
+                meet_code: "abc-defg-hij".into(),
+                title: Some("Kubernetes review".into()),
+                participants: vec!["Ana".into(), "Luis".into()],
+                ..Default::default()
+            },
+        )
+        .expect("meeting");
+        crate::meeting::set_self_name(db.conn(), "s-meet", "Gustavo").expect("self");
+        event(&db, 1.0, &["Marta", "ana"]);
+        let voices = MeetingVoices::of_recording(&db, id);
+        assert_eq!(
+            voices.prompt("Postgres"),
+            Some("Postgres, Ana, Luis, Gustavo, Marta, Kubernetes, review.".into())
+        );
     }
 
     #[test]

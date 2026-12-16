@@ -381,13 +381,14 @@ mod tests {
                 auto_record_enabled: false,
                 reason: None,
                 features: vec!["speakers_changed".into()],
+                recording_since_ms: None,
             });
             write_line(&mut writer, &encode_app_message(&running), MAX_LINE_BYTES).expect("push");
             let mut received = Vec::new();
             for line in BufReader::new(stream).lines() {
                 let line = line.expect("line");
                 received.push(decode_extension_message(line.as_bytes()).expect("valid"));
-                if received.len() == 4 {
+                if received.len() == 7 {
                     break;
                 }
             }
@@ -424,6 +425,18 @@ mod tests {
             .write_all(&frame(r#"{"protocol_version":1,"type":"self_identified","meet_code":"abc-defg-hij","name":"Gus"}"#))
             .expect("write");
         stdin
+            .write_all(&frame(r#"{"protocol_version":1,"type":"consent_notice_sent","meet_code":"abc-defg-hij","sent_at":4,"participants":["Ana"," Luis "]}"#))
+            .expect("write");
+        stdin
+            .write_all(&frame(r#"{"protocol_version":1,"type":"moment_marked","meet_code":"abc-defg-hij","at_ms":4,"kind":"decision"}"#))
+            .expect("write");
+        stdin
+            .write_all(&frame(r#"{"protocol_version":1,"type":"moment_marked","meet_code":"abc-defg-hij","at_ms":4,"kind":"urgent"}"#))
+            .expect("write");
+        stdin
+            .write_all(&frame(r#"{"protocol_version":1,"type":"presentation_changed","meet_code":"abc-defg-hij","at_ms":4,"presenting":true,"presenter":" Ana "}"#))
+            .expect("write");
+        stdin
             .write_all(&frame(r#"{"protocol_version":1,"type":"meeting_ended","meet_code":"abc-defg-hij","at":5}"#))
             .expect("write");
         let received = app.join().expect("app thread");
@@ -439,6 +452,22 @@ mod tests {
                 ExtensionMessage::SelfIdentified {
                     meet_code: "abc-defg-hij".into(),
                     name: "Gus".into()
+                },
+                ExtensionMessage::ConsentNoticeSent {
+                    meet_code: "abc-defg-hij".into(),
+                    sent_at: 4,
+                    participants: vec!["Ana".into(), "Luis".into()]
+                },
+                ExtensionMessage::MomentMarked {
+                    meet_code: "abc-defg-hij".into(),
+                    at_ms: 4,
+                    kind: scrivano_bridge_protocol::MomentKind::Decision,
+                },
+                ExtensionMessage::PresentationChanged {
+                    meet_code: "abc-defg-hij".into(),
+                    at_ms: 4,
+                    presenting: true,
+                    presenter: Some("Ana".into()),
                 },
                 ExtensionMessage::MeetingEnded {
                     meet_code: "abc-defg-hij".into(),
@@ -473,6 +502,7 @@ mod tests {
                 auto_record_enabled: false,
                 reason: None,
                 features: Vec::new(),
+                recording_since_ms: None,
             });
             write_line(&mut writer, &encode_app_message(&running), MAX_LINE_BYTES).expect("reply");
             // Keep the connection open until the host is done.

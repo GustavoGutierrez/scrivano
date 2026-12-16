@@ -9,8 +9,10 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde_json::json;
 
-use crate::database::{Database, Highlight, RecordingEntry, TranscriptSegment};
+use crate::chapters::Chapter;
+use crate::database::{Database, RecordingEntry, TranscriptSegment};
 use crate::library_index::display_title;
+use crate::moments::{Moment, MomentKind};
 use crate::notebook::artifacts::{self, ActionRow};
 use crate::notebook::dates::short_label;
 use crate::notebook::model::{ArtifactKind, DecisionState, Decisions, Executive, JiraDraft};
@@ -36,7 +38,10 @@ pub struct ExportDoc {
     pub source_app: Option<String>,
     pub tags: Option<String>,
     pub segments: Vec<ExportSegment>,
-    pub highlights: Vec<(f64, Option<String>)>,
+    /// Moments the person marked (see [`crate::moments`]).
+    pub moments: Vec<Moment>,
+    /// Chapters of screen sharing in Google Meet (see [`crate::chapters`]).
+    pub chapters: Vec<Chapter>,
     /// Text of old recordings without segments.
     pub fallback_text: String,
     pub executive: Option<Executive>,
@@ -63,7 +68,8 @@ pub fn export_segments(segments: &[TranscriptSegment], names: &VoiceNames) -> Ve
 pub fn load_doc(db: &Database, entry: &RecordingEntry) -> Result<ExportDoc> {
     let segments = db.get_segments_by_recording(entry.id)?;
     let names = voices::load(db.conn(), entry.id)?;
-    let highlights: Vec<Highlight> = db.get_highlights_by_recording(entry.id)?;
+    let moments = crate::moments::of_recording(db.conn(), entry.id)?;
+    let presentations = crate::meeting::presentation_events_of_recording(db.conn(), entry.id)?;
     let fallback_text = if segments.is_empty() {
         std::fs::read_to_string(&entry.filepath).unwrap_or_default()
     } else {
@@ -81,10 +87,8 @@ pub fn load_doc(db: &Database, entry: &RecordingEntry) -> Result<ExportDoc> {
         source_app: entry.source_app.clone(),
         tags: entry.tags.clone(),
         segments: export_segments(&segments, &names),
-        highlights: highlights
-            .iter()
-            .map(|h| (h.timestamp_sec, h.label.clone()))
-            .collect(),
+        moments,
+        chapters: crate::chapters::chapters(&presentations, entry.duration_secs),
         fallback_text,
         executive: valid(ArtifactKind::Executive)?.and_then(|v| serde_json::from_value(v).ok()),
         tasks: artifacts::actions_for_recording(db.conn(), entry.id)?,
@@ -207,11 +211,24 @@ pub fn to_markdown(doc: &ExportDoc) -> String {
             }
         }
     }
-    if !doc.highlights.is_empty() {
+    if !doc.chapters.is_empty() {
+        out.push_str(tr!(es: "\n## Capítulos\n\n", en: "\n## Chapters\n\n"));
+        for chapter in &doc.chapters {
+            out.push_str(&format!(
+                "- **{}** — {}\n",
+                crate::chapters::span_text(chapter),
+                crate::chapters::presenter_text(chapter)
+            ));
+        }
+    }
+    if !doc.moments.is_empty() {
         out.push_str(tr!(es: "\n## Marcas\n\n", en: "\n## Markers\n\n"));
-        for (secs, label) in &doc.highlights {
-            out.push_str(&format!("- **{}**", format_offset(*secs)));
-            if let Some(label) = label {
+        for moment in &doc.moments {
+            out.push_str(&format!("- **{}**", format_offset(moment.offset_sec)));
+            if moment.kind != MomentKind::None {
+                out.push_str(&format!(" — {}", crate::moments::kind_label(moment.kind)));
+            }
+            if let Some(label) = &moment.label {
                 out.push_str(&format!(" — {label}"));
             }
             out.push('\n');
@@ -300,7 +317,13 @@ pub fn to_json(doc: &ExportDoc) -> String {
             "source_app": doc.source_app,
             "tags": doc.tags,
         },
-        "highlights": doc.highlights.iter().map(|(t, l)| json!({"timestamp_sec": t, "label": l})).collect::<Vec<_>>(),
+        "moments": doc.moments.iter().map(|m| json!({
+            "timestamp_sec": m.offset_sec, "kind": m.kind.key(), "label": m.label,
+            "source": m.source.key(),
+        })).collect::<Vec<_>>(),
+        "chapters": doc.chapters.iter().map(|c| json!({
+            "start_sec": c.start_sec, "end_sec": c.end_sec, "presenter": c.presenter,
+        })).collect::<Vec<_>>(),
         "segments": doc.segments.iter().map(|s| json!({
             "id": s.id, "start_sec": s.start_sec, "end_sec": s.end_sec,
             "speaker": s.speaker, "text": s.text,
@@ -575,7 +598,29 @@ mod tests {
                     text: "Preparo la etiqueta.".into(),
                 },
             ],
-            highlights: vec![(504.0, Some("etiqueta".into()))],
+            moments: vec![
+                Moment {
+                    id: 1,
+                    offset_sec: 504.0,
+                    kind: MomentKind::None,
+                    label: Some("etiqueta".into()),
+                    source: crate::moments::MomentSource::App,
+                    created_at: String::new(),
+                },
+                Moment {
+                    id: 2,
+                    offset_sec: 506.0,
+                    kind: MomentKind::Decision,
+                    label: None,
+                    source: crate::moments::MomentSource::Meet,
+                    created_at: String::new(),
+                },
+            ],
+            chapters: vec![Chapter {
+                start_sec: 500.0,
+                end_sec: 1342.0,
+                presenter: Some("Laura".into()),
+            }],
             fallback_text: String::new(),
             executive: Some(Executive {
                 objective: Some("Cerrar la versión 1.4".into()),
@@ -641,7 +686,15 @@ mod tests {
         assert!(md.contains(
             "### Decisiones confirmadas\n\n- Publicar el viernes (motivo: el cliente lo pidió)"
         ));
-        assert!(md.contains("- **08:24** — etiqueta"));
+        assert!(md.contains("\n## Marcas\n\n- **08:24** — etiqueta\n- **08:26** — Decisión\n"));
+        assert!(md.contains("\n## Capítulos\n\n- **08:20–22:22** — Laura presenta\n"));
+        let plain = ExportDoc {
+            moments: vec![],
+            chapters: vec![],
+            ..doc()
+        };
+        let md = to_markdown(&plain);
+        assert!(!md.contains("## Marcas") && !md.contains("## Capítulos"));
         assert!(md.contains("**[08:24]** Laura: Preparo la etiqueta."));
     }
 
@@ -681,6 +734,14 @@ mod tests {
         assert_eq!(value["tasks"][0]["due_date"], "2026-10-23");
         assert_eq!(value["decisions"]["decisions"][0]["state"], "confirmada");
         assert!(value["text"].is_null());
+        assert_eq!(value["moments"][0]["timestamp_sec"], 504.0);
+        assert_eq!(value["moments"][0]["kind"], "none");
+        assert_eq!(value["moments"][0]["label"], "etiqueta");
+        assert_eq!(value["moments"][1]["kind"], "decision");
+        assert_eq!(value["moments"][1]["source"], "meet");
+        assert!(value["moments"][1]["label"].is_null());
+        assert_eq!(value["chapters"][0]["presenter"], "Laura");
+        assert_eq!(value["chapters"][0]["end_sec"], 1342.0);
     }
 
     #[test]

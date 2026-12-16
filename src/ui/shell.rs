@@ -46,6 +46,12 @@ impl eframe::App for App {
             self.show_onboarding(ctx);
             return;
         }
+        // Terms of Use not accepted (set up before they were shown, or a new version):
+        // ask once before anything else. Nothing records until then.
+        if !self.terms_accepted() && !self.is_recording() {
+            self.show_terms_screen(ctx);
+            return;
+        }
         self.handle_shortcuts(ctx);
 
         let narrow = ctx.screen_rect().width() < NARROW_WINDOW_WIDTH;

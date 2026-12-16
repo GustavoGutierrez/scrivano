@@ -129,6 +129,7 @@ impl App {
                     match self.detail_tab {
                         DetailTab::Summary => {
                             self.meeting_card(ui, entry);
+                            self.moments_card(ui, entry);
                             let has_legacy = !self.load_summaries(entry.id).is_empty();
                             if !self.notebook_summary_tab(ui, entry, has_legacy, &mut nb_actions) {
                                 if has_legacy {
@@ -728,8 +729,8 @@ impl App {
         });
     }
 
-    /// Meeting of `entry` and its speaking times, read from the database once per
-    /// recording (`None` when it was not captured during a Google Meet call).
+    /// Meeting of `entry`, its speaking times and chat notices, read from the database
+    /// once per recording (`None` when it was not captured during a Google Meet call).
     fn detail_meeting(&mut self, entry: &RecordingEntry) -> Option<super::DetailMeeting> {
         if let Some((id, cached)) = &self.detail_meeting {
             if *id == entry.id {
@@ -750,16 +751,22 @@ impl App {
                     Vec::new()
                 });
             let speaking = crate::meeting::speaking_times(&timeline, entry.duration_secs);
-            Some((record, speaking))
+            let notices = crate::meeting::consent_notices_of_recording(db.conn(), entry.id)
+                .unwrap_or_else(|e| {
+                    eprintln!("[ui] Error cargando los avisos de {}: {}", entry.id, e);
+                    Vec::new()
+                });
+            Some((record, speaking, notices))
         });
         self.detail_meeting = Some((entry.id, loaded.clone()));
         loaded
     }
 
-    /// "Reunión de Google Meet" card: title or code, code, start, length and the people
-    /// in the call. Nothing for recordings without meeting data.
+    /// "Reunión de Google Meet" card: title or code, code, start, length, the people in
+    /// the call and the recording notices sent in the chat. Nothing for recordings
+    /// without meeting data.
     fn meeting_card(&mut self, ui: &mut egui::Ui, entry: &RecordingEntry) {
-        let Some((record, speaking)) = self.detail_meeting(entry) else {
+        let Some((record, speaking, notices)) = self.detail_meeting(entry) else {
             return;
         };
         let card = crate::meeting::meeting_card(&record, &speaking);
@@ -859,6 +866,25 @@ impl App {
                         ))
                         .wrap(true),
                     );
+                }
+            }
+            if !notices.is_empty() {
+                ui.add_space(SPACE_12);
+                for notice in &notices {
+                    let time = chrono::DateTime::from_timestamp_millis(notice.sent_at_ms)
+                        .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
+                        .unwrap_or_default();
+                    let line = components::icon_text(
+                        ui,
+                        icons::CHAT_CIRCLE_TEXT,
+                        &crate::meeting::consent_notice_label(&time, notice.participants.len()),
+                        IconTextStyle::meta(p.text_secondary),
+                    );
+                    // Who was in the call when it was sent.
+                    let names: Vec<&str> = notice.participants.iter().map(String::as_str).collect();
+                    if !names.is_empty() {
+                        line.on_hover_text(crate::i18n::join_names(&names));
+                    }
                 }
             }
         });
