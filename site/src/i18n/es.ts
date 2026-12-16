@@ -39,6 +39,7 @@ const es = {
     langSwitch: "English",
     externalSuffix: "(se abre en una pestaña nueva)",
     logoAlt: "Logotipo de Scrivano",
+    backToTop: "Volver arriba",
   },
   nav: {
     demo: "Demo",

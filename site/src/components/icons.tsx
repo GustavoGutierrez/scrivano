@@ -2,6 +2,7 @@ import type { ReactNode, SVGProps } from "react";
 
 /** Decorative stroke icons (24×24). Always hidden from assistive technology. */
 const paths = {
+  arrowUp: <path d="M12 19V5M5 12l7-7 7 7" />,
   check: <path d="M20 6 9 17l-5-5" />,
   copy: (
     <>

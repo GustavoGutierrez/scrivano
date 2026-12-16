@@ -21,6 +21,7 @@ const en: Dictionary = {
     langSwitch: "Español",
     externalSuffix: "(opens in a new tab)",
     logoAlt: "Scrivano logo",
+    backToTop: "Back to top",
   },
   nav: {
     demo: "Demo",
