@@ -81,6 +81,17 @@ texto exacto. Las claves se guardan en el llavero del sistema; en el snap hace f
 `sudo snap connect scrivano:password-manager-service` (si no, van a un archivo que solo
 tú puedes leer, sin cifrar).
 
+## Uso responsable
+
+Quien usa Scrivano es responsable de informar a todos los participantes, de forma oportuna
+y antes de empezar, que la reunión se está grabando y transcribiendo, de obtener su
+consentimiento cuando la ley lo exija y de cumplir las leyes de su país. Scrivano es una
+herramienta: sus autores no se hacen responsables del uso que se dé a las grabaciones ni de
+sus consecuencias legales. El asistente inicial te pide aceptar los
+[Términos de uso](https://gustavogutierrez.github.io/scrivano/es/terms/) antes de la
+primera grabación; consulta también la
+[Política de privacidad](https://gustavogutierrez.github.io/scrivano/es/privacy/).
+
 ## Más información
 
 Funciones, rendimiento medido, arquitectura y cómo contribuir: ver el
