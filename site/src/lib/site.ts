@@ -31,7 +31,7 @@ export const SUPPORT_LINKS = {
  */
 export const EXTENSION_STORE_URL =
   "https://chromewebstore.google.com/detail/fengdkpabpjfamabjklednejcjoabhaa";
-export const EXTENSION_PUBLISHED: boolean = false;
+export const EXTENSION_PUBLISHED: boolean = true;
 
 /** The only external URLs allowed anywhere on the site (checked by the e2e tests). */
 export const ALLOWED_EXTERNAL_URLS: readonly string[] = [
