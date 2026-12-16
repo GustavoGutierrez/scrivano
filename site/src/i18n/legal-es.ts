@@ -9,6 +9,7 @@ import { EXTENSION_PRIVACY_PATH, LEGAL_PATHS, SUPPORT_LINKS } from "../lib/site"
 
 const EFFECTIVE = "Fecha de entrada en vigor y última actualización:";
 const EFFECTIVE_DATE = "15 de diciembre de 2026";
+const TERMS_DATE = "16 de diciembre de 2026";
 const BACK = "Volver a la página de Scrivano";
 
 const legal = {
@@ -37,7 +38,8 @@ const legal = {
       title: "Política de privacidad",
       product: "Sitio web de Scrivano, aplicación de escritorio Scrivano y extensión Scrivano para Google Meet.",
       effective: EFFECTIVE,
-      effectiveDate: EFFECTIVE_DATE,
+      effectiveDate: TERMS_DATE,
+      effectiveDateIso: "2026-12-16",
       summaryTitle: "Scrivano funciona en tu equipo.",
       summary:
         "Las grabaciones, las transcripciones y las notas se crean y se guardan en tu propio equipo, y el responsable del proyecto no las recibe. Scrivano no tiene cuentas, analítica ni telemetría. La aplicación solo se conecta a internet para descargar los modelos que eliges o, si tú lo activas, para enviar texto al proveedor de IA que configures.",
@@ -102,7 +104,7 @@ const legal = {
           id: "extension",
           title: "Extensión Scrivano para Google Meet",
           body: [
-            "La extensión lee en Google Meet el código y el título de la reunión, los nombres de los participantes y quién está hablando, y lo entrega solo a la aplicación Scrivano del mismo equipo. No realiza peticiones de red ni envía datos al responsable ni a terceros. Los detalles están en su política de privacidad.",
+            "La extensión lee en Google Meet el código y el título de la reunión, los nombres de los participantes (incluido el tuyo), quién está hablando, quién está presentando y los momentos que marcas, y lo entrega solo a la aplicación Scrivano del mismo equipo. Solo mira el chat para confirmar que enviaste su propio aviso de grabación, e ignora todos los demás mensajes. No realiza peticiones de red ni envía datos al responsable ni a terceros. Los detalles están en su política de privacidad.",
           ],
           links: [{ href: EXTENSION_PRIVACY_PATH, label: "Política de privacidad de la extensión para Google Meet" }],
         },
@@ -330,7 +332,8 @@ const legal = {
       title: "Política de cookies",
       product: "Sitio web de Scrivano (gustavogutierrez.github.io/scrivano).",
       effective: EFFECTIVE,
-      effectiveDate: EFFECTIVE_DATE,
+      effectiveDate: TERMS_DATE,
+      effectiveDateIso: "2026-12-16",
       summaryTitle: "Este sitio no usa cookies.",
       summary:
         "No hay cookies, analítica, publicidad ni rastreadores de terceros. El sitio solo guarda en tu navegador dos preferencias, el tema y el idioma, que nunca se envían a ningún servidor.",
@@ -389,7 +392,7 @@ const legal = {
           id: "app",
           title: "Aplicación y extensión",
           body: [
-            "La aplicación de escritorio Scrivano y la extensión para Google Meet no usan cookies. La extensión solo usa el almacenamiento de sesión del navegador, como explica su política de privacidad.",
+            "La aplicación de escritorio Scrivano y la extensión para Google Meet no usan cookies. La extensión solo usa el almacenamiento de extensiones del navegador: el de sesión para su estado de conexión y el local para la posición de su panel en la página de Meet, como explica su política de privacidad.",
           ],
           links: [
             { href: EXTENSION_PRIVACY_PATH, label: "Política de privacidad de la extensión para Google Meet" },
@@ -419,10 +422,11 @@ const legal = {
       title: "Términos de uso",
       product: "Sitio web de Scrivano, aplicación de escritorio Scrivano y extensión Scrivano para Google Meet.",
       effective: EFFECTIVE,
-      effectiveDate: EFFECTIVE_DATE,
+      effectiveDate: TERMS_DATE,
+      effectiveDateIso: "2026-12-16",
       summaryTitle: "Scrivano es software libre y gratuito.",
       summary:
-        "Puedes usarlo, copiarlo, modificarlo y distribuirlo según la licencia MIT. Se ofrece tal cual, sin garantías. Si grabas a otras personas, eres responsable de informarles y de obtener su consentimiento cuando la ley lo exija.",
+        "Puedes usarlo, copiarlo, modificarlo y distribuirlo según la licencia MIT. Se ofrece tal cual, sin garantías. Si grabas a otras personas, eres responsable de informarles de forma oportuna, antes de empezar, de obtener su consentimiento cuando la ley lo exija y de cumplir las leyes de tu país. Los autores de Scrivano no responden por el uso que des a las grabaciones ni por sus consecuencias legales.",
       sections: [
         {
           id: "acceptance",
@@ -460,9 +464,10 @@ const legal = {
           id: "recording",
           title: "Grabación de conversaciones y consentimiento",
           body: [
-            "Scrivano permite grabar el audio del equipo y del micrófono, incluidas reuniones y llamadas en las que participan otras personas. Antes de grabar, debes informar a todos los participantes de que la conversación se va a grabar y con qué fin, y obtener su consentimiento cuando la ley lo exija.",
+            "Scrivano permite grabar el audio del equipo y del micrófono, incluidas reuniones y llamadas en las que participan otras personas. De forma oportuna, antes de empezar a grabar, debes informar a todos los participantes de que la conversación se va a grabar y transcribir y con qué fin, y obtener su consentimiento cuando la ley lo exija. Lo mismo vale para quienes se unan a la reunión después de empezar. El silencio no equivale a consentimiento.",
             "Grabar conversaciones sin el conocimiento o el consentimiento de los participantes puede ser ilegal y vulnerar su intimidad y su derecho a la protección de sus datos personales. En Colombia, la Constitución protege la intimidad y la inviolabilidad de las comunicaciones privadas (artículo 15), y otros países tienen sus propias normas. Eres el único responsable de cumplir las que se apliquen en tu caso.",
             "La extensión para Google Meet muestra un recordatorio mientras Scrivano graba, pero ese aviso no sustituye tu obligación de informar a los participantes y de obtener su consentimiento.",
+            "Scrivano es una herramienta que funciona en tu equipo: los autores no ven, no controlan y no pueden impedir lo que grabas ni el uso que haces de las grabaciones. Por eso eres el único responsable de ese uso y de sus consecuencias legales, en Colombia y en cualquier otro país. Los autores de Scrivano no se hacen responsables de las grabaciones que hagas sin informar a los participantes o sin su consentimiento, ni de las reclamaciones, sanciones o daños que se deriven de ellas. En la medida en que lo permita la ley, te comprometes a mantener indemnes a los autores frente a cualquier reclamación de terceros causada por el uso que hagas de Scrivano.",
             "Si usas las grabaciones con fines que no sean exclusivamente personales o domésticos, por ejemplo en una empresa, eres el responsable del tratamiento de esos datos y debes cumplir la Ley 1581 de 2012 o la norma de protección de datos que te corresponda.",
           ],
         },

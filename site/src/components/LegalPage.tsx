@@ -15,6 +15,8 @@ export interface LegalDoc {
   product: string;
   effective: string;
   effectiveDate: string;
+  /** ISO date of `effectiveDate`; defaults to LEGAL_EFFECTIVE_DATE. */
+  effectiveDateIso?: string;
   summaryTitle: string;
   summary: string;
   sections: readonly PolicySection[];
@@ -128,7 +130,7 @@ export function LegalPage({
           </h1>
           <p className="mt-4 text-lg text-muted">{doc.product}</p>
           <p className="mt-2 text-muted">
-            {doc.effective} <time dateTime={LEGAL_EFFECTIVE_DATE}>{doc.effectiveDate}</time>
+            {doc.effective} <time dateTime={doc.effectiveDateIso ?? LEGAL_EFFECTIVE_DATE}>{doc.effectiveDate}</time>
           </p>
 
           <div className="mt-10 rounded-3xl border border-line bg-surface-2 p-6 sm:p-8">

@@ -287,7 +287,7 @@ const es = {
       },
       {
         title: "Quién habló",
-        body: "La transcripción muestra qué participante estaba hablando en cada momento.",
+        body: "La transcripción muestra qué participante estaba hablando en cada momento, con los momentos que marques (Ctrl+Alt+B) y quién estaba presentando.",
       },
       {
         title: "Graba con la llamada, si quieres",
@@ -295,7 +295,7 @@ const es = {
       },
       {
         title: "No graba ni usa internet",
-        body: "La extensión no graba audio: eso lo hace Scrivano. Solo habla con la aplicación Scrivano de tu equipo y no hace peticiones de red.",
+        body: "La extensión no graba audio: eso lo hace Scrivano. Solo habla con la aplicación Scrivano de tu equipo, no hace peticiones de red y no guarda nada sobre tus llamadas.",
       },
     ],
     stepsTitle: "Cómo instalarla",
@@ -307,7 +307,7 @@ const es = {
     platform: "El conector está disponible en Linux, para Google Chrome, Chromium, Brave y Microsoft Edge.",
     store: "Instalar desde Chrome Web Store",
     soon: "Próximamente en Chrome Web Store",
-    consent: "Avisa siempre a los participantes antes de grabar una reunión.",
+    consent: "Eres responsable de avisar a los participantes de forma oportuna, antes de grabar, y de obtener su consentimiento cuando la ley lo exija. Scrivano no responde por el uso que hagas de las grabaciones.",
     privacyLink: "Privacidad de la extensión",
     shotAlt:
       "Ajustes de Scrivano, sección Sistema (interfaz en inglés): la tarjeta Integración con el navegador con la casilla Conectar con la extensión del navegador marcada, la grabación automática en las llamadas de Meet y el botón Instalar en mis navegadores.",
@@ -346,7 +346,7 @@ const es = {
       },
       {
         q: "¿Puedo grabar a otras personas?",
-        a: "Depende de las leyes de tu país y de las normas de tu organización. Pide siempre permiso antes de grabar una conversación.",
+        a: "Depende de las leyes de tu país y de las normas de tu organización. Avisa a todos los participantes de forma oportuna, antes de empezar, y pide su consentimiento: el silencio no es consentimiento. Tú eres el responsable de cumplir la ley; los autores de Scrivano no responden por el uso que hagas de las grabaciones ni por sus consecuencias legales. Los detalles están en los Términos de uso.",
       },
       {
         q: "¿Puedo compilarlo yo?",
@@ -376,10 +376,11 @@ const es = {
     title: "Política de privacidad",
     product: "Scrivano para Google Meet: extensión del navegador.",
     effective: "Fecha de entrada en vigor y última actualización:",
-    effectiveDate: "15 de diciembre de 2026",
+    effectiveDate: "16 de diciembre de 2026",
+    effectiveDateIso: "2026-12-16",
     summaryTitle: "Ningún dato sale del equipo.",
     summary:
-      "La extensión no recopila, envía, vende ni comparte datos personales. No realiza peticiones de red, no tiene analítica, no carga código remoto y no requiere cuenta. Solo se comunica con la aplicación de escritorio Scrivano instalada en el mismo ordenador.",
+      "La extensión no recopila, envía, vende ni comparte datos personales con el desarrollador ni con terceros. No realiza peticiones de red, no tiene analítica, no carga código remoto y no requiere cuenta. Solo se comunica con la aplicación de escritorio Scrivano instalada en el mismo ordenador.",
     sections: [
       {
         id: "reads",
@@ -389,11 +390,14 @@ const es = {
         ],
         items: [
           { text: "El código de la reunión (tomado de la dirección) y el título de la reunión que muestra la página." },
-          { text: "Los nombres de los demás participantes que muestra la página." },
+          { text: "Los nombres de los participantes que muestra la página, incluido el del propio usuario, para que Scrivano pueda distinguirlo de los demás." },
           { text: "Qué participante está hablando y en qué momento." },
+          { text: "Quién está presentando su pantalla y en qué momento (solo el nombre que Meet muestra en la presentación)." },
+          { text: "Los momentos que el propio usuario marca con «Marcar momento» (o Ctrl+Alt+B): la hora y el tipo elegido (decisión, tarea, importante)." },
         ],
         after: [
-          "Nunca lee ni graba audio, vídeo, mensajes del chat, correos electrónicos ni otros sitios web.",
+          "Nunca lee ni graba audio, vídeo, correos electrónicos, otras pestañas ni otros sitios web, y nunca lee el portapapeles.",
+          "Chat: la extensión no lee el chat, con una excepción. Después de usar «Avisar en el chat», durante un máximo de dos minutos compara los mensajes del chat que muestra la página con su propio mensaje de aviso, solo para confirmar que se envió. Esto ocurre en memoria: ignora todos los demás mensajes del chat y nunca guarda ni envía su contenido.",
         ],
       },
       {
@@ -401,6 +405,7 @@ const es = {
         title: "Adónde van los datos",
         body: [
           "Esta información va únicamente a la aplicación Scrivano del mismo ordenador, mediante Chrome Native Messaging: el navegador inicia el programa auxiliar local de Scrivano, que la entrega a la aplicación a través de una conexión privada que solo puede abrir la cuenta de usuario del propio equipo.",
+          "La extensión envía: la versión de la extensión; cuándo empieza y termina la llamada, con su código, título y dirección; los nombres de los participantes, incluido el del propio usuario; quién está hablando; quién está presentando; los momentos marcados; y, cuando se envía el aviso en el chat, la hora y los nombres de los demás participantes presentes. Scrivano conserva los momentos y las presentaciones solo mientras graba esa reunión.",
           "La extensión no realiza ninguna petición de red, no incluye analítica ni rastreo, no carga código remoto y no utiliza cuentas. Ningún dato llega al desarrollador ni a terceros.",
           "Si más adelante el usuario decide enviar una transcripción a un proveedor de IA desde Scrivano, los nombres de los participantes que contiene se envían con ella; Scrivano lo indica antes de cada envío.",
         ],
@@ -410,7 +415,19 @@ const es = {
         title: "Qué se guarda y dónde",
         body: [
           "La aplicación Scrivano guarda los datos de la reunión junto con la grabación, en su base de datos local del propio equipo. Desde Scrivano se pueden consultar y eliminar.",
-          "La extensión, por su parte, solo usa el almacenamiento de sesión del navegador (chrome.storage.session), que se mantiene en memoria y se borra al cerrar el navegador. Allí guarda únicamente el estado de la conexión con la aplicación Scrivano (si está en funcionamiento y si está grabando) y si la lectura de la página de Meet funciona correctamente, para mostrarlo en su ventana emergente. No guarda datos personales.",
+          "La extensión, por su parte, solo guarda:",
+        ],
+        items: [
+          { code: "chrome.storage.session", text: "el almacenamiento de sesión del navegador, que se mantiene en memoria y se borra al cerrar el navegador: el estado de la conexión con la aplicación Scrivano (si está en funcionamiento y si está grabando) y si la lectura de la página de Meet funciona correctamente, para mostrarlo en su ventana emergente." },
+          { code: "chrome.storage.local", text: "el almacenamiento local del navegador: solo la posición del panel de Scrivano en la página (dos números, x e y), para que se quede donde el usuario lo arrastró." },
+        ],
+        after: ["La extensión no guarda nada sobre las llamadas, los participantes ni el chat."],
+      },
+      {
+        id: "clipboard",
+        title: "Portapapeles",
+        body: [
+          "Si «Avisar en el chat» no encuentra el cuadro de chat de Meet, la extensión copia el texto del aviso al portapapeles para pegarlo manualmente, y lo indica en el panel. Solo escribe ese texto, cuando el usuario lo solicita, y nunca lee el portapapeles.",
         ],
       },
       {
@@ -419,29 +436,31 @@ const es = {
         body: [],
         items: [
           { code: "nativeMessaging", text: "para comunicarse con la aplicación Scrivano del mismo ordenador." },
-          { code: "storage", text: "para conservar durante la sesión el estado de conexión que muestra la ventana emergente." },
-          { code: "https://meet.google.com/*", text: "acceso a las páginas de Google Meet para leer los datos de la llamada descritos arriba." },
+          { code: "storage", text: "para conservar el estado de conexión que muestra la ventana emergente (almacenamiento de sesión) y la posición del panel de Scrivano (almacenamiento local)." },
+          { code: "https://meet.google.com/*", text: "un script de contenido solo en las páginas de Google Meet (ningún otro sitio ni otros permisos de host), para leer los datos de la llamada descritos arriba y mostrar el panel de Scrivano." },
         ],
       },
       {
         id: "sharing",
         title: "Venta y cesión de datos",
         body: [
-          "Los datos no se venden, no se ceden ni se comparten con terceros, y no se utilizan para publicidad ni para ningún fin ajeno a la función de la extensión.",
+          "Los datos no se venden, no se ceden ni se comparten con terceros, y no se utilizan para publicidad, evaluación crediticia ni ningún fin ajeno al propósito único de la extensión: conectar las llamadas de Google Meet con la aplicación Scrivano del propio equipo.",
         ],
       },
       {
         id: "recording",
         title: "Grabación y consentimiento",
         body: [
-          "La grabación la realiza la aplicación Scrivano, nunca la extensión. La grabación automática está desactivada de forma predeterminada. Mientras Scrivano graba, la extensión muestra en Meet un recordatorio para avisar a los participantes. Obtener su consentimiento cuando la ley lo exija es responsabilidad del usuario.",
+          "La grabación la realiza la aplicación Scrivano, nunca la extensión. La grabación automática está desactivada de forma predeterminada. Mientras Scrivano graba, la extensión muestra en Meet un pequeño panel de Scrivano con un recordatorio para avisar a los participantes, y lo vuelve a abrir cuando alguien se une después de enviado el aviso.",
+          "El botón «Avisar en el chat» escribe en el cuadro de chat de Meet un aviso que pide a los participantes que respondan. El envío lo hace el propio usuario; la extensión nunca envía mensajes de chat ni sobrescribe un borrador. Cuando la extensión detecta que se envió, Scrivano guarda con la grabación la hora y los nombres de los participantes presentes, como constancia del aviso.",
+          "Estas herramientas ayudan a informar; no obtienen el consentimiento por el usuario. El usuario es responsable de avisar a cada participante, de forma oportuna y antes de empezar, de que la reunión se graba y se transcribe, de obtener su consentimiento cuando la ley lo exija y de cumplir las leyes de su país. Los autores de Scrivano no responden por el uso de las grabaciones ni por sus consecuencias legales.",
         ],
       },
       {
         id: "deletion",
         title: "Eliminación de los datos",
         body: [
-          "Al eliminar definitivamente una grabación en Scrivano se eliminan también sus datos de la reunión y los nombres de los participantes. Al desinstalar la extensión se eliminan sus datos de sesión.",
+          "Al eliminar definitivamente una grabación en Scrivano se eliminan también sus datos de la reunión, los nombres de los participantes, la constancia del aviso, los momentos marcados y las presentaciones. Al desinstalar la extensión se eliminan sus datos de sesión y la posición del panel.",
         ],
       },
     ] as PolicySection[],

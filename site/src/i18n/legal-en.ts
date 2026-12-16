@@ -5,6 +5,7 @@ import { EXTENSION_PRIVACY_PATH, LEGAL_PATHS, SUPPORT_LINKS } from "../lib/site"
 
 const EFFECTIVE = "Effective date and last updated:";
 const EFFECTIVE_DATE = "December 15, 2026";
+const TERMS_DATE = "December 16, 2026";
 const BACK = "Back to the Scrivano page";
 const CONTACT =
   "General questions can be asked in a GitHub issue, which is public: do not include personal data in it. For anything personal, send a direct message on LinkedIn.";
@@ -35,7 +36,8 @@ const legal: LegalCopy = {
       title: "Privacy Policy",
       product: "The Scrivano website, the Scrivano desktop app and the Scrivano for Google Meet extension.",
       effective: EFFECTIVE,
-      effectiveDate: EFFECTIVE_DATE,
+      effectiveDate: TERMS_DATE,
+      effectiveDateIso: "2026-12-16",
       summaryTitle: "Scrivano runs on your computer.",
       summary:
         "Recordings, transcripts and notes are created and stored on your own computer, and the project's controller never receives them. Scrivano has no accounts, analytics or telemetry. The app only connects to the internet to download the models you pick or, if you turn it on, to send text to the AI provider you configure.",
@@ -100,7 +102,7 @@ const legal: LegalCopy = {
           id: "extension",
           title: "Scrivano for Google Meet extension",
           body: [
-            "On Google Meet, the extension reads the meeting code and title, the participants' names and who is speaking, and hands them only to the Scrivano app on the same computer. It makes no network requests and sends no data to the controller or to third parties. The details are in its privacy policy.",
+            "On Google Meet, the extension reads the meeting code and title, the participants' names (including yours), who is speaking, who is presenting and the moments you mark, and hands them only to the Scrivano app on the same computer. It looks at the chat only to confirm that you sent its own recording notice, and ignores every other message. It makes no network requests and sends no data to the controller or to third parties. The details are in its privacy policy.",
           ],
           links: [{ href: EXTENSION_PRIVACY_PATH, label: "Google Meet extension privacy policy" }],
         },
@@ -323,7 +325,8 @@ const legal: LegalCopy = {
       title: "Cookie Policy",
       product: "The Scrivano website (gustavogutierrez.github.io/scrivano).",
       effective: EFFECTIVE,
-      effectiveDate: EFFECTIVE_DATE,
+      effectiveDate: TERMS_DATE,
+      effectiveDateIso: "2026-12-16",
       summaryTitle: "This website uses no cookies.",
       summary:
         "There are no cookies, analytics, advertising or third-party trackers. The site only keeps two preferences in your browser, the theme and the language, and never sends them to any server.",
@@ -382,7 +385,7 @@ const legal: LegalCopy = {
           id: "app",
           title: "App and extension",
           body: [
-            "The Scrivano desktop app and the Google Meet extension use no cookies. The extension only uses the browser's session storage, as its privacy policy explains.",
+            "The Scrivano desktop app and the Google Meet extension use no cookies. The extension only uses the browser's extension storage: session storage for its connection status, and local storage for the position of its panel on the Meet page, as its privacy policy explains.",
           ],
           links: [
             { href: EXTENSION_PRIVACY_PATH, label: "Google Meet extension privacy policy" },
@@ -411,10 +414,11 @@ const legal: LegalCopy = {
       title: "Terms of Use",
       product: "The Scrivano website, the Scrivano desktop app and the Scrivano for Google Meet extension.",
       effective: EFFECTIVE,
-      effectiveDate: EFFECTIVE_DATE,
+      effectiveDate: TERMS_DATE,
+      effectiveDateIso: "2026-12-16",
       summaryTitle: "Scrivano is free and open-source software.",
       summary:
-        "You may use, copy, modify and distribute it under the MIT license. It is provided as is, without warranty. If you record other people, you are responsible for informing them and obtaining their consent where the law requires it.",
+        "You may use, copy, modify and distribute it under the MIT license. It is provided as is, without warranty. If you record other people, you are responsible for informing them in good time, before you start, for obtaining their consent where the law requires it, and for complying with the laws of your country. Scrivano's authors are not responsible for how you use recordings or for their legal consequences.",
       sections: [
         {
           id: "acceptance",
@@ -452,9 +456,10 @@ const legal: LegalCopy = {
           id: "recording",
           title: "Recording conversations and consent",
           body: [
-            "Scrivano can record the computer's audio and the microphone, including meetings and calls with other people. Before recording, you must tell every participant that the conversation will be recorded and why, and obtain their consent where the law requires it.",
+            "Scrivano can record the computer's audio and the microphone, including meetings and calls with other people. In good time, before you start recording, you must tell every participant that the conversation will be recorded and transcribed and why, and obtain their consent where the law requires it. The same applies to people who join the meeting after it has started. Silence is not consent.",
             "Recording conversations without the participants' knowledge or consent may be unlawful and may violate their privacy and their right to the protection of their personal data. In Colombia, the Constitution protects privacy and the inviolability of private communications (article 15), and other countries have their own rules. You alone are responsible for complying with the ones that apply to you.",
             "The Google Meet extension shows a reminder while Scrivano records, but that notice does not replace your obligation to inform the participants and obtain their consent.",
+            "Scrivano is a tool that runs on your computer: its authors do not see, control or prevent what you record or how you use the recordings. You are therefore solely responsible for that use and its legal consequences, in Colombia and in any other country. Scrivano's authors are not responsible for recordings you make without informing the participants or without their consent, or for any claims, penalties or damages arising from them. To the extent permitted by law, you agree to hold the authors harmless from any third-party claim caused by your use of Scrivano.",
             "If you use the recordings for purposes that are not exclusively personal or domestic, for example in a company, you are the controller of that data and must comply with Law 1581 of 2012 or whichever data protection law applies to you.",
           ],
         },

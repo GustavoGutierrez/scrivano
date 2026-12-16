@@ -15,15 +15,19 @@ const PAGES = [
       "Ningún dato sale del equipo.",
       /solo se ejecuta en Google Meet \(meet\.google\.com\)/,
       "El código de la reunión (tomado de la dirección) y el título de la reunión que muestra la página.",
-      "Los nombres de los demás participantes que muestra la página.",
+      /Los nombres de los participantes que muestra la página, incluido el del propio usuario/,
+      /Quién está presentando su pantalla y en qué momento/,
+      /solo para confirmar que se envió\. Esto ocurre en memoria: ignora todos los demás mensajes del chat y nunca guarda ni envía su contenido/,
       "Qué participante está hablando y en qué momento.",
       /únicamente a la aplicación Scrivano del mismo ordenador, mediante Chrome Native Messaging/,
       /no realiza ninguna petición de red, no incluye analítica ni rastreo, no carga código remoto y no utiliza cuentas/,
       /Nunca lee ni graba audio, vídeo/,
+      /nunca lee el portapapeles/,
       /base de datos local del propio equipo\. Desde Scrivano se pueden consultar y eliminar/,
-      /almacenamiento de sesión del navegador \(chrome\.storage\.session\), que se mantiene en memoria y se borra al cerrar el navegador/,
+      /el almacenamiento de sesión del navegador, que se mantiene en memoria y se borra al cerrar el navegador/,
+      /solo la posición del panel de Scrivano en la página \(dos números, x e y\)/,
       /no se venden, no se ceden ni se comparten con terceros/,
-      "15 de diciembre de 2026",
+      "16 de diciembre de 2026",
     ],
   },
   {
@@ -35,15 +39,19 @@ const PAGES = [
       "No data leaves your computer.",
       /only runs on Google Meet \(meet\.google\.com\)/,
       "The meeting code (from the address) and the meeting title shown on the page.",
-      "The names of the other participants shown on the page.",
+      /The names of the participants shown on the page, including your own name/,
+      /Who is presenting their screen, and when/,
+      /only to confirm that you sent it\. This happens in memory: it ignores every other chat message and never stores or sends their content/,
       "Which participant is speaking, and when.",
       /only to the Scrivano app on the same computer, through Chrome Native Messaging/,
       /makes no network requests, includes no analytics or tracking, loads no remote code and uses no accounts/,
       /never reads or records audio, video/,
+      /never reads the clipboard/,
       /local database on your computer\. You can review and delete them in Scrivano/,
-      /session storage \(chrome\.storage\.session\), which is kept in memory and cleared when the browser closes/,
+      /the browser's session storage, which is kept in memory and cleared when the browser closes/,
+      /only the position of the Scrivano panel on the page \(two numbers, x and y\)/,
       /not sold, transferred or shared with third parties/,
-      "December 15, 2026",
+      "December 16, 2026",
     ],
   },
 ] as const;
@@ -62,7 +70,7 @@ for (const { locale, other, switchLabel, h1, statements } of PAGES) {
       for (const statement of statements) {
         await expect(main.getByText(statement).first()).toBeVisible();
       }
-      await expect(main.locator('time[datetime="2026-12-15"]')).toHaveCount(1);
+      await expect(main.locator('time[datetime="2026-12-16"]')).toHaveCount(1);
       await expect(main.locator(`a[href="${SUPPORT_LINKS.issues}"]`)).toBeVisible();
       await expect(page.getByRole("contentinfo")).toHaveCount(1);
       expect(errors).toEqual([]);
