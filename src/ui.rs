@@ -55,6 +55,8 @@ mod library;
 /// Downloadable models (catalog lists, assistant step).
 #[path = "ui/models_ui.rs"]
 mod models_ui;
+#[path = "ui/moments.rs"]
+mod moments;
 #[path = "ui/notebook.rs"]
 mod notebook;
 #[path = "ui/onboarding.rs"]
@@ -76,6 +78,8 @@ mod settings_remote;
 mod settings_system;
 #[path = "ui/shell.rs"]
 mod shell;
+#[path = "ui/terms.rs"]
+mod terms;
 #[path = "ui/theme.rs"]
 mod theme;
 #[path = "ui/transcript.rs"]
@@ -191,8 +195,13 @@ struct LibraryRowsCache {
 /// must trigger a re-apply).
 type AppliedTheme = (ResolvedTheme, Option<eframe::Theme>);
 
-/// Meeting of a recording and its speaking times (see `meeting::speaking_times`).
-type DetailMeeting = (crate::meeting::MeetingRecord, Vec<(String, f64)>);
+/// Meeting of a recording, its speaking times (see `meeting::speaking_times`) and the
+/// recording notices sent in its chat.
+type DetailMeeting = (
+    crate::meeting::MeetingRecord,
+    Vec<(String, f64)>,
+    Vec<crate::meeting::ConsentNotice>,
+);
 
 pub struct App {
     /// Speech to text: loads its model on demand and releases it when idle. Without a
@@ -206,6 +215,8 @@ pub struct App {
     mx: models_ui::ModelsUi,
     /// The assistant's model step found a usable model (or one downloading).
     onboarding_model_ready: bool,
+    /// The Terms of Use checkbox (assistant or the one-time screen) is ticked.
+    terms_checked: bool,
     // ── Navigation ────────────────────────────────────────────────────────────
     shell_view: ShellView,
     settings_section: SettingsSection,
@@ -295,6 +306,8 @@ pub struct App {
     /// Google Meet data of the selected recording (meeting and speaking times), read
     /// from the database once per recording; `None` inside when it has no meeting.
     detail_meeting: Option<(i64, Option<DetailMeeting>)>,
+    /// Marked moments and chapters of the selected recording, read once per recording.
+    detail_timeline: Option<(i64, moments::RecordingTimeline)>,
     // ── Recording organization (rename / favorites / categories) ────────────
     recording_categories: Vec<String>,
     recording_filter: RecordingFilter,
@@ -501,6 +514,7 @@ impl App {
             machine,
             mx: models_ui::ModelsUi::default(),
             onboarding_model_ready: false,
+            terms_checked: false,
             shell_view: ShellView::Library,
             settings_section: SettingsSection::Audio,
             show_recorder,
@@ -560,6 +574,7 @@ impl App {
             current_summary_recording_id: None,
             detail_transcript: None,
             detail_meeting: None,
+            detail_timeline: None,
             recording_categories,
             recording_filter: RecordingFilter::All,
             editing_recording_id: None,
@@ -640,6 +655,7 @@ impl App {
         let previous_max_id = self.recordings.iter().map(|r| r.id).max();
         // The meeting of a recording can end or gain participants after it was saved.
         self.detail_meeting = None;
+        self.detail_timeline = None;
         let mut failed = false;
         if let Some(db) = &self.db {
             match db.list_recordings() {

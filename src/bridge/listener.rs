@@ -160,6 +160,9 @@ fn serve(stream: UnixStream, shared: &BridgeShared, stop: &AtomicBool) -> io::Re
     let mut lines = LineReader::new(BufReader::new(stream), MAX_LINE_BYTES);
     let mut speakers = TokenBucket::speaker_events();
     let mut participants = TokenBucket::participant_updates();
+    // Marks and presentation changes: their own budget, so a burst of participant
+    // updates never drops a mark.
+    let mut meet_events = TokenBucket::participant_updates();
     let mut last_status = shared.status();
     reply(&mut writer, &AppMessage::Status(last_status.clone()))?;
     while !stop.load(Ordering::SeqCst) {
@@ -176,8 +179,13 @@ fn serve(stream: UnixStream, shared: &BridgeShared, stop: &AtomicBool) -> io::Re
                     ExtensionMessage::SpeakerChanged { .. }
                     | ExtensionMessage::SpeakersChanged { .. } => speakers.try_take(Instant::now()),
                     ExtensionMessage::Participants { .. }
-                    | ExtensionMessage::SelfIdentified { .. } => {
+                    | ExtensionMessage::SelfIdentified { .. }
+                    | ExtensionMessage::ConsentNoticeSent { .. } => {
                         participants.try_take(Instant::now())
+                    }
+                    ExtensionMessage::MomentMarked { .. }
+                    | ExtensionMessage::PresentationChanged { .. } => {
+                        meet_events.try_take(Instant::now())
                     }
                     _ => true,
                 };
@@ -252,6 +260,7 @@ mod tests {
             BridgeSettings {
                 enabled: true,
                 auto_record: true,
+                terms_accepted: true,
             },
             app,
             db,

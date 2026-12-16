@@ -1,21 +1,28 @@
 {
-  "version": 1,
   "skills": {
     "PRP Generator": {
+      "computedHash": "",
       "source": "daffy0208/ai-dev-standards",
-      "sourceType": "github",
-      "computedHash": "bfcda359f27544631778d438ff84365d5a7e67c0fef3de795ff0634705a7ba75"
+      "sourceType": "github"
+    },
+    "nautaz-browser": {
+      "commit": "0797dd450d909eaf3614ae00afce95f163da426c",
+      "computedHash": "50781c2f2ebd0f196ebab6afdc7a0fe4b52e3110103b6fc7cd9f8e989b6c6a11",
+      "skillPath": "skills/nautaz-browser/SKILL.md",
+      "source": "GustavoGutierrez/nautaz",
+      "sourceType": "github"
     },
     "rust-engineer": {
+      "computedHash": "0eecba01cd1f9a755de75031c6056e6781e2983db753c647200b9deab3edf271",
       "source": "jeffallan/claude-skills",
-      "sourceType": "github",
-      "computedHash": "5a8b4c69ded4bec7009af144c8aea3de5f463765f211c780afea8d7a47fb35e6"
+      "sourceType": "github"
     },
     "skill-creator": {
-      "source": "anthropics/skills",
-      "sourceType": "github",
+      "computedHash": "2d7f889e6ae93c6c27d699856942c336b5b8644537496987d5571043d059b1dc",
       "skillPath": "skills/skill-creator/SKILL.md",
-      "computedHash": "5ea13a6d9f0d4bb694405d79acd00cadec0d21bb138c4dd10fcf3c500cb835c2"
+      "source": "anthropics/skills",
+      "sourceType": "github"
     }
-  }
+  },
+  "version": 2
 }

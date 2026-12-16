@@ -45,8 +45,10 @@ dark themes. All the data shown is fictional.
 **Recording**
 - Microphone and system audio as two tracks, with live waveform or spectrum, level
   meters and a "signal detected" check for each one.
-- Pause, add markers, mute your own track, or discard. You can close the window while
-  it records.
+- Pause, mark moments (then label them as a decision, task or important point), mute
+  your own track, or discard. You can close the window while it records. Marked
+  moments show in the transcript, reach the AI notes and go into Markdown and JSON
+  exports.
 - Optional *Clearer voice* equalizer and level boost for quiet microphones.
 - Recordings interrupted by a crash or a power cut are recovered on the next start.
 
@@ -160,6 +162,17 @@ default, needs `libasound2-dev`).
   file only you can read (`~/.config/Scrivano/credentials.json`, mode 0600, not
   encrypted), and "Status & help" says so.
 - No telemetry.
+
+## Responsible use
+
+If you use Scrivano, you are responsible for telling every participant, in good time and
+before you start, that the meeting is being recorded and transcribed, for getting their
+consent where the law requires it, and for complying with the laws of your country.
+Scrivano is a tool: its authors are not responsible for how recordings are used or for
+their legal consequences. The first-run assistant asks you to accept the
+[Terms of Use](https://gustavogutierrez.github.io/scrivano/en/terms/) before the first
+recording; see also the
+[Privacy Policy](https://gustavogutierrez.github.io/scrivano/en/privacy/).
 
 ## Architecture
 

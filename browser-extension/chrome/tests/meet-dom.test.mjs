@@ -8,6 +8,7 @@ import {
   learnSelfNames,
   readActiveSpeakers,
   readParticipants,
+  readPresentation,
   readTitle,
   selectorHealth,
 } from '../src/content/meet-dom.js';
@@ -154,4 +155,38 @@ test('alone in the call is not a broken selector', () => {
   const alone = doc([el('div', { 'data-participant-id': 'me' }, [el('span', { class: 'notranslate' }, [], 'Me Myself')])]);
   assert.deepEqual(readActiveSpeakers(alone, selfNames), []);
   assert.deepEqual(selectorHealth(alone, selfNames), { inCall: true, participants: true, speaker: true });
+});
+
+// Presentation (screen sharing) candidates: NOT verified in a live call yet.
+test('reads who presents from a "(Presentation)" tile, in English or Spanish', () => {
+  assert.deepEqual(readPresentation(doc([tile('Ana'), tile('Ana (Presentation)')])), {
+    presenting: true,
+    presenter: 'Ana',
+  });
+  assert.deepEqual(readPresentation(doc([tile('Luis Gómez (presentación)')])), {
+    presenting: true,
+    presenter: 'Luis Gómez',
+  });
+  assert.deepEqual(readPresentation(doc([tile('Ana'), tile('Bob')])), { presenting: false, presenter: null });
+});
+
+test('your own presentation names you when your name is known, else nobody in particular', () => {
+  const banner = el('div', { role: 'status' }, [], 'You are presenting to everyone');
+  assert.deepEqual(readPresentation(doc([tile('Ana'), banner]), new Set(['Me'])), {
+    presenting: true,
+    presenter: 'Me',
+  });
+  const es = el('div', { role: 'status' }, [], 'Estás presentando a todos');
+  assert.deepEqual(readPresentation(doc([tile('Ana'), es])), { presenting: true, presenter: null });
+  // "You (Presentation)" is your own tile too.
+  assert.deepEqual(readPresentation(doc([tile('You (Presentation)')]), new Set(['Me'])), {
+    presenting: true,
+    presenter: 'Me',
+  });
+});
+
+test('presentation reading fails soft: a broken page reads as nobody presenting', () => {
+  const broken = { querySelectorAll() { throw new Error('boom'); }, querySelector() { throw new Error('boom'); } };
+  assert.deepEqual(readPresentation(broken), { presenting: false, presenter: null });
+  assert.deepEqual(readPresentation(doc([])), { presenting: false, presenter: null });
 });

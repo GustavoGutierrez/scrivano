@@ -93,6 +93,8 @@ pub struct BridgeShared {
     db: Mutex<Option<Database>>,
     listener: Mutex<ListenerStatus>,
     extension_seen: Mutex<Option<SystemTime>>,
+    /// Last recording origin sent (see [`core::recording_since`]).
+    recording_since: Mutex<Option<u64>>,
 }
 
 impl BridgeShared {
@@ -104,6 +106,7 @@ impl BridgeShared {
             db: Mutex::new(None),
             listener: Mutex::new(ListenerStatus::Off),
             extension_seen: Mutex::new(None),
+            recording_since: Mutex::new(None),
         }
     }
 
@@ -129,7 +132,10 @@ impl BridgeShared {
     }
 
     pub fn status(&self) -> Status {
-        lock(&self.core).status(self.app.clock())
+        let mut previous = lock(&self.recording_since);
+        let status = lock(&self.core).status_at(self.app.clock(), now_ms(), *previous);
+        *previous = status.recording_since_ms;
+        status
     }
 
     /// A validated message from the extension.
@@ -209,6 +215,48 @@ impl BridgeShared {
                 }),
                 Effect::MeetingEnded { session_id, at_ms } => self.with_db("meeting end", |db| {
                     crate::meeting::set_ended(db.conn(), &session_id, at_ms)
+                }),
+                Effect::ConsentNoticeSent {
+                    session_id,
+                    sent_at_ms,
+                    participants,
+                } => self.with_db("consent notice", |db| {
+                    crate::meeting::insert_consent_notice(
+                        db.conn(),
+                        &session_id,
+                        sent_at_ms,
+                        &participants,
+                    )
+                    .map(|_| ())
+                }),
+                Effect::MomentMarked {
+                    session_id,
+                    offset_sec,
+                    kind,
+                } => self.with_db("moment", |db| {
+                    crate::moments::insert_for_session(
+                        db.conn(),
+                        &session_id,
+                        offset_sec,
+                        kind,
+                        crate::moments::MomentSource::Meet,
+                    )
+                    .map(|_| ())
+                }),
+                Effect::PresentationChanged {
+                    session_id,
+                    offset_sec,
+                    presenting,
+                    presenter,
+                } => self.with_db("presentation", |db| {
+                    crate::meeting::insert_presentation_event(
+                        db.conn(),
+                        &session_id,
+                        offset_sec,
+                        presenting,
+                        presenter.as_deref(),
+                    )
+                    .map(|_| ())
                 }),
                 Effect::RequestAutoStart => self.app.wake_for_auto_start(),
                 Effect::AutoStop(session) => self.app.finish(session),
@@ -328,6 +376,7 @@ mod tests {
         let on = BridgeSettings {
             enabled: true,
             auto_record: false,
+            terms_accepted: true,
         };
         bridge.apply_settings(on);
         assert!(matches!(
@@ -355,6 +404,7 @@ mod tests {
         bridge.apply_settings(BridgeSettings {
             enabled: true,
             auto_record: false,
+            terms_accepted: true,
         });
         assert_eq!(
             shared.listener_status(),
@@ -386,6 +436,7 @@ mod tests {
             BridgeSettings {
                 enabled: true,
                 auto_record: false,
+                terms_accepted: true,
             },
             Arc::new(Recording),
             Some(db_path.clone()),
@@ -425,5 +476,48 @@ mod tests {
             .expect("query")
             .expect("stored");
         assert_eq!(meeting.self_name.as_deref(), Some("Gus"));
+        shared.receive(ExtensionMessage::ConsentNoticeSent {
+            meet_code: "abc-defg-hij".into(),
+            sent_at: 1_765_800_000_000,
+            participants: vec!["Ana".into(), "Luis".into()],
+        });
+        assert_eq!(
+            crate::meeting::consent_notices(db.conn(), "sess").expect("notices"),
+            vec![crate::meeting::ConsentNotice {
+                sent_at_ms: 1_765_800_000_000,
+                participants: vec!["Ana".into(), "Luis".into()],
+            }]
+        );
+        shared.receive(ExtensionMessage::MomentMarked {
+            meet_code: "abc-defg-hij".into(),
+            at_ms: 1,
+            kind: crate::moments::MomentKind::Task,
+        });
+        shared.receive(ExtensionMessage::PresentationChanged {
+            meet_code: "abc-defg-hij".into(),
+            at_ms: 1,
+            presenting: true,
+            presenter: Some("Ana".into()),
+        });
+        let (offset, kind, source): (f64, String, String) = db
+            .conn()
+            .query_row(
+                "SELECT offset_sec, kind, source FROM recording_moments WHERE session_id = 'sess'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .expect("moment stored");
+        assert_eq!(
+            (offset, kind.as_str(), source.as_str()),
+            (12.0, "task", "meet")
+        );
+        assert_eq!(
+            crate::meeting::presentation_events(db.conn(), "sess").expect("events"),
+            vec![crate::meeting::PresentationEvent {
+                offset_sec: 12.0,
+                presenting: true,
+                presenter: Some("Ana".into()),
+            }]
+        );
     }
 }

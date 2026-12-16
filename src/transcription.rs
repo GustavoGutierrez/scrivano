@@ -59,6 +59,86 @@ pub fn glossary_prompt(glossary: &str) -> Option<String> {
     (!terms.is_empty()).then(|| format!("{}.", terms.join(", ")).replace('\0', ""))
 }
 
+/// Longest initial prompt built from the glossary plus meeting names (characters). The
+/// same bound as the glossary itself: Whisper's prompt is short (~220 tokens).
+pub const VOCABULARY_MAX_CHARS: usize = crate::settings_store::GLOSSARY_MAX_CHARS;
+
+/// Title words that say nothing about the meeting (Spanish and English).
+const TITLE_STOP_WORDS: &[&str] = &[
+    "and", "the", "for", "with", "from", "about", "into", "our", "your", "this",
+    "that", // i18n-ignore
+    "meeting", "meet", "call", "sync", // i18n-ignore
+    "del", "las", "los", "con", "para", "por", "sobre", "una", "uno", "unos",
+    "unas", // i18n-ignore
+    "que", "entre", "nuestra", "nuestro", "reunión", "reunion", "llamada", // i18n-ignore
+];
+
+/// Words of a meeting title worth teaching Whisper: at least three characters, not only
+/// digits, not a stop word ("the", "del", "meeting", …). Separators are anything that is
+/// neither a letter nor a digit.
+fn title_words(title: &str) -> Vec<&str> {
+    title
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 3)
+        .filter(|w| !w.chars().all(|c| c.is_numeric()))
+        .filter(|w| !TITLE_STOP_WORDS.contains(&w.to_lowercase().as_str()))
+        .collect()
+}
+
+/// Whisper's initial prompt for a recording: the user's glossary terms first, then the
+/// meeting's participant names (`names`, your own included), then the meaningful words
+/// of the meeting `title`, all from the browser extension.
+///
+/// - Meeting terms that repeat a previous term (ignoring case) are skipped.
+/// - Meeting terms are added only while the prompt stays within
+///   [`VOCABULARY_MAX_CHARS`]; the glossary terms are never dropped for them.
+/// - Without meeting data (no names, no title) the result is exactly
+///   [`glossary_prompt`]: recordings made without the extension do not change.
+///
+/// Transcription runs once the recording is saved (and again on "Reintentar"), when the
+/// extension has already reported everything it knows about the meeting.
+pub fn vocabulary_prompt(glossary: &str, names: &[String], title: Option<&str>) -> Option<String> {
+    let user: Vec<String> = glossary
+        .split([',', '\n', ';'])
+        .map(|t| t.trim().replace('\0', ""))
+        .filter(|t| !t.is_empty())
+        .collect();
+    let candidates = names
+        .iter()
+        .map(|n| n.as_str())
+        .chain(title.map(title_words).unwrap_or_default());
+    let mut seen: Vec<String> = user.iter().map(|t| t.to_lowercase()).collect();
+    let mut terms = user.clone();
+    // Length of "t1, t2, …, tn." so far.
+    let mut length = prompt_chars(&terms);
+    for term in candidates {
+        let term = term.trim().replace('\0', "");
+        let key = term.to_lowercase();
+        if term.is_empty() || seen.contains(&key) {
+            continue;
+        }
+        let added = term.chars().count() + if terms.is_empty() { 1 } else { 2 };
+        if length + added > VOCABULARY_MAX_CHARS {
+            continue;
+        }
+        length += added;
+        seen.push(key);
+        terms.push(term);
+    }
+    if terms.len() == user.len() {
+        return glossary_prompt(glossary);
+    }
+    Some(format!("{}.", terms.join(", ")))
+}
+
+/// Characters of `terms` as a prompt ("a, b.").
+fn prompt_chars(terms: &[String]) -> usize {
+    if terms.is_empty() {
+        return 0;
+    }
+    terms.iter().map(|t| t.chars().count()).sum::<usize>() + 2 * (terms.len() - 1) + 1
+}
+
 /// Transcript segment with timestamps
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TranscriptSegment {
@@ -546,6 +626,99 @@ mod tests {
             let lang = TranscriptionLanguage::from_code(code).expect("known");
             assert_eq!(lang.code(), code);
         }
+    }
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn without_meeting_data_the_prompt_is_the_glossary_prompt() {
+        for glossary in ["", "  ", "Laura, Postgres\nScrivano;  API ", "a\0b"] {
+            assert_eq!(
+                vocabulary_prompt(glossary, &[], None),
+                glossary_prompt(glossary),
+                "{glossary:?}"
+            );
+            assert_eq!(
+                vocabulary_prompt(glossary, &names(&["  ", ""]), Some("  ")),
+                glossary_prompt(glossary),
+                "blank meeting data is no data: {glossary:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn user_terms_come_first_then_names_then_title_words() {
+        assert_eq!(
+            vocabulary_prompt(
+                "Postgres, Scrivano",
+                &names(&["Ana López", "Luis"]),
+                Some("Weekly sync: Kubernetes migration")
+            ),
+            Some("Postgres, Scrivano, Ana López, Luis, Weekly, Kubernetes, migration.".into())
+        );
+        // Meeting data alone also makes a prompt.
+        assert_eq!(
+            vocabulary_prompt("", &names(&["Ana"]), None),
+            Some("Ana.".into())
+        );
+        assert_eq!(
+            vocabulary_prompt("", &[], Some("Revisión del presupuesto 2027")),
+            Some("Revisión, presupuesto.".into())
+        );
+    }
+
+    #[test]
+    fn meeting_terms_are_deduplicated_case_insensitively() {
+        assert_eq!(
+            vocabulary_prompt(
+                "laura, Postgres",
+                &names(&["Laura", " Ana ", "ANA", "Luis"]),
+                Some("Postgres with ana and LUIS: planning planning")
+            ),
+            Some("laura, Postgres, Ana, Luis, planning.".into())
+        );
+    }
+
+    #[test]
+    fn title_words_skip_stop_words_numbers_and_short_words() {
+        assert_eq!(
+            vocabulary_prompt(
+                "",
+                &[],
+                Some("The 1:1 with the team de la semana - Q3 OKRs")
+            ),
+            Some("team, semana, OKRs.".into())
+        );
+        assert_eq!(vocabulary_prompt("", &[], Some("a de 12 -- ?")), None);
+    }
+
+    #[test]
+    fn the_cap_never_drops_user_terms() {
+        let glossary = "x".repeat(crate::settings_store::GLOSSARY_MAX_CHARS - 1);
+        assert_eq!(
+            vocabulary_prompt(&glossary, &names(&["Ana"]), Some("Kubernetes")),
+            glossary_prompt(&glossary),
+            "a full glossary leaves no room for meeting names"
+        );
+        let many: Vec<String> = (0..200).map(|i| format!("Person{i:03}")).collect();
+        let prompt = vocabulary_prompt("Postgres", &many, Some("Kubernetes")).expect("prompt");
+        assert!(prompt.starts_with("Postgres, Person000, Person001"));
+        assert!(
+            prompt.chars().count() <= VOCABULARY_MAX_CHARS,
+            "{}",
+            prompt.len()
+        );
+        assert!(prompt.ends_with('.'));
+        assert!(
+            !prompt.contains("Kubernetes"),
+            "names first, title words only if room"
+        );
+        assert_eq!(
+            vocabulary_prompt("", &names(&["A\0na"]), None),
+            Some("Ana.".into())
+        );
     }
 
     #[test]

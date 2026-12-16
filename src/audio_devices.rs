@@ -434,6 +434,11 @@ pub struct AppSettings {
     pub ui_language: crate::i18n::UiLanguage,
     /// The first-run assistant was finished or skipped.
     pub onboarding_completed: bool,
+    /// Version of the Terms of Use the person accepted (see [`crate::terms`]); `None`
+    /// in settings written before the terms were shown: not accepted.
+    pub terms_version: Option<String>,
+    /// When the terms were accepted (RFC 3339, UTC).
+    pub terms_accepted_at: Option<String>,
     /// What a recording captures: microphone and/or system output.
     pub capture_mode: crate::capture::CaptureMode,
     /// The user accepted recording the system output (asked once to people who
@@ -559,6 +564,8 @@ impl Default for AppSettings {
             theme_mode: ThemeMode::default(),
             ui_language: crate::i18n::UiLanguage::default(),
             onboarding_completed: false,
+            terms_version: None,
+            terms_accepted_at: None,
             capture_mode: crate::capture::CaptureMode::default(),
             system_capture_confirmed: false,
             follow_default_output: false,
@@ -991,6 +998,29 @@ mod tests {
             ..AudioDevice::default()
         }];
         assert_eq!(with_input_fallback(real.clone()), real);
+    }
+
+    #[test]
+    fn terms_acceptance_persists_and_old_settings_are_not_accepted() {
+        let old = "recordings_folder = \"/tmp/rec\"\nonboarding_completed = true\n";
+        let settings: AppSettings = toml::from_str(old).expect("old settings must load");
+        assert_eq!(settings.terms_version, None);
+        assert_eq!(settings.terms_accepted_at, None);
+        assert!(!crate::terms::may_record(settings.terms_version.as_deref()));
+        let (version, at) = crate::terms::acceptance_now();
+        let accepted = AppSettings {
+            terms_version: Some(version.clone()),
+            terms_accepted_at: Some(at.clone()),
+            ..AppSettings::default()
+        };
+        let text = toml::to_string_pretty(&accepted).expect("serialize");
+        let back: AppSettings = toml::from_str(&text).expect("deserialize");
+        assert_eq!(back.terms_version.as_deref(), Some(version.as_str()));
+        assert_eq!(back.terms_accepted_at.as_deref(), Some(at.as_str()));
+        assert!(crate::terms::may_record(back.terms_version.as_deref()));
+        // An older accepted version must be accepted again.
+        let older: AppSettings = toml::from_str("terms_version = \"2020-01-01\"\n").expect("load");
+        assert!(!crate::terms::may_record(older.terms_version.as_deref()));
     }
 
     #[test]

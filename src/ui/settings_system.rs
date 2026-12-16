@@ -71,7 +71,11 @@ impl App {
             });
         });
         ui.add_space(SPACE_16);
-        super::about::render_about_card(ui);
+        let accepted = crate::terms::accepted_label(
+            self.settings.terms_version.as_deref(),
+            self.settings.terms_accepted_at.as_deref(),
+        );
+        super::about::render_about_card(ui, accepted.as_deref());
     }
 
     /// "Bandeja del sistema": when the tray icon shows and what closing the window does

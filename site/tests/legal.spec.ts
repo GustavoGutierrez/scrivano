@@ -10,11 +10,14 @@ interface PageCase {
   path: string;
   h1: Record<"es" | "en", string>;
   statements: Record<"es" | "en", Statement[]>;
+  /** ISO date in the page's <time datetime>; defaults to 2026-12-15. */
+  date?: string;
 }
 
 const PAGES: PageCase[] = [
   {
     path: LEGAL_PATHS.privacy,
+    date: "2026-12-16",
     h1: { es: "Política de privacidad", en: "Privacy Policy" },
     statements: {
       es: [
@@ -65,6 +68,7 @@ const PAGES: PageCase[] = [
   },
   {
     path: LEGAL_PATHS.cookies,
+    date: "2026-12-16",
     h1: { es: "Política de cookies", en: "Cookie Policy" },
     statements: {
       es: [
@@ -85,6 +89,7 @@ const PAGES: PageCase[] = [
   },
   {
     path: LEGAL_PATHS.terms,
+    date: "2026-12-16",
     h1: { es: "Términos de uso", en: "Terms of Use" },
     statements: {
       es: [
@@ -105,7 +110,7 @@ const PAGES: PageCase[] = [
   },
 ];
 
-for (const { path: pagePath, h1, statements } of PAGES) {
+for (const { path: pagePath, h1, statements, date = "2026-12-15" } of PAGES) {
   for (const locale of ["es", "en"] as const) {
     const other = locale === "es" ? "en" : "es";
     const path = `/scrivano/${locale}${pagePath}`;
@@ -121,7 +126,7 @@ for (const { path: pagePath, h1, statements } of PAGES) {
         for (const statement of statements[locale]) {
           await expect(main.getByText(statement).first()).toBeVisible();
         }
-        await expect(main.locator('time[datetime="2026-12-15"]')).toHaveCount(1);
+        await expect(main.locator(`time[datetime="${date}"]`)).toHaveCount(1);
         const contact = main.locator("#contact");
         await expect(contact.getByText(`${LEGAL_CONTROLLER.name} (`)).toBeVisible();
         await expect(contact.getByText(LEGAL_CONTROLLER.city)).toBeVisible();

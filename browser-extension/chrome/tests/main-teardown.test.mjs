@@ -66,7 +66,7 @@ test('an orphaned content script stops once and stays quiet', async () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     assert.equal(calls.intervalsCleared, 1);
     assert.equal(calls.disconnects, 1);
-    assert.deepEqual(calls.removed, ['pagehide']);
+    assert.deepEqual(calls.removed, ['pagehide', 'keydown']);
     // Later ticks do nothing and never reach the runtime.
     const after = calls.send;
     for (let i = 0; i < 3; i++) intervals[0]();

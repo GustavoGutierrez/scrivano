@@ -167,15 +167,26 @@ impl App {
     fn onboarding_footer(&mut self, ui: &mut egui::Ui, step: OnboardingStep) {
         let mut go_to = None;
         let mut finish = false;
+        // Nothing moves on from the first step until the Terms of Use are accepted.
+        let terms_ready =
+            step != OnboardingStep::Welcome || self.terms_accepted() || self.terms_checked;
+        let terms_tip = tr!(
+            es: "Acepta los Términos de uso para continuar",
+            en: "Accept the Terms of Use to continue"
+        );
         ui.horizontal(|ui| {
             if ui
                 .add(
-                    ActionButton::new(ButtonKind::Ghost, tr!(es: "Omitir", en: "Skip")).tooltip(
-                        tr!(
-                            es: "Puedes volver a este asistente desde «Estado y ayuda»",
-                            en: "You can come back to this assistant from \"Status & help\""
-                        ),
-                    ),
+                    ActionButton::new(ButtonKind::Ghost, tr!(es: "Omitir", en: "Skip"))
+                        .enabled(terms_ready)
+                        .tooltip(if terms_ready {
+                            tr!(
+                                es: "Puedes volver a este asistente desde «Estado y ayuda»",
+                                en: "You can come back to this assistant from \"Status & help\""
+                            )
+                        } else {
+                            terms_tip
+                        }),
                 )
                 .clicked()
             {
@@ -202,7 +213,15 @@ impl App {
                 } else {
                     ButtonKind::Primary
                 };
-                if ui.add(ActionButton::new(kind, label).icon(icon)).clicked() {
+                let primary = ActionButton::new(kind, label)
+                    .icon(icon)
+                    .enabled(terms_ready);
+                let primary = if terms_ready {
+                    primary
+                } else {
+                    primary.tooltip(terms_tip)
+                };
+                if ui.add(primary).clicked() {
                     match step.next() {
                         Some(next) => go_to = Some(next),
                         None => finish = true,
@@ -221,6 +240,9 @@ impl App {
                 }
             });
         });
+        if (finish || go_to.is_some()) && !self.terms_accepted() && self.terms_checked {
+            self.accept_terms();
+        }
         if finish {
             self.finish_onboarding(ui.ctx());
         } else if let Some(step) = go_to {
@@ -281,15 +303,8 @@ impl App {
             ui.add_space(SPACE_8);
         }
         ui.add_space(SPACE_8);
-        components::callout(
-            ui,
-            NoticeKind::Info,
-            tr!(
-                es: "Antes de grabar, avisa a las personas de la reunión y pide su permiso.",
-                en: "Before recording, tell the people in the meeting and ask for their \
-                     permission."
-            ),
-        );
+        // Clickwrap: the Terms of Use must be accepted before leaving this step.
+        self.terms_block(ui);
         ui.add_space(SPACE_12);
         ui.label(meta(
             ui,

@@ -65,11 +65,23 @@ pub const MEET_URL_PREFIX: &str = "https://meet.google.com/";
 pub const FEATURE_SELF_IDENTIFIED: &str = "self_identified";
 /// The app accepts [`ExtensionMessage::SpeakersChanged`].
 pub const FEATURE_SPEAKERS_CHANGED: &str = "speakers_changed";
+/// The app accepts [`ExtensionMessage::ConsentNoticeSent`].
+pub const FEATURE_CONSENT_NOTICE_SENT: &str = "consent_notice_sent";
+/// The app accepts [`ExtensionMessage::MomentMarked`].
+pub const FEATURE_MOMENT_MARKED: &str = "moment_marked";
+/// The app accepts [`ExtensionMessage::PresentationChanged`].
+pub const FEATURE_PRESENTATION_CHANGED: &str = "presentation_changed";
 /// Optional messages this version of the app understands, advertised in
 /// [`Status::features`]. New message types are additive within protocol version 1: the
 /// extension sends one only when the last status listed it, and falls back to the
 /// legacy messages otherwise (older apps reject unknown types).
-pub const SUPPORTED_FEATURES: [&str; 2] = [FEATURE_SELF_IDENTIFIED, FEATURE_SPEAKERS_CHANGED];
+pub const SUPPORTED_FEATURES: [&str; 5] = [
+    FEATURE_SELF_IDENTIFIED,
+    FEATURE_SPEAKERS_CHANGED,
+    FEATURE_CONSENT_NOTICE_SENT,
+    FEATURE_MOMENT_MARKED,
+    FEATURE_PRESENTATION_CHANGED,
+];
 
 // ── Messages ─────────────────────────────────────────────────────────────────
 
@@ -113,6 +125,67 @@ pub enum ExtensionMessage {
     SelfIdentified { meet_code: String, name: String },
     /// The person left the call.
     MeetingEnded { meet_code: String, at: u64 },
+    /// The person sent the recording notice in the meeting chat at `sent_at` (the
+    /// extension saw it appear), with `participants` (everyone else) in the call. Needs
+    /// [`FEATURE_CONSENT_NOTICE_SENT`].
+    ConsentNoticeSent {
+        meet_code: String,
+        sent_at: u64,
+        participants: Vec<String>,
+    },
+    /// The person marked this moment of the meeting at `at_ms` (browser clock), with an
+    /// optional `kind`. Needs [`FEATURE_MOMENT_MARKED`].
+    MomentMarked {
+        meet_code: String,
+        at_ms: u64,
+        kind: MomentKind,
+    },
+    /// Screen sharing changed at `at_ms`: someone started presenting (`presenter`, or
+    /// `None` when the name could not be read) or nobody presents any more
+    /// (`presenting: false`, never with a presenter). Needs
+    /// [`FEATURE_PRESENTATION_CHANGED`].
+    PresentationChanged {
+        meet_code: String,
+        at_ms: u64,
+        presenting: bool,
+        presenter: Option<String>,
+    },
+}
+
+/// What a marked moment is about (chosen by the person when marking).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MomentKind {
+    /// Just "this moment".
+    #[default]
+    None,
+    Decision,
+    Task,
+    Important,
+}
+
+impl MomentKind {
+    pub const ALL: [MomentKind; 4] = [
+        MomentKind::None,
+        MomentKind::Decision,
+        MomentKind::Task,
+        MomentKind::Important,
+    ];
+
+    /// Stable key (wire format and database).
+    pub fn key(self) -> &'static str {
+        match self {
+            MomentKind::None => "none",
+            MomentKind::Decision => "decision",
+            MomentKind::Task => "task",
+            MomentKind::Important => "important",
+        }
+    }
+
+    /// The kind of a stored key (`None` for unknown keys).
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.key() == key)
+    }
 }
 
 /// Why the app is not available.
@@ -121,6 +194,9 @@ pub enum ExtensionMessage {
 pub enum StatusReason {
     /// Nothing listens on the socket: Scrivano is closed or integration is off.
     AppNotRunning,
+    /// Scrivano runs but its Terms of Use were not accepted yet: it records nothing
+    /// (automatic starts are ignored) until the person accepts them in the app.
+    TermsNotAccepted,
 }
 
 /// State of Scrivano as the extension shows it.
@@ -136,6 +212,11 @@ pub struct Status {
     /// statuses of older apps and of the host when the app does not answer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
+    /// Epoch ms the recording clock would read zero from (pauses excluded), so the
+    /// extension can show the elapsed time. Only while the clock runs; absent in
+    /// statuses of older apps, while paused, and when not recording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording_since_ms: Option<u64>,
 }
 
 impl Status {
@@ -147,6 +228,7 @@ impl Status {
             auto_record_enabled: false,
             reason: Some(StatusReason::AppNotRunning),
             features: Vec::new(),
+            recording_since_ms: None,
         }
     }
 }
@@ -276,6 +358,18 @@ fn check_time(field: &str, ms: u64) -> Result<(), ProtocolError> {
     }
 }
 
+/// A participant list: at most [`MAX_PARTICIPANTS`] valid names.
+fn check_names(names: &[String]) -> Result<(), ProtocolError> {
+    if names.len() > MAX_PARTICIPANTS {
+        return Err(invalid(format!(
+            "more than {MAX_PARTICIPANTS} participants"
+        )));
+    }
+    names
+        .iter()
+        .try_for_each(|n| check_text("name", n, MAX_NAME_CHARS, false))
+}
+
 impl ExtensionMessage {
     /// Checks every bound of the message.
     pub fn validate(&self) -> Result<(), ProtocolError> {
@@ -305,14 +399,7 @@ impl ExtensionMessage {
             }
             ExtensionMessage::Participants { meet_code, names } => {
                 check_code(meet_code)?;
-                if names.len() > MAX_PARTICIPANTS {
-                    return Err(invalid(format!(
-                        "more than {MAX_PARTICIPANTS} participants"
-                    )));
-                }
-                names
-                    .iter()
-                    .try_for_each(|n| check_text("name", n, MAX_NAME_CHARS, false))
+                check_names(names)
             }
             ExtensionMessage::SpeakerChanged {
                 meet_code,
@@ -349,6 +436,35 @@ impl ExtensionMessage {
                 check_code(meet_code)?;
                 check_time("at", *at)
             }
+            ExtensionMessage::ConsentNoticeSent {
+                meet_code,
+                sent_at,
+                participants,
+            } => {
+                check_code(meet_code)?;
+                check_time("sent_at", *sent_at)?;
+                check_names(participants)
+            }
+            ExtensionMessage::MomentMarked {
+                meet_code, at_ms, ..
+            } => {
+                check_code(meet_code)?;
+                check_time("at_ms", *at_ms)
+            }
+            ExtensionMessage::PresentationChanged {
+                meet_code,
+                at_ms,
+                presenting,
+                presenter,
+            } => {
+                check_code(meet_code)?;
+                check_time("at_ms", *at_ms)?;
+                match presenter {
+                    Some(_) if !presenting => Err(invalid("presenter while nobody presents")),
+                    Some(name) => check_text("presenter", name, MAX_NAME_CHARS, false),
+                    None => Ok(()),
+                }
+            }
         }
     }
 
@@ -381,6 +497,15 @@ impl ExtensionMessage {
                 names: unique_trimmed(names),
                 at,
             },
+            ExtensionMessage::ConsentNoticeSent {
+                meet_code,
+                sent_at,
+                participants,
+            } => ExtensionMessage::ConsentNoticeSent {
+                meet_code,
+                sent_at,
+                participants: unique_trimmed(participants),
+            },
             ExtensionMessage::SelfIdentified { meet_code, name } => {
                 ExtensionMessage::SelfIdentified {
                     meet_code,
@@ -395,6 +520,17 @@ impl ExtensionMessage {
                 meet_code,
                 name: name.map(|n| n.trim().to_string()),
                 at,
+            },
+            ExtensionMessage::PresentationChanged {
+                meet_code,
+                at_ms,
+                presenting,
+                presenter,
+            } => ExtensionMessage::PresentationChanged {
+                meet_code,
+                at_ms,
+                presenting,
+                presenter: presenter.map(|n| n.trim().to_string()),
             },
             other => other,
         }
@@ -418,6 +554,9 @@ impl AppMessage {
             AppMessage::Status(status) => {
                 if status.features.len() > MAX_FEATURES {
                     return Err(invalid(format!("more than {MAX_FEATURES} features")));
+                }
+                if let Some(since) = status.recording_since_ms {
+                    check_time("recording_since_ms", since)?;
                 }
                 status
                     .features
@@ -585,6 +724,7 @@ mod tests {
                 auto_record_enabled: false,
                 reason: None,
                 features: vec![FEATURE_SPEAKERS_CHANGED.into()],
+                recording_since_ms: None,
             }),
             AppMessage::Status(Status::app_not_running()),
             AppMessage::error(ErrorCode::RateLimited, "slow down"),
@@ -884,6 +1024,237 @@ mod tests {
             ..Status::app_not_running()
         };
         assert!(AppMessage::Status(long).validate().is_err());
+    }
+
+    #[test]
+    fn consent_notices_roundtrip_bounded_trimmed_and_deduplicated() {
+        roundtrip(ExtensionMessage::ConsentNoticeSent {
+            meet_code: CODE.into(),
+            sent_at: 1_765_800_000_000,
+            participants: vec!["Ana".into(), "Luis".into()],
+        });
+        roundtrip(ExtensionMessage::ConsentNoticeSent {
+            meet_code: CODE.into(),
+            sent_at: 1,
+            participants: vec![],
+        });
+        let text = encode_extension_message(&ExtensionMessage::ConsentNoticeSent {
+            meet_code: CODE.into(),
+            sent_at: 5,
+            participants: vec!["Ana".into()],
+        });
+        let value: Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(value["type"], "consent_notice_sent");
+        assert_eq!(value["sent_at"], 5);
+        assert_eq!(value["participants"][0], "Ana");
+        let notice = |n: usize, at: u64| ExtensionMessage::ConsentNoticeSent {
+            meet_code: CODE.into(),
+            sent_at: at,
+            participants: (0..n).map(|i| format!("P{i}")).collect(),
+        };
+        assert!(notice(MAX_PARTICIPANTS, 1).validate().is_ok());
+        assert!(notice(MAX_PARTICIPANTS + 1, 1).validate().is_err());
+        assert!(notice(1, 0).validate().is_err());
+        assert!(notice(1, MAX_TIMESTAMP_MS + 1).validate().is_err());
+        for bad in ["", " ", "Ana\n"] {
+            let message = ExtensionMessage::ConsentNoticeSent {
+                meet_code: CODE.into(),
+                sent_at: 1,
+                participants: vec![bad.into()],
+            };
+            assert!(message.validate().is_err(), "{bad:?}");
+        }
+        assert!(ExtensionMessage::ConsentNoticeSent {
+            meet_code: "nope".into(),
+            sent_at: 1,
+            participants: vec![],
+        }
+        .validate()
+        .is_err());
+        assert_eq!(
+            line(
+                r#"{"protocol_version":1,"type":"consent_notice_sent","meet_code":"abc-defg-hij","sent_at":3,"participants":[" Ana ","Ana","Luis"]}"#
+            )
+            .expect("valid"),
+            ExtensionMessage::ConsentNoticeSent {
+                meet_code: CODE.into(),
+                sent_at: 3,
+                participants: vec!["Ana".into(), "Luis".into()],
+            }
+        );
+        // Every field is required; nothing else is accepted.
+        for bad in [
+            r#"{"protocol_version":1,"type":"consent_notice_sent","meet_code":"abc-defg-hij","sent_at":3}"#,
+            r#"{"protocol_version":1,"type":"consent_notice_sent","meet_code":"abc-defg-hij","participants":[]}"#,
+            r#"{"protocol_version":1,"type":"consent_notice_sent","meet_code":"abc-defg-hij","sent_at":3,"participants":[],"text":"x"}"#,
+        ] {
+            assert!(line(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_consent_notice_is_an_advertised_feature() {
+        assert_eq!(FEATURE_CONSENT_NOTICE_SENT, "consent_notice_sent");
+        assert!(SUPPORTED_FEATURES.contains(&FEATURE_CONSENT_NOTICE_SENT));
+        assert!(SUPPORTED_FEATURES.len() <= MAX_FEATURES);
+        assert!(SUPPORTED_FEATURES
+            .iter()
+            .all(|f| f.chars().count() <= MAX_FEATURE_CHARS));
+    }
+
+    #[test]
+    fn moment_marks_roundtrip_and_are_bounded() {
+        for kind in [
+            MomentKind::None,
+            MomentKind::Decision,
+            MomentKind::Task,
+            MomentKind::Important,
+        ] {
+            roundtrip(ExtensionMessage::MomentMarked {
+                meet_code: CODE.into(),
+                at_ms: 1_765_800_000_000,
+                kind,
+            });
+        }
+        let text = encode_extension_message(&ExtensionMessage::MomentMarked {
+            meet_code: CODE.into(),
+            at_ms: 7,
+            kind: MomentKind::Decision,
+        });
+        let value: Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(value["type"], "moment_marked");
+        assert_eq!(value["at_ms"], 7);
+        assert_eq!(value["kind"], "decision");
+        let mark = |code: &str, at_ms: u64| ExtensionMessage::MomentMarked {
+            meet_code: code.into(),
+            at_ms,
+            kind: MomentKind::None,
+        };
+        assert!(mark(CODE, 1).validate().is_ok());
+        assert!(mark(CODE, 0).validate().is_err());
+        assert!(mark(CODE, MAX_TIMESTAMP_MS + 1).validate().is_err());
+        assert!(mark("nope", 1).validate().is_err());
+        assert_eq!(
+            line(r#"{"protocol_version":1,"type":"moment_marked","meet_code":"abc-defg-hij","at_ms":3,"kind":"task"}"#)
+                .expect("valid"),
+            ExtensionMessage::MomentMarked {
+                meet_code: CODE.into(),
+                at_ms: 3,
+                kind: MomentKind::Task,
+            }
+        );
+        for bad in [
+            r#"{"protocol_version":1,"type":"moment_marked","meet_code":"abc-defg-hij","at_ms":3,"kind":"urgent"}"#,
+            r#"{"protocol_version":1,"type":"moment_marked","meet_code":"abc-defg-hij","at_ms":3}"#,
+            r#"{"protocol_version":1,"type":"moment_marked","meet_code":"abc-defg-hij","kind":"task"}"#,
+            r#"{"protocol_version":1,"type":"moment_marked","meet_code":"abc-defg-hij","at_ms":3,"kind":"task","label":"x"}"#,
+        ] {
+            assert!(line(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn presentation_changes_roundtrip_bounded_and_trimmed() {
+        roundtrip(ExtensionMessage::PresentationChanged {
+            meet_code: CODE.into(),
+            at_ms: 1_765_800_000_000,
+            presenting: true,
+            presenter: Some("Ana".into()),
+        });
+        roundtrip(ExtensionMessage::PresentationChanged {
+            meet_code: CODE.into(),
+            at_ms: 1,
+            presenting: true,
+            presenter: None,
+        });
+        roundtrip(ExtensionMessage::PresentationChanged {
+            meet_code: CODE.into(),
+            at_ms: 1,
+            presenting: false,
+            presenter: None,
+        });
+        let change = |presenting: bool, presenter: Option<&str>, at_ms: u64| {
+            ExtensionMessage::PresentationChanged {
+                meet_code: CODE.into(),
+                at_ms,
+                presenting,
+                presenter: presenter.map(str::to_string),
+            }
+        };
+        assert!(change(true, Some(&"x".repeat(MAX_NAME_CHARS)), 1)
+            .validate()
+            .is_ok());
+        assert!(change(true, Some(&"x".repeat(MAX_NAME_CHARS + 1)), 1)
+            .validate()
+            .is_err());
+        assert!(change(true, Some(" "), 1).validate().is_err());
+        assert!(change(true, Some("Ana\n"), 1).validate().is_err());
+        assert!(change(true, None, 0).validate().is_err());
+        // Nobody presenting has no presenter.
+        assert!(change(false, Some("Ana"), 1).validate().is_err());
+        assert_eq!(
+            line(r#"{"protocol_version":1,"type":"presentation_changed","meet_code":"abc-defg-hij","at_ms":3,"presenting":true,"presenter":" Ana "}"#)
+                .expect("valid"),
+            change(true, Some("Ana"), 3)
+        );
+        assert_eq!(
+            line(r#"{"protocol_version":1,"type":"presentation_changed","meet_code":"abc-defg-hij","at_ms":3,"presenting":false,"presenter":null}"#)
+                .expect("valid"),
+            change(false, None, 3)
+        );
+        for bad in [
+            r#"{"protocol_version":1,"type":"presentation_changed","meet_code":"abc-defg-hij","at_ms":3,"presenter":null}"#,
+            r#"{"protocol_version":1,"type":"presentation_changed","meet_code":"abc-defg-hij","presenting":false,"presenter":null}"#,
+            r#"{"protocol_version":1,"type":"presentation_changed","meet_code":"abc-defg-hij","at_ms":3,"presenting":"yes","presenter":null}"#,
+            r#"{"protocol_version":1,"type":"presentation_changed","meet_code":"abc-defg-hij","at_ms":3,"presenting":true,"presenter":null,"x":1}"#,
+        ] {
+            assert!(line(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn recording_since_is_optional_and_bounded() {
+        let mut status = Status::app_not_running();
+        let plain = encode_app_message(&AppMessage::Status(status.clone()));
+        assert!(!plain.contains("recording_since_ms"), "absent when unknown");
+        status.recording_since_ms = Some(1_765_800_000_000);
+        let text = encode_app_message(&AppMessage::Status(status.clone()));
+        assert_eq!(
+            decode_app_message(text.as_bytes()).expect("decodes"),
+            AppMessage::Status(status.clone())
+        );
+        status.recording_since_ms = Some(0);
+        assert!(AppMessage::Status(status.clone()).validate().is_err());
+        status.recording_since_ms = Some(MAX_TIMESTAMP_MS + 1);
+        assert!(AppMessage::Status(status).validate().is_err());
+    }
+
+    #[test]
+    fn terms_not_accepted_is_a_status_reason() {
+        let status = Status {
+            app_running: true,
+            recording: false,
+            auto_record_enabled: false,
+            reason: Some(StatusReason::TermsNotAccepted),
+            features: vec![],
+            recording_since_ms: None,
+        };
+        let text = encode_app_message(&AppMessage::Status(status.clone()));
+        let value: Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(value["reason"], "terms_not_accepted");
+        assert_eq!(
+            decode_app_message(text.as_bytes()).expect("decodes"),
+            AppMessage::Status(status)
+        );
+    }
+
+    #[test]
+    fn moments_and_presentations_are_advertised_features() {
+        assert_eq!(FEATURE_MOMENT_MARKED, "moment_marked");
+        assert_eq!(FEATURE_PRESENTATION_CHANGED, "presentation_changed");
+        assert!(SUPPORTED_FEATURES.contains(&FEATURE_MOMENT_MARKED));
+        assert!(SUPPORTED_FEATURES.contains(&FEATURE_PRESENTATION_CHANGED));
+        assert!(SUPPORTED_FEATURES.len() <= MAX_FEATURES);
     }
 
     #[test]

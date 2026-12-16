@@ -7,6 +7,14 @@
 //! `names_json` and its first name in the legacy `name` column. Rows written before sets
 //! existed (app 2.2.0) have no `names_json` and read as a one-name set (or nobody).
 //!
+//! `meeting_consent_notices` keeps one row per recording notice the person sent in the
+//! meeting chat (the extension saw it appear): when, and who else was in the call. A
+//! recording can have several (people who joined later were told again).
+//!
+//! `meeting_presentation_events` keeps when screen sharing started (and who presented,
+//! when the extension could read it) and stopped, in useful seconds of the recording;
+//! [`crate::chapters`] turns them into chapters.
+//!
 //! Rows are keyed by the capture `session_id` and reach the recording through
 //! `recording_sessions.recording_id`. Only recordings made with the bridge enabled have
 //! them; everything else keeps the channel labels ("Micrófono" / "Sistema"). Nothing in
@@ -16,6 +24,12 @@ use rusqlite::{params, Connection, OptionalExtension, Result};
 
 /// Speaker events kept per capture session (about 5.5 h at one change per second).
 pub const MAX_SPEAKER_EVENTS_PER_SESSION: i64 = 20_000;
+
+/// Recording notices kept per capture session (far more than any real meeting needs).
+pub const MAX_CONSENT_NOTICES_PER_SESSION: i64 = 200;
+
+/// Presentation changes kept per capture session.
+pub const MAX_PRESENTATION_EVENTS_PER_SESSION: i64 = 2_000;
 
 /// Source of the metadata (only Google Meet in v1).
 pub const SOURCE_GOOGLE_MEET: &str = "google_meet"; // i18n-ignore
@@ -45,7 +59,32 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     )?;
     // Added in 2.2.1 (your own name; several speakers at once).
     add_column_if_missing(conn, "meeting_sessions", "self_name", "TEXT")?;
-    add_column_if_missing(conn, "meeting_speaker_events", "names_json", "TEXT")
+    add_column_if_missing(conn, "meeting_speaker_events", "names_json", "TEXT")?;
+    // Added after 2.2.3: proof that the recording notice was sent in the chat.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS meeting_consent_notices (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id   TEXT NOT NULL,
+            sent_at_ms   INTEGER NOT NULL,
+            participants TEXT NOT NULL DEFAULT '[]',
+            created_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_meeting_consent_notices_session
+            ON meeting_consent_notices(session_id, sent_at_ms);",
+    )?;
+    // Added after 2.2.3: screen sharing starts and stops (chapters of the recording).
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS meeting_presentation_events (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id  TEXT NOT NULL,
+            offset_sec  REAL NOT NULL,
+            presenting  INTEGER NOT NULL,
+            presenter   TEXT,
+            created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_meeting_presentation_events_session
+            ON meeting_presentation_events(session_id, offset_sec);",
+    )
 }
 
 fn add_column_if_missing(conn: &Connection, table: &str, column: &str, kind: &str) -> Result<()> {
@@ -205,6 +244,159 @@ pub fn insert_speaker_event(
     Ok(true)
 }
 
+/// A recording notice sent in the meeting chat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsentNotice {
+    /// When it was sent (Unix milliseconds, browser clock).
+    pub sent_at_ms: i64,
+    /// Everyone else in the call at that moment.
+    pub participants: Vec<String>,
+}
+
+/// Stores a recording notice sent in the chat. Returns `false` (nothing stored) once the
+/// session has [`MAX_CONSENT_NOTICES_PER_SESSION`] notices.
+pub fn insert_consent_notice(
+    conn: &Connection,
+    session_id: &str,
+    sent_at_ms: u64,
+    participants: &[String],
+) -> Result<bool> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM meeting_consent_notices WHERE session_id = ?1",
+        params![session_id],
+        |row| row.get(0),
+    )?;
+    if count >= MAX_CONSENT_NOTICES_PER_SESSION {
+        return Ok(false);
+    }
+    let json = serde_json::to_string(participants).unwrap_or_else(|_| "[]".into());
+    conn.execute(
+        "INSERT INTO meeting_consent_notices (session_id, sent_at_ms, participants)
+         VALUES (?1, ?2, ?3)",
+        params![session_id, to_i64(sent_at_ms), json],
+    )?;
+    Ok(true)
+}
+
+/// Recording notices of a capture session, oldest first.
+pub fn consent_notices(conn: &Connection, session_id: &str) -> Result<Vec<ConsentNotice>> {
+    let mut stmt = conn.prepare(
+        "SELECT sent_at_ms, participants FROM meeting_consent_notices
+         WHERE session_id = ?1 ORDER BY sent_at_ms, id",
+    )?;
+    let rows = stmt.query_map(params![session_id], |row| {
+        let participants: String = row.get(1)?;
+        Ok(ConsentNotice {
+            sent_at_ms: row.get(0)?,
+            participants: serde_json::from_str(&participants).unwrap_or_default(),
+        })
+    })?;
+    rows.collect()
+}
+
+/// Recording notices of a recording (through its capture session); empty when none.
+pub fn consent_notices_of_recording(
+    conn: &Connection,
+    recording_id: i64,
+) -> Result<Vec<ConsentNotice>> {
+    match session_of_recording(conn, recording_id)? {
+        Some(session) => consent_notices(conn, &session),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Line of the meeting card for one notice: "… sent in the chat · 10:03 · 5 participants".
+pub fn consent_notice_label(time: &str, participants: usize) -> String {
+    let people = crate::trn!(
+        participants,
+        es: ["{participants} participante", "{participants} participantes"],
+        en: ["{participants} participant", "{participants} participants"]
+    );
+    crate::trf!(
+        es: "Aviso de grabación enviado en el chat · {time} · {people}",
+        en: "Recording notice sent in the chat · {time} · {people}"
+    )
+}
+
+/// A change of screen sharing, in useful seconds of the recording: from `offset_sec`
+/// on, `presenter` presents (`None`: the name could not be read), or nobody presents
+/// (`presenting: false`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PresentationEvent {
+    pub offset_sec: f64,
+    pub presenting: bool,
+    pub presenter: Option<String>,
+}
+
+/// Appends a presentation change. Returns `false` (nothing stored) once the session has
+/// [`MAX_PRESENTATION_EVENTS_PER_SESSION`] events.
+pub fn insert_presentation_event(
+    conn: &Connection,
+    session_id: &str,
+    offset_sec: f64,
+    presenting: bool,
+    presenter: Option<&str>,
+) -> Result<bool> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM meeting_presentation_events WHERE session_id = ?1",
+        params![session_id],
+        |row| row.get(0),
+    )?;
+    if count >= MAX_PRESENTATION_EVENTS_PER_SESSION {
+        return Ok(false);
+    }
+    let offset = if offset_sec.is_finite() {
+        offset_sec.max(0.0)
+    } else {
+        0.0
+    };
+    let presenter = presenter
+        .map(str::trim)
+        .filter(|n| presenting && !n.is_empty());
+    conn.execute(
+        "INSERT INTO meeting_presentation_events (session_id, offset_sec, presenting, presenter)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![session_id, offset, presenting, presenter],
+    )?;
+    Ok(true)
+}
+
+/// Presentation changes of a capture session in time order.
+pub fn presentation_events(conn: &Connection, session_id: &str) -> Result<Vec<PresentationEvent>> {
+    let mut stmt = conn.prepare(
+        "SELECT offset_sec, presenting, presenter FROM meeting_presentation_events
+         WHERE session_id = ?1 ORDER BY offset_sec, id",
+    )?;
+    let rows = stmt.query_map(params![session_id], |row| {
+        Ok(PresentationEvent {
+            offset_sec: row.get(0)?,
+            presenting: row.get(1)?,
+            presenter: row.get(2)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// Presentation changes of a recording; empty when it has none.
+pub fn presentation_events_of_recording(
+    conn: &Connection,
+    recording_id: i64,
+) -> Result<Vec<PresentationEvent>> {
+    match session_of_recording(conn, recording_id)? {
+        Some(session) => presentation_events(conn, &session),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn session_of_recording(conn: &Connection, recording_id: i64) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT session_id FROM recording_sessions WHERE recording_id = ?1",
+        params![recording_id],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
 fn record_from_row(row: &rusqlite::Row<'_>) -> Result<MeetingRecord> {
     let participants: String = row.get(6)?;
     Ok(MeetingRecord {
@@ -274,14 +466,7 @@ pub fn speaker_events(conn: &Connection, session_id: &str) -> Result<Vec<Speaker
 
 /// Speaker timeline of a recording; empty when it has none (no bridge, old recording).
 pub fn timeline_of_recording(conn: &Connection, recording_id: i64) -> Result<Vec<SpeakerEvent>> {
-    let session: Option<String> = conn
-        .query_row(
-            "SELECT session_id FROM recording_sessions WHERE recording_id = ?1",
-            params![recording_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    match session {
+    match session_of_recording(conn, recording_id)? {
         Some(session) => speaker_events(conn, &session),
         None => Ok(Vec::new()),
     }
@@ -294,6 +479,14 @@ pub fn delete_session(conn: &Connection, session_id: &str) -> Result<()> {
         params![session_id],
     )?;
     conn.execute(
+        "DELETE FROM meeting_consent_notices WHERE session_id = ?1",
+        params![session_id],
+    )?;
+    conn.execute(
+        "DELETE FROM meeting_presentation_events WHERE session_id = ?1",
+        params![session_id],
+    )?;
+    conn.execute(
         "DELETE FROM meeting_sessions WHERE session_id = ?1",
         params![session_id],
     )?;
@@ -303,7 +496,12 @@ pub fn delete_session(conn: &Connection, session_id: &str) -> Result<()> {
 /// Deletes the meeting rows of every capture session of a recording (permanent delete:
 /// participant names are personal data).
 pub fn delete_for_recording(conn: &Connection, recording_id: i64) -> Result<()> {
-    for table in ["meeting_speaker_events", "meeting_sessions"] {
+    for table in [
+        "meeting_speaker_events",
+        "meeting_consent_notices",
+        "meeting_presentation_events",
+        "meeting_sessions",
+    ] {
         conn.execute(
             &format!(
                 "DELETE FROM {table} WHERE session_id IN
@@ -1053,6 +1251,214 @@ mod tests {
         assert_eq!(
             speaker_events(&conn, "old").expect("events")[0],
             ev(1.0, Some("Ana"))
+        );
+    }
+
+    #[test]
+    fn consent_notices_are_stored_per_session_in_time_order_and_capped() {
+        let (_d, db, rid) = setup();
+        let conn = db.conn();
+        assert!(consent_notices_of_recording(conn, rid)
+            .expect("none")
+            .is_empty());
+        assert!(
+            insert_consent_notice(conn, "s1", 2_000, &["Ana".into(), "Luis".into()])
+                .expect("first")
+        );
+        // A later notice for people who joined after the first one.
+        assert!(insert_consent_notice(conn, "s1", 9_000, &["Marta".into()]).expect("second"));
+        assert!(insert_consent_notice(conn, "s1", 1_000, &[]).expect("alone in the call"));
+        assert!(insert_consent_notice(conn, "other", 5_000, &["X".into()]).expect("other"));
+        assert_eq!(
+            consent_notices_of_recording(conn, rid).expect("notices"),
+            vec![
+                ConsentNotice {
+                    sent_at_ms: 1_000,
+                    participants: vec![]
+                },
+                ConsentNotice {
+                    sent_at_ms: 2_000,
+                    participants: vec!["Ana".into(), "Luis".into()]
+                },
+                ConsentNotice {
+                    sent_at_ms: 9_000,
+                    participants: vec!["Marta".into()]
+                },
+            ]
+        );
+        assert_eq!(consent_notices(conn, "other").expect("other").len(), 1);
+        conn.execute_batch(&format!(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {MAX_CONSENT_NOTICES_PER_SESSION})
+             INSERT INTO meeting_consent_notices (session_id, sent_at_ms) SELECT 'full', i FROM n;"
+        ))
+        .expect("fill");
+        assert!(!insert_consent_notice(conn, "full", 1, &[]).expect("capped"));
+        // Discarding the capture removes them.
+        delete_session(conn, "other").expect("delete");
+        assert!(consent_notices(conn, "other").expect("gone").is_empty());
+    }
+
+    #[test]
+    fn unreadable_consent_participants_read_as_none() {
+        let (_d, db, _) = setup();
+        let conn = db.conn();
+        conn.execute(
+            "INSERT INTO meeting_consent_notices (session_id, sent_at_ms, participants)
+             VALUES ('s1', 5, 'not json')",
+            [],
+        )
+        .expect("corrupt row");
+        assert_eq!(
+            consent_notices(conn, "s1").expect("notices"),
+            vec![ConsentNotice {
+                sent_at_ms: 5,
+                participants: vec![]
+            }]
+        );
+    }
+
+    #[test]
+    fn permanent_delete_removes_consent_notices() {
+        let (_d, db, rid) = setup();
+        insert_consent_notice(db.conn(), "s1", 1, &["Ana".into()]).expect("notice");
+        db.delete_permanently(rid).expect("delete");
+        assert!(consent_notices(db.conn(), "s1")
+            .expect("notices")
+            .is_empty());
+    }
+
+    /// A 2.2.1+ database (meeting tables, no consent notices) gains the new table.
+    #[test]
+    fn consent_notice_table_is_added_to_an_existing_meeting_database() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = Connection::open(dir.path().join("v223.db")).expect("open");
+        conn.execute_batch(
+            "CREATE TABLE meeting_sessions (
+                session_id TEXT PRIMARY KEY, source TEXT NOT NULL DEFAULT 'google_meet',
+                meet_code TEXT NOT NULL, title TEXT, url TEXT, started_at_ms INTEGER,
+                ended_at_ms INTEGER, participants TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, self_name TEXT);
+             CREATE TABLE meeting_speaker_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+                offset_sec REAL NOT NULL, name TEXT, names_json TEXT);
+             INSERT INTO meeting_sessions (session_id, meet_code, self_name)
+                VALUES ('old', 'abc-defg-hij', 'Gus');",
+        )
+        .expect("2.2.3 schema");
+        let has_table = |conn: &Connection| -> bool {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                 WHERE type = 'table' AND name = 'meeting_consent_notices')",
+                [],
+                |row| row.get(0),
+            )
+            .expect("schema query")
+        };
+        assert!(!has_table(&conn));
+        migrate(&conn).expect("migrate");
+        migrate(&conn).expect("idempotent");
+        assert!(has_table(&conn));
+        let index: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                 WHERE type = 'index' AND name = 'idx_meeting_consent_notices_session')",
+                [],
+                |row| row.get(0),
+            )
+            .expect("index query");
+        assert!(index);
+        // Existing data is untouched and the new table works.
+        let meeting = meeting_of_session(&conn, "old").expect("q").expect("some");
+        assert_eq!(meeting.self_name.as_deref(), Some("Gus"));
+        assert!(insert_consent_notice(&conn, "old", 7, &["Ana".into()]).expect("insert"));
+        assert_eq!(consent_notices(&conn, "old").expect("read").len(), 1);
+    }
+
+    #[test]
+    fn presentation_events_are_stored_per_session_capped_and_deleted() {
+        let (_d, db, rid) = setup();
+        let conn = db.conn();
+        assert!(insert_presentation_event(conn, "s1", 30.0, true, Some("Ana")).expect("start"));
+        assert!(insert_presentation_event(conn, "s1", 90.0, false, None).expect("stop"));
+        assert!(insert_presentation_event(conn, "s1", 10.0, true, None).expect("unknown"));
+        insert_presentation_event(conn, "other", 1.0, true, Some("Luis")).expect("other");
+        let expected = vec![
+            PresentationEvent {
+                offset_sec: 10.0,
+                presenting: true,
+                presenter: None,
+            },
+            PresentationEvent {
+                offset_sec: 30.0,
+                presenting: true,
+                presenter: Some("Ana".into()),
+            },
+            PresentationEvent {
+                offset_sec: 90.0,
+                presenting: false,
+                presenter: None,
+            },
+        ];
+        assert_eq!(presentation_events(conn, "s1").expect("events"), expected);
+        assert_eq!(
+            presentation_events_of_recording(conn, rid).expect("events"),
+            expected
+        );
+        assert!(presentation_events_of_recording(conn, 9999)
+            .expect("none")
+            .is_empty());
+        conn.execute_batch(&format!(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {MAX_PRESENTATION_EVENTS_PER_SESSION})
+             INSERT INTO meeting_presentation_events (session_id, offset_sec, presenting) SELECT 'full', i, 1 FROM n;"
+        ))
+        .expect("fill");
+        assert!(!insert_presentation_event(conn, "full", 1.0, false, None).expect("capped"));
+        delete_session(conn, "other").expect("discard");
+        assert!(presentation_events(conn, "other").expect("gone").is_empty());
+        db.delete_permanently(rid).expect("delete");
+        assert!(presentation_events(db.conn(), "s1")
+            .expect("gone")
+            .is_empty());
+    }
+
+    #[test]
+    fn presentation_table_is_added_to_an_existing_meeting_database() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = Connection::open(dir.path().join("v223.db")).expect("open");
+        conn.execute_batch(
+            "CREATE TABLE meeting_sessions (
+                session_id TEXT PRIMARY KEY, source TEXT NOT NULL DEFAULT 'google_meet',
+                meet_code TEXT NOT NULL, title TEXT, url TEXT, started_at_ms INTEGER,
+                ended_at_ms INTEGER, participants TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, self_name TEXT);
+             INSERT INTO meeting_sessions (session_id, meet_code) VALUES ('old', 'abc-defg-hij');",
+        )
+        .expect("old schema");
+        migrate(&conn).expect("migrate");
+        migrate(&conn).expect("idempotent");
+        assert!(insert_presentation_event(&conn, "old", 5.0, true, Some("Ana")).expect("insert"));
+        assert_eq!(presentation_events(&conn, "old").expect("read").len(), 1);
+        assert!(meeting_of_session(&conn, "old").expect("q").is_some());
+    }
+
+    #[test]
+    fn consent_notice_label_in_both_languages() {
+        use crate::i18n::{with_lang, Lang};
+        assert_eq!(
+            with_lang(Lang::Es, || consent_notice_label("10:03", 5)),
+            "Aviso de grabación enviado en el chat · 10:03 · 5 participantes"
+        );
+        assert_eq!(
+            with_lang(Lang::Es, || consent_notice_label("10:03", 1)),
+            "Aviso de grabación enviado en el chat · 10:03 · 1 participante"
+        );
+        assert_eq!(
+            with_lang(Lang::En, || consent_notice_label("10:03", 5)),
+            "Recording notice sent in the chat · 10:03 · 5 participants"
+        );
+        assert_eq!(
+            with_lang(Lang::En, || consent_notice_label("9:15", 1)),
+            "Recording notice sent in the chat · 9:15 · 1 participant"
         );
     }
 }

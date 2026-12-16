@@ -593,6 +593,8 @@ impl Database {
 
         // Meeting metadata from the browser extension (optional; new recordings only).
         crate::meeting::migrate(&self.conn)?;
+        // Marked moments (after `highlights`, whose rows it copies once).
+        crate::moments::migrate(&self.conn)?;
 
         Ok(())
     }
@@ -816,6 +818,7 @@ impl Database {
         }
         // Meeting metadata (participant names) goes with the recording.
         crate::meeting::delete_for_recording(&tx, id)?;
+        crate::moments::delete_for_recording(&tx, id)?;
         // Explicit deletes: legacy tables were created without ON DELETE CASCADE.
         for table in [
             "transcript_segments",
@@ -1378,7 +1381,7 @@ impl Database {
     /// marks the session `finished`, in one transaction.
     pub fn link_session_to_recording(&self, session_id: &str, recording_id: i64) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
-        for table in ["track_parts", "recording_events"] {
+        for table in ["track_parts", "recording_events", "recording_moments"] {
             tx.execute(
                 &format!("UPDATE {table} SET recording_id = ?1 WHERE session_id = ?2"),
                 params![recording_id, session_id],

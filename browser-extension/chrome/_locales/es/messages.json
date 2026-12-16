@@ -8,11 +8,67 @@
   "EXT_DESCRIPTION": {
     "message": "Conecta Google Meet con la app Scrivano: título, participantes y quién habla. Solo en tu equipo, sin audio."
   },
-  "NOTICE_RECORDING": {
-    "message": "Scrivano está grabando esta llamada. Avisa a los participantes."
-  },
   "NOTICE_DISMISS": {
     "message": "Entendido"
+  },
+  "NOTICE_CHAT_BUTTON": {
+    "message": "Avisar en el chat"
+  },
+  "NOTICE_CHAT_MESSAGE": {
+    "message": "Aviso: estoy grabando y transcribiendo esta reunión con Scrivano para tomar notas. La grabación y la transcripción se guardan en mi equipo. ¿Están de acuerdo? Respondan en el chat. Pueden pedirme que la borre cuando quieran."
+  },
+  "NOTICE_CHAT_READY": {
+    "message": "Mensaje listo en el chat: pulsa Enviar."
+  },
+  "NOTICE_CHAT_COPIED": {
+    "message": "No se pudo escribir en el chat: el mensaje se copió al portapapeles. Pégalo en el chat."
+  },
+  "NOTICE_CHAT_FAILED": {
+    "message": "No se pudo abrir el chat. Avisa a los participantes de palabra."
+  },
+  "NOTICE_LATE_JOINER_ONE": {
+    "message": "Se unió $NAMES$ después del aviso. Avísale de la grabación.",
+    "placeholders": {
+      "names": {
+        "content": "$1",
+        "example": "Laura"
+      }
+    }
+  },
+  "NOTICE_LATE_JOINERS_MANY": {
+    "message": "Se unieron $NAMES$ después del aviso. Avísales de la grabación.",
+    "placeholders": {
+      "names": {
+        "content": "$1",
+        "example": "Laura y Andrés"
+      }
+    }
+  },
+  "NOTICE_NAMES_AND": {
+    "message": "$FIRST$ y $LAST$",
+    "placeholders": {
+      "first": {
+        "content": "$1",
+        "example": "Laura, Andrés"
+      },
+      "last": {
+        "content": "$2",
+        "example": "Marta"
+      }
+    }
+  },
+  "NOTICE_NAMES_MORE": {
+    "message": "$NAMES$ y $COUNT$ más",
+    "placeholders": {
+      "names": {
+        "content": "$1",
+        "example": "Laura, Andrés, Marta"
+      },
+      "count": {
+        "content": "$2",
+        "example": "2"
+      }
+    }
   },
   "POPUP_APP": {
     "message": "Scrivano"
@@ -61,5 +117,86 @@
   },
   "HINT_APP_NOT_RUNNING": {
     "message": "Abre Scrivano y activa Ajustes > Sistema > Integración con el navegador."
+  },
+  "MOMENT_MARK": {
+    "message": "Marcar momento",
+    "description": "Button inside Meet that marks the current moment of the recording"
+  },
+  "MOMENT_DECISION": {
+    "message": "Decisión",
+    "description": "Mark the moment as a decision"
+  },
+  "MOMENT_TASK": {
+    "message": "Tarea",
+    "description": "Mark the moment as a task"
+  },
+  "MOMENT_IMPORTANT": {
+    "message": "Importante",
+    "description": "Mark the moment as important"
+  },
+  "MOMENT_MARKED": {
+    "message": "Marcado: $KIND$",
+    "description": "Confirmation after marking",
+    "placeholders": {
+      "kind": {
+        "content": "$1",
+        "example": "Decision"
+      }
+    }
+  },
+  "MOMENT_FAILED": {
+    "message": "No se pudo marcar. ¿Scrivano sigue grabando?",
+    "description": "Shown when the mark could not be sent"
+  },
+  "HINT_TERMS_NOT_ACCEPTED": {
+    "message": "Scrivano no grabará hasta que aceptes sus Términos de uso: abre Scrivano y acéptalos."
+  },
+  "POPUP_RESPONSIBILITY_SHORT": {
+    "message": "Debes avisar a los participantes de que la reunión se graba."
+  },
+  "POPUP_RESPONSIBILITY_MORE": {
+    "message": "Tu responsabilidad"
+  },
+  "RESPONSIBILITY_FULL": {
+    "message": "Quien usa Scrivano es responsable de informar a todos los participantes, de forma oportuna y antes de empezar, que la reunión se está grabando y transcribiendo, de obtener su consentimiento cuando la ley lo exija y de cumplir las leyes de su país. Scrivano es una herramienta: sus autores no se hacen responsables del uso que se dé a las grabaciones ni de sus consecuencias legales."
+  },
+  "PILL_REGION": {
+    "message": "Scrivano"
+  },
+  "PILL_RECORDING": {
+    "message": "Grabando"
+  },
+  "PILL_RECORDING_FOR": {
+    "message": "Grabando · $TIME$",
+    "placeholders": {
+      "time": {
+        "content": "$1"
+      }
+    }
+  },
+  "PILL_EXPAND": {
+    "message": "Mostrar los controles de Scrivano"
+  },
+  "PILL_COLLAPSE": {
+    "message": "Ocultar"
+  },
+  "MOMENT_SHORTCUT": {
+    "message": "Atajo: $KEYS$",
+    "placeholders": {
+      "keys": {
+        "content": "$1"
+      }
+    }
+  },
+  "NOTICE_PENDING": {
+    "message": "Aviso pendiente: avisa a los participantes."
+  },
+  "NOTICE_SENT_AT": {
+    "message": "Aviso enviado $TIME$",
+    "placeholders": {
+      "time": {
+        "content": "$1"
+      }
+    }
   }
 }

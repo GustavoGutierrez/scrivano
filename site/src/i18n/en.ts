@@ -269,7 +269,7 @@ const en: Dictionary = {
       },
       {
         title: "Who spoke",
-        body: "The transcript shows which participant was speaking at each moment.",
+        body: "The transcript shows which participant was speaking at each moment, with the moments you mark (Ctrl+Alt+B) and who was presenting.",
       },
       {
         title: "Records with the call, if you want",
@@ -277,7 +277,7 @@ const en: Dictionary = {
       },
       {
         title: "Records nothing, no internet",
-        body: "The extension records no audio: Scrivano does that. It only talks to the Scrivano app on your computer and makes no network requests.",
+        body: "The extension records no audio: Scrivano does that. It only talks to the Scrivano app on your computer, makes no network requests and stores nothing about your calls.",
       },
     ],
     stepsTitle: "How to install it",
@@ -289,7 +289,7 @@ const en: Dictionary = {
     platform: "The connector is available on Linux, for Google Chrome, Chromium, Brave and Microsoft Edge.",
     store: "Install from the Chrome Web Store",
     soon: "Coming soon to the Chrome Web Store",
-    consent: "Always tell the participants before you record a meeting.",
+    consent: "You are responsible for telling the participants in good time, before you record, and for getting their consent where the law requires it. Scrivano is not responsible for how you use recordings.",
     privacyLink: "Extension privacy",
     shotAlt:
       "Scrivano settings, System section: the Browser integration card with “Connect with the browser extension” checked, automatic recording for Meet calls, and the “Install for my browsers” button.",
@@ -328,7 +328,7 @@ const en: Dictionary = {
       },
       {
         q: "Can I record other people?",
-        a: "That depends on the laws where you live and your organization's rules. Always ask for consent before recording a conversation.",
+        a: "That depends on the laws where you live and your organization's rules. Tell every participant in good time, before you start, and ask for their consent: silence is not consent. You are responsible for complying with the law; Scrivano's authors are not responsible for how you use recordings or for their legal consequences. The details are in the Terms of Use.",
       },
       {
         q: "Can I build it myself?",
@@ -358,10 +358,11 @@ const en: Dictionary = {
     title: "Privacy Policy",
     product: "Scrivano for Google Meet: browser extension.",
     effective: "Effective date and last updated:",
-    effectiveDate: "December 15, 2026",
+    effectiveDate: "December 16, 2026",
+    effectiveDateIso: "2026-12-16",
     summaryTitle: "No data leaves your computer.",
     summary:
-      "The extension does not collect, send, sell or share any personal data. It makes no network requests, has no analytics, loads no remote code and needs no account. It only talks to the Scrivano desktop app on the same computer.",
+      "The extension does not collect, send, sell or share any personal data with the developer or any third party. It makes no network requests, has no analytics, loads no remote code and needs no account. It only talks to the Scrivano desktop app on the same computer.",
     sections: [
       {
         id: "reads",
@@ -371,16 +372,22 @@ const en: Dictionary = {
         ],
         items: [
           { text: "The meeting code (from the address) and the meeting title shown on the page." },
-          { text: "The names of the other participants shown on the page." },
+          { text: "The names of the participants shown on the page, including your own name, so Scrivano can tell you apart from the others." },
           { text: "Which participant is speaking, and when." },
+          { text: "Who is presenting their screen, and when (only the name Meet shows on the presentation)." },
+          { text: "The moments you mark yourself with “Mark moment” (or Ctrl+Alt+B): the time and the kind you chose (decision, task, important)." },
         ],
-        after: ["It never reads or records audio, video, chat messages, emails or other websites."],
+        after: [
+          "It never reads or records audio, video, emails, other tabs or other websites, and it never reads your clipboard.",
+          "Chat: the extension does not read the chat, with one exception. After you use “Notify in chat”, for up to two minutes it compares the chat messages shown on the page with its own heads-up message, only to confirm that you sent it. This happens in memory: it ignores every other chat message and never stores or sends their content.",
+        ],
       },
       {
         id: "where",
         title: "Where the data goes",
         body: [
           "This information goes only to the Scrivano app on the same computer, through Chrome Native Messaging: the browser starts Scrivano's local helper program, which passes it to the app over a private connection that only your user account can open.",
+          "The extension sends: the extension version; when the call starts and ends, with its code, title and address; the participant names, including yours; who is speaking; who is presenting; the moments you mark; and, when you send the heads-up in the chat, the time and the names of the other participants present. Scrivano keeps the moments and presentation times only while it records that meeting.",
           "The extension makes no network requests, includes no analytics or tracking, loads no remote code and uses no accounts. Nothing reaches the developer or any other third party.",
           "If you later choose to send a transcript to an AI provider in Scrivano, the participant names in it go with it, as Scrivano explains before every send.",
         ],
@@ -390,7 +397,19 @@ const en: Dictionary = {
         title: "What is stored, and where",
         body: [
           "The Scrivano app saves the meeting details with the recording, in its local database on your computer. You can review and delete them in Scrivano.",
-          "The extension itself only uses the browser's session storage (chrome.storage.session), which is kept in memory and cleared when the browser closes. There it keeps only the status of its connection to the Scrivano app (whether it is running and whether it is recording) and whether reading the Meet page works, to show them in its popup. It stores no personal data.",
+          "The extension itself stores only:",
+        ],
+        items: [
+          { code: "chrome.storage.session", text: "the browser's session storage, which is kept in memory and cleared when the browser closes: the status of its connection to the Scrivano app (whether it is running and whether it is recording) and whether reading the Meet page works, to show them in its popup." },
+          { code: "chrome.storage.local", text: "the browser's local storage: only the position of the Scrivano panel on the page (two numbers, x and y), so it stays where you dragged it." },
+        ],
+        after: ["Nothing about your calls, the participants or the chat is stored by the extension."],
+      },
+      {
+        id: "clipboard",
+        title: "Clipboard",
+        body: [
+          "If “Notify in chat” cannot find the Meet chat box, the extension copies the heads-up text to your clipboard so you can paste it yourself, and says so in the panel. It only writes that text, when you ask for it, and never reads the clipboard.",
         ],
       },
       {
@@ -399,29 +418,31 @@ const en: Dictionary = {
         body: [],
         items: [
           { code: "nativeMessaging", text: "to talk to the Scrivano app on your computer." },
-          { code: "storage", text: "to keep the connection status shown in the popup for the browser session." },
-          { code: "https://meet.google.com/*", text: "access to Google Meet pages, to read the call details listed above." },
+          { code: "storage", text: "to keep the connection status for the popup (session storage) and the position of the Scrivano panel (local storage)." },
+          { code: "https://meet.google.com/*", text: "a content script on Google Meet pages only (no other sites, no other host permissions), to read the call details listed above and show the Scrivano panel." },
         ],
       },
       {
         id: "sharing",
         title: "Sale and sharing of data",
         body: [
-          "Your data is not sold, transferred or shared with third parties, and is not used for advertising or for any purpose unrelated to the extension's function.",
+          "Your data is not sold, transferred or shared with third parties, and is not used for advertising, creditworthiness or any purpose unrelated to the extension's single purpose: connecting Google Meet calls to the Scrivano app on your computer.",
         ],
       },
       {
         id: "recording",
         title: "Recording and consent",
         body: [
-          "Recording is done by the Scrivano app, never by the extension. Automatic recording is off by default. While Scrivano records, the extension shows a reminder in Meet to tell the participants. You are responsible for getting their consent where the law requires it.",
+          "Recording is done by the Scrivano app, never by the extension. Automatic recording is off by default. While Scrivano records, the extension shows one small Scrivano panel in Meet with a reminder to tell the participants, and opens it again when someone joins after the heads-up was sent.",
+          "The “Notify in chat” button writes a heads-up in the Meet chat box that asks the participants to reply. You send it yourself; the extension never sends chat messages and never overwrites a draft. When the extension sees that you sent it, Scrivano saves the time and the names of the participants present with the recording, as a record that you told them.",
+          "These tools help you inform people; they do not get consent for you. You are responsible for telling every participant, in good time and before you start, that the meeting is being recorded and transcribed, for getting their consent where the law requires it, and for complying with the laws of your country. Scrivano's authors are not responsible for how recordings are used or for their legal consequences.",
         ],
       },
       {
         id: "deletion",
         title: "Deleting your data",
         body: [
-          "Permanently deleting a recording in Scrivano also deletes its meeting details and participant names. Removing the extension deletes its session data.",
+          "Permanently deleting a recording in Scrivano also deletes its meeting details, participant names, the record of the heads-up, marked moments and presentation times. Removing the extension deletes its session data and the panel position.",
         ],
       },
     ],

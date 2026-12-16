@@ -660,6 +660,14 @@ impl App {
         if self.capture.is_some() {
             return;
         }
+        // Every start (button, shortcut, tray, automatic start for Meet) comes here.
+        if !self.terms_accepted() {
+            self.show_info(tr!(
+                es: "Acepta los Términos de uso para empezar a grabar.",
+                en: "Accept the Terms of Use to start recording."
+            ));
+            return;
+        }
         self.mic_gain.reset_live();
         if !matches!(self.hub.snapshot().phase, Phase::Idle | Phase::Failed) {
             self.show_info(tr!(
@@ -968,6 +976,9 @@ impl App {
             if let Ok(db) = Database::open(&db_path()) {
                 if let Err(e) = crate::meeting::delete_session(db.conn(), &session_id) {
                     eprintln!("[capture] no se pudieron borrar los datos de la reunión: {e}");
+                }
+                if let Err(e) = crate::moments::delete_session(db.conn(), &session_id) {
+                    eprintln!("[capture] no se pudieron borrar los momentos marcados: {e}");
                 }
             }
         });

@@ -34,6 +34,7 @@ pub(super) fn settings_of(s: &AppSettings) -> BridgeSettings {
     BridgeSettings {
         enabled: s.browser_integration,
         auto_record: s.browser_integration && s.meet_auto_record,
+        terms_accepted: crate::terms::may_record(s.terms_version.as_deref()),
     }
 }
 
@@ -111,7 +112,8 @@ impl App {
         let Some(auto) = self.bridge.shared.take_auto_start() else {
             return;
         };
-        if self.is_recording() {
+        if self.is_recording() || !self.terms_accepted() {
+            // The bridge already ignores automatic starts without accepted terms.
             return;
         }
         if self.needs_system_confirmation() {
@@ -342,6 +344,8 @@ impl App {
                          everything works the same without it."
                 ),
             );
+            super::terms::responsibility_callout(ui);
+            ui.add_space(SPACE_8);
             components::checkbox(
                 ui,
                 &mut s.browser_integration,

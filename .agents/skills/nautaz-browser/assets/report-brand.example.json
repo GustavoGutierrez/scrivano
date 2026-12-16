@@ -1,0 +1,18 @@
+{
+  "schema": "nautaz.report-brand/v1",
+  "issuer": {
+    "name": "Acme QA",
+    "url": "https://acme.example",
+    "logo": "/home/me/brand/acme-logo.svg"
+  },
+  "recipient": {
+    "name": "Client Ltd",
+    "logo": "/home/me/brand/client-logo.png"
+  },
+  "colors": {
+    "primary": "#0055AA",
+    "accent": "#FFAA00"
+  },
+  "footer": "Confidential · prepared by Acme QA",
+  "locale": "en"
+}
